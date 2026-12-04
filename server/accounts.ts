@@ -1,0 +1,220 @@
+import { randomBytes, randomUUID, createHash, scrypt, timingSafeEqual } from 'node:crypto';
+import { promisify } from 'node:util';
+
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { rows, nextSeq, type Store } from './mongo.ts';
+import { ApiError, createWorkspace, stringField } from './tasks.ts';
+import { imageUrlFor } from './image-url.ts';
+
+const deriveKey = promisify(scrypt) as (password:string, salt:string, size:number) => Promise<Buffer>;
+export const digest = (value:string) => createHash('sha256').update(value).digest('hex');
+export const sessionDays = 14;
+const invalidLogin = () => new ApiError(401, 'อีเมลหรือรหัสผ่านไม่ถูกต้อง');
+
+export function sessionToken(req) {
+  return req.headers.cookie?.match(/(?:^|;\s*)meteam_session=([a-f0-9]{64})(?:;|$)/)?.[1];
+}
+
+export function setCookie(req,res,token:string,seconds:number,forceSecure = false) {
+  const secure = forceSecure || req.socket.encrypted || process.env.COOKIE_SECURE === '1';
+  res.setHeader('Set-Cookie', `meteam_session=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${seconds}${secure ? '; Secure' : ''}`);
+}
+
+export function emailAddress(value:unknown):string | null {
+  if (typeof value !== 'string' || value.length > 254) return null;
+  const email = value.trim().toLowerCase();
+  return /^[^\s@,;<>\x00-\x1f\x7f]+@[^\s@,;<>\x00-\x1f\x7f]+\.[^\s@,;<>\x00-\x1f\x7f]+$/.test(email) ? email : null;
+}
+
+export async function registrationCredentials(input:{name?:unknown,email?:unknown,password?:unknown}) {
+  const name = stringField(input.name, 'ชื่อที่แสดง', 100, true);
+  const email = emailAddress(input.email);
+  if (!email) throw new ApiError(400, 'รูปแบบอีเมลไม่ถูกต้อง');
+  return {name,email,passwordHash:await hashPassword(input.password)};
+}
+
+export async function hashPassword(password:unknown) {
+  if (typeof password !== 'string' || password.length < 8 || password.length > 256) throw new ApiError(400, 'รหัสผ่านต้องมีความยาว 8–256 ตัวอักษร');
+  const salt = randomBytes(16).toString('hex');
+  return salt + '.' + (await deriveKey(password, salt, 64)).toString('hex');
+}
+
+export function loginEmail({email,password}) {
+  if (typeof email !== 'string' || email.length > 254 || typeof password !== 'string' || password.length > 256) throw invalidLogin();
+  return email.trim().toLowerCase();
+}
+
+export async function verifyPassword(password:string, passwordHash:string | undefined) {
+  const [salt, expected] = (passwordHash ?? ('0'.repeat(32) + '.' + '0'.repeat(128))).split('.');
+  const key = await deriveKey(password, salt, 64);
+  if (!expected || expected.length !== 128 || !/^[a-f0-9]+$/i.test(expected) || !timingSafeEqual(key, Buffer.from(expected, 'hex')) || !passwordHash) throw invalidLogin();
+}
+
+type Actor = {id:string; demo:boolean};
+
+export async function signOut(store:Store, req:IncomingMessage, res:ServerResponse) {
+  const token = sessionToken(req);
+  if (token) await rows(store,'sessions').deleteOne({_id:digest(token)}, {session:store.session});
+  setCookie(req,res,'',0);
+}
+
+export async function startSession(store:Store, req:IncomingMessage, res:ServerResponse, userId:string, secure = false) {
+  const token = randomBytes(32).toString('hex');
+  const tokenDigest = digest(token);
+  const old = sessionToken(req);
+  const options = {session:store.session};
+  const sessions = rows(store,'sessions');
+  if (old) await sessions.deleteOne({_id:digest(old)}, options);
+  const now = Date.now();
+  await sessions.deleteMany({expiresAt:{$lte:now}}, options);
+  await sessions.insertOne({_id:tokenDigest, digest:tokenDigest, userId, expiresAt:now + sessionDays * 86400000}, options);
+  setCookie(req,res,token,sessionDays * 86400,secure);
+}
+
+export async function currentUser(store:Store, req:IncomingMessage) {
+  const token = sessionToken(req);
+  if (!token) return null;
+  const session = await rows(store,'sessions').findOne(
+    {_id:digest(token), expiresAt:{$gt:Date.now()}}, {session:store.session, projection:{userId:1}},
+  );
+  if (!session) return null;
+  const user = await rows(store,'users').findOne({_id:session.userId}, {session:store.session, projection:{
+    _id:0, id:1, name:1, email:1, demo:1, accent:1, mode:1, bio:1, emailVerifiedAt:1, imageUrl:imageUrlFor('users'),
+    hasPassword:{$eq:[{$type:'$passwordHash'},'string']},
+  }});
+  return user ? {id:user.id, name:user.name, email:user.email ?? '', demo:Boolean(user.demo), accent:user.accent, mode:user.mode,
+    emailVerified:Boolean(user.emailVerifiedAt), hasPassword:user.hasPassword,
+    ...(user.bio ? {bio:user.bio} : {}), ...(user.imageUrl ? {imageUrl:user.imageUrl} : {})} : null;
+}
+
+export async function register(store:Store, input) {
+  return createAccount(store,await registrationCredentials(input));
+}
+
+type AccountDetails = {name:string;email:string;passwordHash?:string;googleSubject?:string;emailVerifiedAt?:number};
+
+export async function createAccount(store:Store, credentials:AccountDetails) {
+  const id = randomUUID();
+  try {
+    await rows(store,'users').insertOne({
+      _id:id, id, ...credentials, demo:0, accent:'blue', mode:'light', seq:nextSeq(),
+    }, {session:store.session});
+  } catch (error) {
+    if (error.code === 11000) throw new ApiError(409, 'มีบัญชีที่ใช้อีเมลนี้อยู่แล้ว');
+    throw error;
+  }
+  await createWorkspace(store,id,{name:'พื้นที่ส่วนตัว',type:'personal'});
+  return id;
+}
+
+export async function authenticate(store:Store, input) {
+  const user = await rows(store,'users').findOne({email:loginEmail(input), demo:0}, {
+    session:store.session, projection:{id:1,passwordHash:1}, collation:{locale:'en',strength:2},
+  });
+  await verifyPassword(input.password, user?.passwordHash);
+  const confirmed = await rows(store,'users').updateOne({_id:user.id,passwordHash:user.passwordHash},
+    {$inc:{loginVersion:1}},{session:store.session});
+  if (!confirmed.matchedCount) throw invalidLogin();
+  return user.id;
+}
+
+export async function editProfile(store:Store,user:Actor,input:{name?:unknown,bio?:unknown}) {
+  if (user.demo) throw new ApiError(403,'กรุณาเข้าสู่ระบบด้วยบัญชีจริง');
+  const updates:Record<string,string> = {};
+  if (input.name !== undefined) updates.name = stringField(input.name,'ชื่อที่แสดง',100,true);
+  if (input.bio !== undefined) updates.bio = stringField(input.bio,'ประวัติย่อ',500);
+  if (!Object.keys(updates).length) throw new ApiError(400,'กรุณาระบุข้อมูลโปรไฟล์');
+  await rows(store,'users').updateOne({_id:user.id},{$set:updates},{session:store.session});
+  return {ok:true};
+}
+
+export async function changePassword(store:Store,user:Actor,input:{currentPassword?:unknown,password?:unknown}) {
+  if (user.demo) throw new ApiError(403,'กรุณาเข้าสู่ระบบด้วยบัญชีจริง');
+  if (typeof input.currentPassword !== 'string' || input.currentPassword.length > 256) throw invalidLogin();
+  const options = {session:store.session};
+  const users = rows(store,'users');
+  const account = await users.findOne({_id:user.id},{...options,projection:{passwordHash:1}});
+  await verifyPassword(input.currentPassword,account?.passwordHash);
+  const passwordHash = await hashPassword(input.password);
+  await users.updateOne({_id:user.id},{$set:{passwordHash},$unset:{passwordReset:'',recoveryCodes:''}},options);
+  await rows(store,'sessions').deleteMany({userId:user.id},options);
+}
+
+async function groupOwner(store:Store, user:Actor, workspaceId:string) {
+  const options = {session:store.session};
+  const workspace = await rows(store,'workspaces').findOne({_id:workspaceId}, options);
+  const member = await rows(store,'members').findOne({_id:JSON.stringify([workspaceId,user.id])}, options);
+  if (!workspace || !member) throw new ApiError(404, 'ไม่พบพื้นที่นี้');
+  if (user.demo || workspace.type !== 'group' || member.role !== 'owner') {
+    throw new ApiError(403, 'เฉพาะเจ้าของกลุ่มที่ใช้บัญชีจริงเท่านั้นที่จัดการสมาชิกได้');
+  }
+}
+
+export async function invite(store:Store, user:Actor, workspaceId:string) {
+  await groupOwner(store,user,workspaceId);
+  const token = randomBytes(18).toString('base64url');
+  const tokenDigest = digest(token);
+  const now = Date.now();
+  const expiresAt = now + 86400000;
+  const invitations = rows(store,'invitations');
+  const options = {session:store.session};
+  await invitations.deleteMany({expiresAt:{$lte:now}}, options);
+  await invitations.insertOne({_id:tokenDigest, digest:tokenDigest, workspaceId, createdBy:user.id, expiresAt}, options);
+  return {token, expiresAt:new Date(expiresAt).toISOString()};
+}
+
+export async function joinGroup(store:Store, user:Actor, input:{token?:unknown}) {
+  if (user.demo) throw new ApiError(403, 'กรุณาเข้าสู่ระบบด้วยบัญชีจริง');
+  const tokenDigest = digest(stringField(input.token,'รหัสเชิญ',128,true));
+  const options = {session:store.session};
+  const invalid = () => new ApiError(404, 'รหัสเชิญใช้ไม่ได้หรือหมดอายุแล้ว');
+  const invitation = await rows(store,'invitations').findOneAndDelete({_id:tokenDigest, expiresAt:{$gt:Date.now()}}, options);
+  if (!invitation) throw invalid();
+  const workspaceId = invitation.workspaceId;
+  const workspace = await rows(store,'workspaces').updateOne({_id:workspaceId, type:'group'}, {$inc:{mutationVersion:1}}, options);
+  const members = rows(store,'members');
+  const issuer = await members.findOne({_id:JSON.stringify([workspaceId,invitation.createdBy]), role:'owner'}, options);
+  if (!workspace.matchedCount || !issuer) throw invalid();
+  const memberId = JSON.stringify([workspaceId,user.id]);
+  if (await members.findOne({_id:memberId}, options)) throw new ApiError(409, 'คุณเป็นสมาชิกของกลุ่มนี้แล้ว');
+  await members.insertOne({_id:memberId, workspaceId, userId:user.id, role:'member', seq:nextSeq()}, options);
+  return {id:workspaceId};
+}
+
+export async function removeMember(store:Store, user:Actor, workspaceId:string, input:{userId?:unknown}) {
+  await groupOwner(store,user,workspaceId);
+  const userId = stringField(input.userId,'สมาชิก',100,true);
+  if (userId === user.id) throw new ApiError(400, 'ไม่สามารถนำเจ้าของกลุ่มออกได้');
+  return detachMember(store,workspaceId,userId,user.id);
+}
+
+export async function leaveTeam(store:Store,user:Actor,workspaceId:string) {
+  const options = {session:store.session};
+  const team = await rows(store,'workspaces').findOne({_id:workspaceId,type:'group'},options);
+  const member = await rows(store,'members').findOne({_id:JSON.stringify([workspaceId,user.id])},options);
+  if (!team || !member) throw new ApiError(404,'ไม่พบทีม');
+  if (user.demo || member.role === 'owner') throw new ApiError(403,'เฉพาะสมาชิกทีมที่ใช้บัญชีจริงเท่านั้นที่ออกจากทีมได้');
+  return detachMember(store,workspaceId,user.id,user.id);
+}
+
+async function detachMember(store:Store,workspaceId:string,userId:string,actorId:string) {
+  const options = {session:store.session};
+  await rows(store,'workspaces').updateOne({_id:workspaceId}, {$inc:{mutationVersion:1}}, options);
+  const removed = await rows(store,'members').deleteOne({_id:JSON.stringify([workspaceId,userId]), role:{$in:['member','manager']}}, options);
+  if (!removed.deletedCount) throw new ApiError(404,'ไม่พบสมาชิกในกลุ่มนี้');
+  const assignments = rows(store,'assignments');
+  const assigned = await assignments.find({userId}, {...options, projection:{taskId:1}}).toArray();
+  const tasks = rows(store,'tasks');
+  const affected = await tasks.find({workspaceId, _id:{$in:assigned.map(item => item.taskId)}}, {...options, projection:{_id:1}}).toArray();
+  if (affected.length) {
+    const ids = affected.map(task => task._id);
+    await assignments.deleteMany({taskId:{$in:ids}, userId}, options);
+    await tasks.updateMany({_id:{$in:ids}}, {$inc:{version:1}}, options);
+    const createdAt = new Date().toISOString();
+    await rows(store,'history').insertMany(ids.map(taskId => {
+      const id = randomUUID();
+      return {_id:id, id, taskId, authorId:actorId, body:'นำผู้รับผิดชอบที่ออกจากกลุ่มออกจากงาน', createdAt, seq:nextSeq()};
+    }), options);
+  }
+  return {ok:true};
+}

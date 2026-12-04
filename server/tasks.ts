@@ -1,0 +1,426 @@
+import { randomUUID } from 'node:crypto';
+import { isDecisionStage, nextStatus, statusLabel, workflowNames } from '../shared/workflow.ts';
+import type { Plan, Status } from '../shared/workflow.ts';
+import { ApiError, choice, stringField, resolvePlan, idField, noAccess, noDelete, checkVersion, canDelete,
+  derivedStatus, terminal, validateFields, validateRange, fieldLabels, reversibleFields, fieldValue } from './task-validation.ts';
+import { rows, nextSeq as seq } from './mongo.ts';
+import type { Store } from './mongo.ts';
+import { taskShareAccess } from './task-shares.ts';
+
+export { ApiError, choice, stringField } from './task-validation.ts';
+export { statusLabel as statusNames } from '../shared/workflow.ts';
+
+type Input = Record<string, unknown>;
+type Review = {stage:string, part:string, note:string};
+const basePlan:Plan = {workflow:'normal', requiresTest:false};
+const opt = (s:Store) => ({session:s.session});
+const composite = (...parts:string[]) => JSON.stringify(parts);
+
+async function memberRole(s:Store, actorId:string, workspaceId:string, forWrite = false):Promise<string | undefined> {
+  const member = await rows(s,'members').findOne({workspaceId:idField(workspaceId),userId:actorId},opt(s));
+  // Serialize membership changes, descendant writes, and assignment edits in this workspace.
+  if (member && forWrite) await rows(s,'workspaces').updateOne({_id:workspaceId},{$inc:{mutationVersion:1}},opt(s));
+  return member?.role;
+}
+
+async function workspaceRole(s:Store, actorId:string, workspaceId:string, forWrite = false) {
+  const role = await memberRole(s,actorId,workspaceId,forWrite);
+  if (!role) throw noAccess();
+  return role;
+}
+
+export async function createWorkspace(s:Store, actorId:string, {name,type,description=''}:Input) {
+  const id = randomUUID();
+  await rows(s,'workspaces').insertOne({_id:id,id,seq:seq(),name:stringField(name,'ชื่อพื้นที่',100,true),
+    type:choice(type,['personal','group','organization']),description:stringField(description,'คำอธิบายพื้นที่',500)},opt(s));
+  await rows(s,'members').insertOne({_id:composite(id,actorId),workspaceId:id,userId:actorId,role:'owner',seq:seq()},opt(s));
+  return id;
+}
+
+export async function editTeam(s:Store,actorId:string,id:string,input:Input) {
+  if (await workspaceRole(s,actorId,id,true) !== 'owner') throw new ApiError(403,'เฉพาะเจ้าของทีมเท่านั้นที่แก้ไขข้อมูลทีมได้');
+  const updates:Record<string,string> = {};
+  if (input.name !== undefined) updates.name = stringField(input.name,'ชื่อทีม',100,true);
+  if (input.description !== undefined) updates.description = stringField(input.description,'คำอธิบายทีม',500);
+  if (!Object.keys(updates).length) throw new ApiError(400,'กรุณาระบุข้อมูลทีม');
+  const change = await rows(s,'workspaces').updateOne({_id:id,type:'group'},{$set:updates},opt(s));
+  if (!change.matchedCount) throw noAccess();
+  return {ok:true};
+}
+
+export async function createProject(s:Store, actorId:string, input:Input) {
+  const workspaceId = idField(input.workspaceId);
+  if (await workspaceRole(s,actorId,workspaceId,true) !== 'owner') throw new ApiError(403,'เฉพาะเจ้าของพื้นที่เท่านั้นที่สร้างโปรเจกต์ได้');
+  const color = input.color === undefined ? 'green' : input.color;
+  if (typeof color !== 'string' || !/^(?:#[0-9a-fA-F]{6}|[a-zA-Z]{3,16})$/.test(color)) throw new ApiError(400,'สีของโปรเจกต์ไม่ถูกต้อง');
+  const plan = resolvePlan(input);
+  const id = randomUUID();
+  await rows(s,'projects').insertOne({_id:id,id,workspaceId,name:stringField(input.name,'ชื่อโปรเจกต์',100,true),color,
+    workflow:plan.workflow,requiresTest:Number(plan.requiresTest),seq:seq()},opt(s));
+  return id;
+}
+
+export async function editProject(s:Store, actorId:string, id:string, input:Input) {
+  const project = await rows(s,'projects').findOne({_id:id},opt(s));
+  if (!project) throw noAccess();
+  if (await workspaceRole(s,actorId,project.workspaceId,true) !== 'owner') throw new ApiError(403,'เฉพาะเจ้าของพื้นที่เท่านั้นที่แก้ไขกระบวนการของโปรเจกต์ได้');
+  const plan = resolvePlan(input,{workflow:project.workflow,requiresTest:project.requiresTest});
+  await rows(s,'projects').updateOne({_id:id},{$set:{workflow:plan.workflow,requiresTest:Number(plan.requiresTest)}},opt(s));
+}
+
+async function checkedProject(s:Store, workspaceId:string, id:unknown) {
+  if (id === null || id === undefined || id === '') return null;
+  const project = await rows(s,'projects').findOne({_id:idField(id),workspaceId},opt(s));
+  if (!project) throw noAccess();
+  return project;
+}
+
+async function checkedAssignees(s:Store, workspaceId:string, ids:unknown):Promise<string[]> {
+  if (!Array.isArray(ids) || ids.length > 100) throw new ApiError(400,'รายชื่อผู้รับผิดชอบไม่ถูกต้อง');
+  const members = await rows(s,'members').find({workspaceId,userId:{$in:ids}},opt(s)).toArray();
+  const allowed = new Set(members.map(member => member.userId));
+  if (ids.some(id => !allowed.has(id))) throw new ApiError(400,'เลือกผู้รับผิดชอบจากสมาชิกในพื้นที่นี้');
+  return [...new Set<string>(ids)].sort();
+}
+
+async function setAssignees(s:Store, taskId:string, ids:string[]) {
+  const assignments = rows(s,'assignments');
+  await assignments.deleteMany({taskId},opt(s));
+  if (ids.length) await assignments.insertMany(ids.map(userId => ({
+    _id:composite(taskId,userId),taskId,userId,seq:seq()
+  })),opt(s));
+}
+
+type TaskAccess = 'read' | 'edit' | 'write';
+
+export async function getTask(s:Store, actorId:string, id:unknown, deleted = false, access:TaskAccess = 'read') {
+  const task = await rows(s,'tasks').findOne({_id:idField(id),deletedBatch:deleted ? {$ne:null} : null},opt(s));
+  if (!task) throw noAccess();
+  const member = await memberRole(s,actorId,task.workspaceId,access === 'write');
+  const share = !member && !deleted
+    ? await taskShareAccess(s,actorId,{id:task.id,workspaceId:task.workspaceId,parentId:task.parentId,projectId:task.projectId},access === 'write')
+    : null;
+  if (!member && !share) throw noAccess();
+  if (share === 'view' && access !== 'read') throw new ApiError(403,'คุณมีสิทธิ์ดูงานนี้เท่านั้น');
+  return {...task,role:member ?? 'guest',shared:Boolean(share)} as Record<string,any> & {
+    status:Status,workflow:Plan['workflow'],requiresTest:number,shared:boolean
+  };
+}
+
+function checkGuestFields(input:Input) {
+  if ((input.workspaceId != null && input.workspaceId !== '') ||
+      (input.projectId != null && input.projectId !== '') ||
+      (input.assigneeIds !== undefined && (!Array.isArray(input.assigneeIds) || input.assigneeIds.length))) {
+    throw new ApiError(403,'ผู้รับเชิญไม่มีสิทธิ์เปลี่ยนพื้นที่ โปรเจกต์ หรือผู้รับผิดชอบ');
+  }
+}
+
+function eventDocument(taskId:string, authorId:string | null, body:string) {
+  const id = randomUUID();
+  return {_id:id,id,taskId,authorId,body,createdAt:new Date().toISOString(),seq:seq()};
+}
+
+export async function recordEvent(s:Store, taskId:string, actorId:string | null, body:string) {
+  const event = eventDocument(taskId,actorId,body);
+  await rows(s,'history').insertOne(event,opt(s));
+  return event.id;
+}
+
+async function recordTransition(s:Store,eventId:string,fromStatus:Status,toStatus:Status,decision:Review | null) {
+  await rows(s,'task_transitions').insertOne({_id:eventId,eventId,fromStatus,toStatus,reviewPart:decision?.part ?? null,
+    reviewNote:decision?.note ?? null},opt(s));
+}
+
+async function recalculateAncestors(s:Store, workspaceId:string, id:string | null, structureChanged = false) {
+  if (!id) return;
+  const tasks = rows(s,'tasks');
+  const active = await tasks.find({workspaceId,deletedBatch:null},{
+    ...opt(s),projection:{_id:0,id:1,parentId:1,status:1,manualStatus:1}
+  }).toArray();
+  const byId = new Map(active.map(task => [task.id,task]));
+  const children = new Map<string, typeof active>();
+  for (const task of active) {
+    if (!children.has(task.parentId)) children.set(task.parentId,[]);
+    children.get(task.parentId).push(task);
+  }
+  const updates = [];
+  const events:ReturnType<typeof eventDocument>[] = [];
+  const transitions = [];
+  while (id) {
+    const task = byId.get(id);
+    if (!task) break;
+    const activeChildren = children.get(id) ?? [];
+    const manual = activeChildren.length && terminal.has(task.manualStatus) ? 'doing' : task.manualStatus;
+    const status = derivedStatus(activeChildren,manual);
+    if (status === task.status && !structureChanged && manual === task.manualStatus) break;
+    updates.push({updateOne:{filter:{_id:id},update:{$set:{status,manualStatus:manual},$inc:{version:1}}}});
+    if (status !== task.status) {
+      const label = status === 'mixed' ? statusLabel.mixed + ' (ผลลัพธ์ผสม)' : statusLabel[status];
+      const event = eventDocument(id,null,`อัปเดตสถานะตามงานย่อยเป็น “${label}”`);
+      events.push(event);
+      transitions.push({_id:event.id,eventId:event.id,fromStatus:task.status,toStatus:status,reviewPart:null,reviewNote:null});
+    }
+    task.status = status;
+    id = task.parentId;
+  }
+  if (updates.length) await tasks.bulkWrite(updates,opt(s));
+  if (events.length) {
+    await rows(s,'history').insertMany(events,opt(s));
+    await rows(s,'task_transitions').insertMany(transitions,opt(s));
+  }
+}
+
+export async function createTask(s:Store, actorId:string, input:Input, options:{demoSeed?:boolean} = {}) {
+  const parent = input.parentId ? await getTask(s,actorId,input.parentId,false,'write') : null;
+  if (parent?.shared) checkGuestFields(input);
+  const workspaceId = parent?.shared ? parent.workspaceId : idField(input.workspaceId ?? parent?.workspaceId);
+  if (!parent) await workspaceRole(s,actorId,workspaceId,true);
+  if (parent && workspaceId !== parent.workspaceId) throw noAccess();
+  const project = await checkedProject(s,workspaceId,input.projectId || parent?.projectId);
+  const projectId = project?.id ?? null;
+  if (parent && projectId !== parent.projectId) throw new ApiError(400,'งานย่อยต้องอยู่ในโปรเจกต์เดียวกับงานแม่');
+  const source = parent ?? project ?? basePlan;
+  const plan = resolvePlan(input,{workflow:source.workflow,requiresTest:source.requiresTest});
+  if (parent && (plan.workflow !== parent.workflow || plan.requiresTest !== Boolean(parent.requiresTest))) throw new ApiError(400,'กระบวนการของงานย่อยต้องตรงกับงานแม่');
+  const fields = validateFields({description:'',status:'todo',priority:'normal',blocked:false,startDate:'',dueDate:'',...input});
+  if (!fields.title) throw new ApiError(400,'กรุณากรอกชื่องาน');
+  if (!options.demoSeed && fields.status !== 'todo') throw new ApiError(400,'งานใหม่ต้องเริ่มที่รอดำเนินการ');
+  validateRange(fields);
+  const ids = parent?.shared ? [] : await checkedAssignees(s,workspaceId,input.assigneeIds ?? []);
+  const id = randomUUID();
+  await rows(s,'tasks').insertOne({_id:id,id,seq:seq(),workspaceId,projectId,parentId:parent?.id ?? null,creatorId:actorId,...fields,
+    manualStatus:fields.status,workflow:plan.workflow,requiresTest:Number(plan.requiresTest),version:1,
+    deletedBatch:null,deletedRoot:null,deletedAt:null,expiresAt:null},opt(s));
+  await setAssignees(s,id,ids);
+  await recordEvent(s,id,actorId,'สร้างงาน');
+  await recalculateAncestors(s,workspaceId,parent?.id,true);
+  return id;
+}
+
+// Include separately deleted branches when propagating project and workflow metadata.
+async function descendantIds(s:Store, workspaceId:string, root:string) {
+  const ids:string[] = [];
+  const edges = await rows(s,'tasks').find({workspaceId},{...opt(s),projection:{_id:0,id:1,parentId:1}}).toArray();
+  const children = new Map<string,string[]>();
+  for (const {parentId,id} of edges) {
+    if (!children.has(parentId)) children.set(parentId,[]);
+    children.get(parentId).push(id);
+  }
+  const stack = [root];
+  while (stack.length) {
+    for (const child of children.get(stack.pop()) ?? []) {
+      ids.push(child);
+      stack.push(child);
+    }
+  }
+  return ids;
+}
+
+type Task = Awaited<ReturnType<typeof getTask>>;
+async function planChange(s:Store, actorId:string, task:Task, input:Input):Promise<Plan | null> {
+  if (input.workflow === undefined && input.requiresTest === undefined) return null;
+  const plan = resolvePlan(input,task);
+  if (plan.workflow === task.workflow && plan.requiresTest === Boolean(task.requiresTest)) return null;
+  if (task.shared) throw new ApiError(403,'ผู้รับเชิญไม่มีสิทธิ์แก้ไขกระบวนการของงาน');
+  if (task.role !== 'owner' && task.creatorId !== actorId) throw new ApiError(403,'เฉพาะเจ้าของพื้นที่หรือผู้สร้างงานที่แก้ไขกระบวนการได้');
+  if (task.parentId) throw new ApiError(409,'งานย่อยใช้กระบวนการที่กำหนดจากงานแม่');
+  if (task.status !== 'todo' || await rows(s,'tasks').findOne({
+    _id:{$in:await descendantIds(s,task.workspaceId,task.id)},status:{$ne:'todo'}
+  },opt(s))) throw new ApiError(409,'เปลี่ยนกระบวนการได้เมื่องานนี้และงานย่อยทั้งหมดยังรอดำเนินการ');
+  return plan;
+}
+
+async function transitionDecision(s:Store, task:Task, plan:Plan, target:Status | undefined, input:Input):Promise<Review | null> {
+  const rejection = target === 'rework' && isDecisionStage(task.status);
+  if (!rejection && ('reviewPart' in input || 'reviewNote' in input)) throw new ApiError(400,'รายละเอียดการส่งกลับใช้เฉพาะเมื่อส่งงานกลับไปแก้ไข');
+  if (!target || target === task.status) return null;
+  if (await rows(s,'tasks').findOne({parentId:task.id,deletedBatch:null},opt(s))) throw new ApiError(409,'สถานะงานแม่อัปเดตจากงานย่อย กรุณาเปลี่ยนสถานะที่งานย่อย');
+  if (terminal.has(task.status)) {
+    if (target === 'todo') return null;
+    throw new ApiError(409,'กรุณาเปิดงานกลับไปที่รอดำเนินการก่อน');
+  }
+  if (target === 'cancelled' || target === 'closed') return null;
+  if (task.status === 'approval' && !canDelete(task)) throw new ApiError(403,'การอนุมัติหรือส่งกลับจากขั้นอนุมัติต้องดำเนินการโดยเจ้าของพื้นที่หรือผู้จัดการ');
+  if (rejection) return {stage:task.status,part:stringField(input.reviewPart,'ส่วนที่ต้องแก้ไข',200,true),
+    note:stringField(input.reviewNote,'คำอธิบายที่ต้องแก้ไข',4000,true)};
+  if (target !== nextStatus({...plan,status:task.status})) throw new ApiError(409,'ไม่สามารถข้ามขั้นตอนของกระบวนการนี้ได้');
+  return null;
+}
+
+async function propagate(s:Store, task:Task, actorId:string, fields:Input, message:string) {
+  const ids = await descendantIds(s,task.workspaceId,task.id);
+  if (!ids.length) return;
+  await rows(s,'tasks').updateMany({_id:{$in:ids}},{$set:fields,$inc:{version:1}},opt(s));
+  await rows(s,'history').insertMany(ids.map(id => eventDocument(id,actorId,message)),opt(s));
+}
+
+export async function editTask(s:Store, actorId:string, id:string, input:Input, undoOf:string | null = null) {
+  const task = await getTask(s,actorId,id,false,'write');
+  checkVersion(task,input.version);
+  if (task.shared) {
+    checkGuestFields(input);
+    if (input.parentId != null) throw new ApiError(403,'ผู้รับเชิญไม่มีสิทธิ์เปลี่ยนงานแม่');
+  } else if (('parentId' in input && input.parentId !== task.parentId) || ('workspaceId' in input && input.workspaceId !== task.workspaceId)) {
+    throw new ApiError(400,'ยังไม่รองรับการเปลี่ยนงานแม่หรือย้ายพื้นที่');
+  }
+  const fields = validateFields(input);
+  validateRange({...task,...fields});
+  const plan = await planChange(s,actorId,task,input);
+  const decision = await transitionDecision(s,task,plan ?? resolvePlan({},task),fields.status,input);
+  if (!task.shared && 'projectId' in input) {
+    const project = await checkedProject(s,task.workspaceId,input.projectId);
+    fields.projectId = project?.id ?? null;
+    if (task.parentId && task.projectId !== fields.projectId) throw new ApiError(400,'โปรเจกต์ของงานย่อยอิงตามงานแม่');
+  }
+  const changes = Object.entries(fields).filter(([key,value]) => task[key] !== value);
+  const labels:string[] = [];
+  const updates:Input = {};
+  if (plan) {
+    const label = `${workflowNames[plan.workflow]}${plan.requiresTest ? ' พร้อมขั้นทดสอบ' : ''}`;
+    const stored = {workflow:plan.workflow,requiresTest:Number(plan.requiresTest)};
+    Object.assign(updates,stored);
+    await propagate(s,task,actorId,stored,`เปลี่ยนกระบวนการตามงานแม่เป็น ${label}`);
+    labels.push(`กระบวนการเป็น ${label}`);
+  }
+  if (!task.shared && input.assigneeIds !== undefined) {
+    const ids = await checkedAssignees(s,task.workspaceId,input.assigneeIds);
+    const existing = await rows(s,'assignments').find({taskId:id},opt(s)).sort({userId:1}).toArray();
+    if (JSON.stringify(ids) !== JSON.stringify(existing.map(row => row.userId))) {
+      await setAssignees(s,id,ids);
+      labels.push('ผู้รับผิดชอบ');
+    }
+  }
+  for (const [key,value] of changes) {
+    updates[key] = value;
+    if (key === 'status') {
+      updates.manualStatus = value;
+      labels.push(`สถานะจาก “${statusLabel[task.status]}” เป็น “${statusLabel[value]}”`);
+    } else {
+      if (key === 'projectId') await propagate(s,task,actorId,{projectId:value},'ย้ายโปรเจกต์ตามงานแม่');
+      labels.push(fieldLabels[key]);
+    }
+  }
+  if (!labels.length) return;
+  const mutation = Object.keys(updates).length ? {$set:updates,$inc:{version:1}} : {$inc:{version:1}};
+  const result = await rows(s,'tasks').updateOne({_id:id,version:task.version},mutation,opt(s));
+  if (!result.matchedCount) throw new ApiError(409,'งานมีการเปลี่ยนแปลง กรุณาโหลดข้อมูลล่าสุดก่อนลองอีกครั้ง');
+  const eventId = await recordEvent(s,id,actorId,(undoOf ? 'ย้อนคืน' : 'แก้ไข') + labels.join(', '));
+  const revisions = changes.filter(([key]) => reversibleFields.has(key)).map(([field,value]) => ({
+    _id:composite(eventId,field),eventId,field,beforeValue:JSON.stringify(fieldValue(field,task[field])),
+    afterValue:JSON.stringify(fieldValue(field,value)),undoOf
+  }));
+  if (revisions.length) await rows(s,'history_changes').insertMany(revisions,opt(s));
+  if (fields.status && fields.status !== task.status) {
+    await recordTransition(s,eventId,task.status,fields.status,decision);
+    await recalculateAncestors(s,task.workspaceId,task.parentId);
+  }
+}
+
+async function recordBatch(s:Store, batch:string, actorId:string, body:string) {
+  const tasks = await rows(s,'tasks').find({deletedBatch:batch},{...opt(s),projection:{id:1}}).toArray();
+  if (tasks.length) await rows(s,'history').insertMany(tasks.map(task => eventDocument(task.id,actorId,body)),opt(s));
+}
+
+export async function deleteTask(s:Store, actorId:string, id:string, version:unknown) {
+  const task = await getTask(s,actorId,id,false,'write');
+  if (!canDelete(task)) throw noDelete();
+  checkVersion(task,version);
+  const batch = randomUUID();
+  const now = Date.now();
+  const ids = [id,...await descendantIds(s,task.workspaceId,id)];
+  await rows(s,'tasks').updateMany({_id:{$in:ids},deletedBatch:null},{$set:{deletedBatch:batch,deletedRoot:id,
+    deletedAt:new Date(now).toISOString(),expiresAt:new Date(now+30*86400000).toISOString()},$inc:{version:1}},opt(s));
+  await recordBatch(s,batch,actorId,'ย้ายงานเข้าถังขยะ');
+  await recalculateAncestors(s,task.workspaceId,task.parentId,true);
+}
+
+export async function restoreTask(s:Store, actorId:string, id:string, version:unknown) {
+  const task = await getTask(s,actorId,id,true,'write');
+  if (!canDelete(task)) throw noDelete();
+  checkVersion(task,version);
+  if (task.deletedRoot !== id) throw new ApiError(409,'กรุณากู้คืนที่งานหลักของชุดที่ลบ');
+  if (task.expiresAt <= new Date().toISOString()) throw new ApiError(410,'เลยกำหนดเวลากู้คืนแล้ว');
+  if (task.parentId && !await rows(s,'tasks').findOne({_id:task.parentId,deletedBatch:null},opt(s))) throw new ApiError(409,'กรุณากู้คืนงานแม่ก่อน');
+  await recordBatch(s,task.deletedBatch,actorId,'กู้คืนงานจากถังขยะ');
+  await rows(s,'tasks').updateMany({deletedBatch:task.deletedBatch},{$set:{deletedBatch:null,deletedRoot:null,deletedAt:null,expiresAt:null},$inc:{version:1}},opt(s));
+  await recalculateAncestors(s,task.workspaceId,task.parentId,true);
+}
+
+export async function validateComment(s:Store, actorId:string, taskId:string, input:Input, withImage:boolean, forWrite = false) {
+  await getTask(s,actorId,taskId,false,forWrite ? 'write' : 'edit');
+  const body = stringField(input.body ?? '','ความคิดเห็น',4000,!withImage);
+  const parentId = input.parentId ? idField(input.parentId) : null;
+  if (parentId && !await rows(s,'comments').findOne({_id:parentId,taskId},opt(s))) throw noAccess();
+  return {body,parentId};
+}
+
+export async function addComment(s:Store, actorId:string, taskId:string, input:Input, image?:{commentId:string,name:string}) {
+  const {body,parentId} = await validateComment(s,actorId,taskId,input,Boolean(image),true);
+  const id = image?.commentId ?? randomUUID();
+  await rows(s,'comments').insertOne({_id:id,id,taskId,authorId:actorId,body,parentId,createdAt:new Date().toISOString(),
+    imageName:image?.name ?? null,seq:seq()},opt(s));
+  return id;
+}
+
+async function historyForTask(s:Store, taskId:string) {
+  return rows(s,'history').find({taskId},opt(s)).sort({seq:-1,createdAt:-1,_id:-1}).toArray();
+}
+
+async function fieldHistory(s:Store, task:Task, events:Record<string,any>[]) {
+  const ids = events.map(row => row.id);
+  const changes = await rows(s,'history_changes').find({eventId:{$in:ids}},opt(s)).toArray();
+  const order = new Map(ids.map((id,index) => [id,index]));
+  changes.sort((a,b) => order.get(a.eventId) - order.get(b.eventId));
+  const seen = new Set<string>();
+  return changes.map(({eventId,field,beforeValue,afterValue,undoOf}) => {
+    const before = JSON.parse(beforeValue), after = JSON.parse(afterValue);
+    const start = field === 'startDate' ? before : task.startDate;
+    const due = field === 'dueDate' ? before : task.dueDate;
+    const canUndo = !seen.has(field) && fieldValue(field,task[field]) === after && (!start || !due || start <= due);
+    seen.add(field);
+    return {eventId,field,before,after,canUndo,undoOf};
+  });
+}
+
+export async function taskDetails(s:Store, actorId:string, taskId:string) {
+  const task = await getTask(s,actorId,taskId);
+  const rawComments = await rows(s,'comments').find({taskId},opt(s)).sort({seq:1,createdAt:1,_id:1}).toArray();
+  const events = await historyForTask(s,taskId);
+  const authorIds = [...new Set([...rawComments,...events].map(row => row.authorId).filter(Boolean))];
+  const users = await rows(s,'users').find({_id:{$in:authorIds}},{...opt(s),projection:{id:1,name:1}}).toArray();
+  const names = new Map(users.map(user => [user.id,user.name]));
+  const comments = rawComments.map(({id,authorId,body,parentId,createdAt,imageName}) => ({
+    id,authorId,authorName:names.get(authorId),body,parentId,createdAt,
+    ...(imageName ? {image:{name:imageName,url:`/api/tasks/${taskId}/comments/${id}/image`}} : {})
+  }));
+  const transitions = await rows(s,'task_transitions').find({_id:{$in:events.map(event => event.id)}},opt(s)).toArray();
+  const transitionById = new Map(transitions.map(row => [row.eventId,row]));
+  const revisions = await fieldHistory(s,task,events);
+  const byEvent = new Map<string,Omit<typeof revisions[number],'eventId'>[]>();
+  for (const {eventId,...change} of revisions) {
+    if (!byEvent.has(eventId)) byEvent.set(eventId,[]);
+    byEvent.get(eventId).push(change);
+  }
+  let reviewFeedback = null, currentCycle = true;
+  const history = events.map(({id,authorId,body,createdAt}) => {
+    const authorName = names.get(authorId) ?? 'ระบบ';
+    const transition = transitionById.get(id);
+    const feedback = transition?.reviewPart ? {part:transition.reviewPart,note:transition.reviewNote,
+      stage:transition.fromStatus,authorName,createdAt} : null;
+    if (!reviewFeedback && currentCycle && feedback) reviewFeedback = feedback;
+    if (transition && terminal.has(transition.fromStatus) && !terminal.has(transition.toStatus)) currentCycle = false;
+    return {id,authorName,body,createdAt,reviewFeedback:feedback,changes:byEvent.get(id) ?? []};
+  });
+  return {comments,history,reviewFeedback};
+}
+
+export async function undoField(s:Store, actorId:string, id:string, {version,historyId,field}:Input) {
+  const task = await getTask(s,actorId,id,false,'edit');
+  checkVersion(task,version);
+  if (typeof field !== 'string' || !reversibleFields.has(field)) throw new ApiError(400,'ยังไม่รองรับการย้อนคืนช่องนี้');
+  const history = await fieldHistory(s,task,await historyForTask(s,id));
+  const change = history.find(row => row.eventId === historyId && row.field === field);
+  if (!change) throw noAccess();
+  if (!change.canUndo) throw new ApiError(409,'ไม่สามารถย้อนคืนได้ เนื่องจากค่าปัจจุบันเปลี่ยนแปลงแล้ว');
+  await editTask(s,actorId,id,{version,[field]:change.before},change.eventId);
+}

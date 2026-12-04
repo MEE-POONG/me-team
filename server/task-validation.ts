@@ -1,0 +1,97 @@
+import { defaultTesting, statusOrder } from '../shared/workflow.ts';
+import type { Plan, Status, Workflow } from '../shared/workflow.ts';
+
+type StoredPlan = {workflow:Workflow, requiresTest:boolean | number};
+type PlanInput = {workflow?:unknown, requiresTest?:unknown};
+type TaskInput = PlanInput & Record<string,unknown>;
+type EditableFields = {title:string,description:string,status:Status,priority:string,blocked:number,startDate:string,dueDate:string,projectId:string | null};
+
+const basePlan:Plan = {workflow:'normal',requiresTest:false};
+
+function resolvePlan(input:PlanInput, base:StoredPlan = basePlan):Plan {
+  const workflow = input.workflow === undefined ? base.workflow : choice(input.workflow, ['easy','normal','hard'] as const);
+  const requiresTest = input.requiresTest === undefined ?
+    (workflow === base.workflow ? Boolean(base.requiresTest) : defaultTesting(workflow)) : input.requiresTest;
+  if (typeof requiresTest !== 'boolean') throw new ApiError(400,'กรุณาระบุว่าจะใช้ขั้นทดสอบหรือไม่');
+  if (workflow === 'easy' && requiresTest) throw new ApiError(400,'กระบวนการแบบง่ายไม่มีขั้นทดสอบ');
+  return {workflow,requiresTest};
+}
+
+export class ApiError extends Error {
+  status:number;
+  constructor(status:number, message:string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function stringField(value:unknown, label:string, limit:number, required = false):string {
+  if (typeof value !== 'string' || value.length > limit || (required && !value.trim())) {
+    throw new ApiError(400, `กรุณาตรวจสอบ${label} (ไม่เกิน ${limit} ตัวอักษร)`);
+  }
+  return value.trim();
+}
+
+export function choice<T extends string>(value:unknown, options:readonly T[]):T {
+  if (typeof value !== 'string' || !options.includes(value as T)) throw new ApiError(400, 'ค่าที่เลือกไม่ถูกต้อง');
+  return value as T;
+}
+
+function idField(value:unknown):string {
+  if (typeof value !== 'string' || !value || value.length > 100) throw new ApiError(400, 'รหัสอ้างอิงไม่ถูกต้อง');
+  return value;
+}
+
+function dateField(value) {
+  if (value === '') return value;
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new ApiError(400, 'วันที่ไม่ถูกต้อง');
+  const date = new Date(value + 'T00:00:00Z');
+  if (Number.isNaN(date.valueOf()) || date.toISOString().slice(0, 10) !== value) throw new ApiError(400, 'วันที่ไม่ถูกต้อง');
+  return value;
+}
+
+const terminal = new Set(['done', 'cancelled', 'closed', 'mixed']);
+const manualStatuses = statusOrder.filter(status => status !== 'mixed');
+const noAccess = () => new ApiError(404, 'ไม่พบรายการนี้ในพื้นที่ที่เข้าถึงได้');
+const noDelete = () => new ApiError(403, 'คุณไม่มีสิทธิ์ลบหรือกู้คืนงานนี้');
+
+function checkVersion(task, expected) {
+  if (!Number.isSafeInteger(expected)) throw new ApiError(400, 'กรุณาระบุเวอร์ชันงาน');
+  if (task.version !== expected) throw new ApiError(409, 'งานมีการเปลี่ยนแปลง กรุณาโหลดข้อมูลล่าสุดก่อนลองอีกครั้ง');
+}
+
+function canDelete(task) {
+  return task.role === 'owner' || task.role === 'manager';
+}
+
+function derivedStatus(children, manual) {
+  if (!children.length) return manual;
+  if (children.some(row => !terminal.has(row.status))) return terminal.has(manual) ? 'doing' : manual;
+  const first = children[0].status;
+  return children.every(row => row.status === first) ? first : 'mixed';
+}
+
+function validateFields(input:TaskInput) {
+  const fields:Partial<EditableFields> = {};
+  if ('title' in input) fields.title = stringField(input.title, 'ชื่องาน', 200, true);
+  if ('description' in input) fields.description = stringField(input.description, 'รายละเอียด', 10000);
+  if ('status' in input) fields.status = choice(input.status, manualStatuses);
+  if ('priority' in input) fields.priority = choice(input.priority, ['low','normal','high']);
+  if ('blocked' in input) {
+    if (typeof input.blocked !== 'boolean') throw new ApiError(400, 'ป้ายติดปัญหาไม่ถูกต้อง');
+    fields.blocked = Number(input.blocked);
+  }
+  if ('startDate' in input) fields.startDate = dateField(input.startDate);
+  if ('dueDate' in input) fields.dueDate = dateField(input.dueDate);
+  return fields;
+}
+
+function validateRange({startDate, dueDate}:{startDate?:string,dueDate?:string}) {
+  if (startDate && dueDate && startDate > dueDate) throw new ApiError(400, 'วันเริ่มต้องไม่อยู่หลังกำหนดส่ง');
+}
+
+const fieldLabels = {title:'ชื่องาน',description:'รายละเอียด',priority:'ความสำคัญ',blocked:'ป้ายติดปัญหา',startDate:'วันเริ่ม',dueDate:'กำหนดส่ง',projectId:'โปรเจกต์'};
+const reversibleFields = new Set(['title','description','priority','blocked','startDate','dueDate']);
+const fieldValue = (key,value) => key === 'blocked' ? Boolean(value) : value;
+
+export { resolvePlan, idField, noAccess, noDelete, checkVersion, canDelete, derivedStatus, terminal, validateFields, validateRange, fieldLabels, reversibleFields, fieldValue };

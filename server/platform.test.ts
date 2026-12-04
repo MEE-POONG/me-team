@@ -1,0 +1,555 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtempSync, rmSync, rmdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { nextStatus } from '../shared/workflow.ts';
+import { openDatabase } from './database.ts';
+import { atomic, rows } from './mongo.ts';
+import { makeServer } from './main.ts';
+import { testStore } from './test-mongo.ts';
+import { createWorkspace, createProject, createTask, deleteTask, editTask, getTask, restoreTask } from './tasks.ts';
+import type { TaskShareMail } from './task-invitations.ts';
+
+async function fixture(t, getShareMail?:()=>TaskShareMail | null) {
+  const store = await testStore(t);
+  const server = makeServer(store,undefined,getShareMail);
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(async () => { await new Promise(finish => server.close(finish)); });
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const origin = 'http://127.0.0.1:' + address.port;
+  return () => {
+    let cookie = '';
+    async function call(method:string, path:string, body?:unknown, expected = 200) {
+      const res = await fetch(origin + '/api/' + path, {
+        method, headers:{'Content-Type':'application/json', Cookie:cookie}, body:body === undefined ? undefined : JSON.stringify(body)
+      });
+      const setCookie = res.headers.get('set-cookie');
+      if (setCookie) cookie = setCookie.split(';')[0];
+      const data = await res.json();
+      assert.equal(res.status, expected, method + ' ' + path + ': ' + JSON.stringify(data));
+      return data;
+    }
+    async function advance(id:string,target:string) {
+      for (let step=0; step<9; step++) {
+        const task = (await call('GET','state')).tasks.find(row => row.id===id);
+        if (task.status === target) return;
+        let status;
+        if (['done','cancelled','closed'].includes(task.status)) status = 'todo';
+        else if (target === 'cancelled' || target === 'closed') status = target;
+        else status = nextStatus(task);
+        assert.ok(status);
+        await call('PATCH','tasks/'+id,{status,version:task.version});
+      }
+      assert.fail('Could not reach requested status');
+    }
+    return {call, advance, state:() => call('GET','state'), register:email => call('POST','register',{name:'สมาชิก',email,password:'test-pass-1234'})};
+  };
+}
+
+test('external task sharing is scoped, account-bound and revocable in personal and team projects', async t => {
+  const createClient = await fixture(t,() => null);
+  const owner = createClient(), guest = createClient(), stranger = createClient();
+  await owner.register('share-owner@example.test');
+  const guestEmail = 'share-guest@example.test';
+  await guest.register(guestEmail);
+  await stranger.register('share-stranger@example.test');
+  const personalId = (await owner.state()).workspaces[0].id;
+  const {id:teamId} = await owner.call('POST','workspaces',{name:'ทีมภายใน',type:'group'},201);
+
+  for (const workspaceId of [personalId,teamId]) {
+    const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์ภายใน'},201);
+    const create = async (title:string,parentId?:string) => (await owner.call('POST','tasks',{workspaceId,projectId,title,parentId},201)).id;
+    const parent = await create('งานแม่ภายใน');
+    const shared = await create('งานที่แชร์',parent);
+    const sibling = await create('งานอื่นภายใน',parent);
+    const child = await create('งานย่อยที่แชร์',shared);
+    const sharesPath = `tasks/${shared}/shares`;
+    assert.equal((await owner.state()).tasks.find(task => task.id === shared).canShare,true);
+    assert.deepEqual(await owner.call('GET',sharesPath),{shares:[],emailAvailable:false});
+    const {link} = await owner.call('POST',sharesPath,{email:guestEmail,role:'view',delivery:'link'});
+    const token = link.split('=')[1];
+    assert.match(link,/^\/workspace#task-invite=[a-f0-9]{64}$/);
+    const {shares:[invitation]} = await owner.call('GET',sharesPath);
+    assert.equal(invitation.status,'pending');
+    assert.equal(JSON.stringify(invitation).includes(token),false);
+    await guest.call('GET',`tasks/${shared}`,undefined,404);
+    await stranger.call('POST','task-shares/accept',{token},403);
+    assert.deepEqual(await guest.call('POST','task-shares/accept',{token}),{taskId:shared});
+    await guest.call('POST','task-shares/accept',{token},400);
+    const {workspaces,projects,tasks,people} = await guest.state();
+    assert.ok(!workspaces.some(space => space.id === workspaceId));
+    assert.ok(!projects.some(project => project.id === projectId));
+    assert.equal(people.length,1);
+    assert.deepEqual(tasks.map(task => task.id),[shared,child]);
+    assert.deepEqual(tasks.map(task => task.parentId),[null,shared]);
+    assert.ok(tasks.every(task => task.shared && !task.canEdit && !task.canShare && !task.canDelete && !task.workspaceId && task.projectId === null));
+    await guest.call('GET',`tasks/${parent}`,undefined,404);
+    await guest.call('GET',`tasks/${sibling}`,undefined,404);
+    await guest.call('GET',`tasks/${child}`);
+    await guest.call('GET',sharesPath,undefined,404);
+    await guest.call('PATCH',`tasks/${child}`,{version:tasks[1].version,title:'แก้โดยผู้ดู'},403);
+    await guest.call('POST',`tasks/${child}/comments`,{body:'ความคิดเห็น'},403);
+    await guest.call('POST','tasks',{parentId:child,title:'งานใหม่'},403);
+
+    const sharePath = `${sharesPath}/${invitation.id}`;
+    await owner.call('PATCH',sharePath,{role:'edit'});
+    const editable = (await guest.state()).tasks.find(task => task.id === child);
+    assert.equal(editable.canEdit,true);
+    await guest.call('PATCH',`tasks/${child}`,{version:editable.version,projectId},403);
+    await guest.call('PATCH',`tasks/${child}`,{version:editable.version,title:'แก้โดยผู้รับเชิญ'});
+    await guest.call('POST',`tasks/${child}/comments`,{body:'ความคิดเห็น'},201);
+    const {id:newTask} = await guest.call('POST','tasks',{parentId:child,title:'งานย่อยจากผู้รับเชิญ'},201);
+    await guest.call('DELETE',`tasks/${newTask}`,{version:1},403);
+    await owner.call('DELETE',sharePath,{});
+    assert.deepEqual((await guest.state()).tasks,[]);
+    await guest.call('GET',`tasks/${newTask}`,undefined,404);
+    await guest.call('POST',`tasks/${child}/comments`,{body:'หลังถอนสิทธิ์'},404);
+  }
+});
+
+test('task email invite can be accepted after registration and failed delivery can be retried', async t => {
+  const received:{email:string;link:string}[] = [];
+  let failDelivery = true;
+  const createClient = await fixture(t,() => ({base:new URL('https://meteam.example/'),async send(email,link) {
+    if (failDelivery) throw new Error('SMTP unavailable');
+    received.push({email,link});
+  }}));
+  const owner = createClient(), guest = createClient();
+  await owner.register('mail-owner@example.test');
+  const workspaceId = (await owner.state()).workspaces[0].id;
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์'},201);
+  const {id:taskId} = await owner.call('POST','tasks',{workspaceId,projectId,title:'งาน'},201);
+  const sharesPath = `tasks/${taskId}/shares`;
+  const email = 'new-guest@example.test';
+  await owner.call('POST',sharesPath,{email,role:'edit',delivery:'link'},400);
+  const invite = {email,role:'edit',delivery:'email'};
+  await owner.call('POST',sharesPath,invite,502);
+  assert.deepEqual(await owner.call('GET',sharesPath),{shares:[],emailAvailable:true});
+  failDelivery = false;
+  assert.deepEqual(await owner.call('POST',sharesPath,invite),{ok:true});
+  assert.equal(received.length,1);
+  assert.equal(received[0].email,email);
+  const inviteUrl = new URL(received[0].link);
+  assert.equal(inviteUrl.pathname,'/workspace');
+  const token = new URLSearchParams(inviteUrl.hash.slice(1)).get('task-invite');
+  assert.match(token,/^[a-f0-9]{64}$/);
+  await guest.call('POST','task-shares/accept',{token},401);
+  await guest.register(email);
+  assert.deepEqual(await guest.call('POST','task-shares/accept',{token}),{taskId});
+  assert.equal((await guest.state()).tasks[0].canEdit,true);
+});
+
+test('profile updates, password rotation and team membership work across independent sessions', async t => {
+  const createClient = await fixture(t);
+  const owner = createClient(), otherDevice = createClient(), peer = createClient();
+  const email = 'profile-owner@example.test';
+  const signup = await owner.register(email);
+  const {id:peerId} = await peer.register('profile-peer@example.test');
+  await otherDevice.call('POST','login',{email,password:'test-pass-1234'});
+  await owner.call('PATCH','profile',{name:'มิน',bio:'ออกแบบผลิตภัณฑ์'});
+  const self = (await otherDevice.state()).user;
+  assert.equal(self.name,'มิน');
+  assert.equal(self.bio,'ออกแบบผลิตภัณฑ์');
+  assert.equal(self.email,email);
+  const {id} = await owner.call('POST','workspaces',{type:'group',name:'ทีมเว็บไซต์',description:'ดูแลเว็บ'},201);
+  const team = 'workspaces/'+id;
+  const {token} = await owner.call('POST',team+'/invites');
+  await peer.call('POST','join',{token});
+  const visible = (await peer.state()).people.find(person => person.id === signup.id);
+  assert.deepEqual(visible,{id:signup.id,name:'มิน',bio:'ออกแบบผลิตภัณฑ์'});
+  await peer.call('PATCH',team,{name:'แก้โดยสมาชิก'},403);
+  await owner.call('PATCH',team,{name:'ทีมใหม่',description:'โปรเจกต์หน้าเว็บ'});
+  const shared = (await peer.state()).workspaces.find(space => space.id===id);
+  assert.equal(shared.name,'ทีมใหม่');
+  assert.equal(shared.description,'โปรเจกต์หน้าเว็บ');
+  const {id:taskId} = await owner.call('POST','tasks',{workspaceId:id,title:'ส่งมอบ',assigneeIds:[peerId]},201);
+  await owner.call('POST',team+'/leave',{},403);
+  await peer.call('POST',team+'/leave',{});
+  assert.equal((await peer.state()).people.some(person => person.id === signup.id),false);
+  assert.deepEqual((await owner.state()).tasks.find(task => task.id===taskId).assigneeIds,[]);
+  const newPassword = 'new-private-password';
+  await owner.call('POST','profile/password',{currentPassword:'incorrect',password:newPassword},401);
+  const changed = await owner.call('POST','profile/password',{currentPassword:'test-pass-1234',password:newPassword});
+  assert.ok(changed.recoveryCodes.length && !signup.recoveryCodes.includes(changed.recoveryCodes[0]));
+  assert.equal((await owner.state()).user.id,signup.id);
+  await otherDevice.call('GET','state',undefined,401);
+  await otherDevice.call('POST','login',{email,password:'test-pass-1234'},401);
+  await otherDevice.call('POST','login',{email,password:newPassword});
+});
+
+test('nested completion preserves outcomes and reopens all ancestors, with optimistic writes', async t => {
+  const alice = (await fixture(t))();
+  await alice.register('alice@example.test');
+  const workspaceId = (await alice.state()).workspaces[0].id;
+  async function create(title,parentId,status = 'todo') {
+    const {id} = await alice.call('POST','tasks',{workspaceId,title,parentId},201);
+    await alice.advance(id,status);
+    return id;
+  }
+  const task = async id => (await alice.state()).tasks.find(row => row.id === id);
+  async function edit(id,status,expected = 200) {
+    if (expected === 200) await alice.advance(id,status);
+    else await alice.call('PATCH','tasks/' + id,{version:(await task(id)).version,status},expected);
+  }
+  const root = await create('งานหลัก',null);
+  const middle = await create('งานระหว่างระดับ',root);
+  const first = await create('ใบที่หนึ่ง',middle,'done');
+  assert.equal((await task(root)).status,'done');
+  const second = await create('ใบที่สอง',middle);
+  assert.ok(['todo','doing'].includes((await task(root)).status));
+  await edit(root,'done',409);
+  const stale = (await task(second)).version;
+  await edit(second,'cancelled');
+  assert.equal((await task(middle)).status,'mixed');
+  assert.equal((await task(root)).status,'mixed');
+  await alice.call('PATCH','tasks/' + second,{version:stale,title:'ค่าเก่า'},409);
+  await edit(first,'cancelled');
+  assert.equal((await task(root)).status,'cancelled');
+  await edit(first,'closed');
+  assert.equal((await task(root)).status,'mixed');
+  await edit(second,'closed');
+  assert.equal((await task(root)).status,'closed');
+  await edit(second,'review');
+  assert.ok(['todo','doing','review'].includes((await task(root)).status));
+  const {history} = await alice.call('GET','tasks/' + root);
+  assert.ok(history.some(event => event.authorName === 'ระบบ' && event.body.includes('ผลลัพธ์ผสม')));
+});
+
+test('trash restores only its deletion event with comments, a deadline and an active parent', async t => {
+  const client = (await fixture(t))();
+  await client.register('trash@example.test');
+  const workspaceId = (await client.state()).workspaces[0].id;
+  const create = async (title,parentId,status) => {
+    const {id} = await client.call('POST','tasks',{workspaceId,title,parentId},201);
+    await client.advance(id,status);
+    return id;
+  };
+  const parent = await create('แม่',null,'doing');
+  const finished = await create('เสร็จแล้ว',parent,'done');
+  const active = await create('ยังไม่เสร็จ',parent,'doing');
+  const comment = await client.call('POST','tasks/' + finished + '/comments',{body:'บันทึกจากทีม'},201);
+  await client.call('POST','tasks/' + active + '/comments',{body:'ตอบกลับข้ามงาน',parentId:comment.id},404);
+  async function remove(id) {
+    const {version} = (await client.state()).tasks.find(row => row.id === id);
+    await client.call('DELETE','tasks/' + id,{version});
+  }
+  async function restore(id,expected = 200) {
+    const {version,expiresAt} = (await client.state()).trash.find(row => row.id === id);
+    assert.ok(Date.parse(expiresAt) > Date.now() + 29 * 86400000);
+    await client.call('POST','tasks/' + id + '/restore',{version},expected);
+  }
+  await remove(active);
+  assert.equal((await client.state()).tasks.find(row => row.id === parent).status,'done');
+  await remove(parent);
+  assert.equal((await client.state()).trash.find(row => row.id === parent).deletedCount,2);
+  await client.call('GET','tasks/' + finished,undefined,404);
+  await restore(active,409);
+  await restore(parent);
+  assert.deepEqual((await client.state()).trash.map(row => row.id),[active]);
+  assert.equal((await client.call('GET','tasks/' + finished)).comments[0].body,'บันทึกจากทีม');
+  await restore(active);
+  assert.equal((await client.state()).tasks.find(row => row.id === parent).status,'doing');
+});
+
+test('group invitations are single use, members cannot manage/delete and revocation applies immediately', async t => {
+  const newClient = await fixture(t);
+  const [owner, member, stranger] = [newClient(),newClient(),newClient()];
+  await owner.register('owner@example.test');
+  const {id:memberId} = await member.register('member@example.test');
+  await stranger.register('stranger@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{name:'กลุ่มทดสอบ',type:'group'},201);
+  const {id:taskId} = await owner.call('POST','tasks',{workspaceId,title:'งานทีม'},201);
+  await member.call('GET','tasks/' + taskId,undefined,404);
+  const {token} = await owner.call('POST','workspaces/' + workspaceId + '/invites');
+  await member.call('POST','join',{token});
+  await stranger.call('POST','join',{token},404);
+  assert.equal((await member.state()).tasks.find(row => row.id === taskId).canDelete,false);
+  const {id:sub} = await member.call('POST','tasks',{workspaceId,parentId:taskId,title:'งานย่อย',assigneeIds:[memberId]},201);
+  await member.call('DELETE','tasks/' + sub,{version:1},403);
+  await member.call('POST','workspaces/' + workspaceId + '/invites',{},403);
+  await member.call('POST','tasks/' + sub + '/comments',{body:'ทำแล้ว'},201);
+  await owner.call('POST','workspaces/' + workspaceId + '/remove-member',{userId:memberId});
+  await member.call('POST','tasks/' + sub + '/comments',{body:'หลังออกจากกลุ่ม'},404);
+  await member.call('GET','tasks/' + sub,undefined,404);
+  assert.ok(!(await member.state()).workspaces.some(row => row.id === workspaceId));
+  assert.deepEqual((await owner.state()).tasks.find(row => row.id === sub).assigneeIds,[]);
+  const {id:org} = await owner.call('POST','workspaces',{name:'องค์กร',type:'organization'},201);
+  await owner.call('POST','workspaces/' + org + '/invites',{},403);
+});
+
+test('demo visitors are isolated and account preferences survive a fresh login', async t => {
+  const createClient = await fixture(t);
+  const first = createClient(), second = createClient();
+  await first.call('GET','state',undefined,401);
+  await first.call('POST','demo');
+  await second.call('POST','demo');
+  const a = await first.state(), b = await second.state();
+  assert.ok(a.user.demo);
+  assert.equal(a.user.accent,'blue');
+  assert.equal(a.user.mode,'light');
+  assert.ok(a.tasks.length > 4);
+  assert.deepEqual(a.workspaces.map(row => row.type),['group','personal']);
+  assert.ok(!a.people.some(p => b.people.find(s => s.id === p.id)));
+  await second.call('GET','tasks/' + a.tasks[0].id,undefined,404);
+  await first.call('POST','workspaces/' + a.workspaces[0].id + '/invites',{},403);
+  await first.register('theme@example.test');
+  assert.deepEqual((await first.state()).tasks,[]);
+  const {user} = await first.state();
+  assert.equal(user.accent,'blue');
+  assert.equal(user.mode,'light');
+  await first.call('PATCH','settings',{accent:'green',mode:'dark'});
+  await first.call('POST','logout');
+  await first.call('GET','state',undefined,401);
+  await second.call('POST','login',{email:'theme@example.test',password:'incorrect'},401);
+  await second.call('POST','login',{email:'THEME@example.test',password:'test-pass-1234'});
+  assert.equal((await second.state()).user.mode,'dark');
+  assert.equal((await second.state()).user.accent,'green');
+});
+
+test('field undo compares current versions, preserves other fields, and records the source event', async t => {
+  const client = (await fixture(t))();
+  await client.register('history@example.test');
+  const workspaceId = (await client.state()).workspaces[0].id;
+  const {id} = await client.call('POST','tasks',{workspaceId,title:'ชื่อเดิม'},201);
+  const path = 'tasks/' + id;
+  const task = async () => (await client.state()).tasks.find(row => row.id === id);
+  const edit = async fields => client.call('PATCH',path,{version:(await task()).version,...fields});
+  await edit({title:'ชื่อปัจจุบัน',description:'เก็บไว้',blocked:true});
+  const {history} = await client.call('GET',path);
+  const event = history[0];
+  assert.deepEqual(history[1].changes,[]);
+  assert.equal(event.changes.length,3);
+  assert.ok(event.changes.every(row => row.canUndo));
+  await edit({priority:'high'});
+  await client.call('POST',path + '/undo',{historyId:event.id,field:'title',version:2},409);
+  const undo = async (historyId,field,expected=200) => client.call('POST',path+'/undo',{version:(await task()).version,historyId,field},expected);
+  await undo(event.id,'title');
+  assert.equal((await task()).title,'ชื่อเดิม');
+  assert.equal((await task()).description,'เก็บไว้');
+  assert.equal((await task()).priority,'high');
+  const latest = (await client.call('GET',path)).history[0];
+  assert.equal(latest.changes[0].undoOf,event.id);
+  assert.ok(latest.body.includes('ย้อนคืน'));
+  await edit({title:'ชื่อปัจจุบัน'});
+  await undo(event.id,'title',409);
+  await undo(event.id,'blocked');
+  assert.equal((await task()).blocked,false);
+  await edit({startDate:'2030-07-05',dueDate:'2030-07-14'});
+  await edit({startDate:'2030-07-01'});
+  const dateEvent = (await client.call('GET',path)).history[0];
+  await edit({dueDate:'2030-07-02'});
+  await undo(dateEvent.id,'startDate',409);
+});
+
+test('due reminders respect the account, membership, active status and current date after a reschedule', async t => {
+  const newClient = await fixture(t);
+  const owner = newClient(), member = newClient();
+  await owner.register('notify-owner@example.test');
+  const {id:memberId} = await member.register('notify-member@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{name:'การแจ้งเตือน',type:'group'},201);
+  const {token} = await owner.call('POST','workspaces/' + workspaceId + '/invites');
+  await member.call('POST','join',{token});
+  const now = Date.now();
+  const date = days => new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Bangkok',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(now+days*86400000));
+  async function create(title,days,status='todo') {
+    const {id} = await owner.call('POST','tasks',{workspaceId,title,dueDate:date(days),assigneeIds:[memberId]},201);
+    await owner.advance(id,status);
+    return id;
+  }
+  const late = await create('เลยกำหนด',-1), next = await create('ใกล้ส่ง',2);
+  await create('กำหนดเดือนหน้า',30);
+  await create('เสร็จแล้ว',1,'done');
+  const reminders = () => member.call('GET','reminders');
+  assert.deepEqual((await reminders()).items.map(row => [row.taskId,row.kind,row.alreadyRead]),[[late,'overdue',false],[next,'upcoming',false]]);
+  assert.deepEqual((await owner.call('GET','reminders')).items,[]);
+  await member.call('PATCH','reminders',{taskId:next});
+  assert.equal((await reminders()).items[1].alreadyRead,true);
+  await member.call('PATCH','reminders',{enabled:false});
+  assert.deepEqual(await reminders(),{enabled:false,items:[]});
+  await member.call('PATCH','reminders',{enabled:true});
+  await owner.call('PATCH','tasks/'+next,{version:1,dueDate:date(1)});
+  assert.equal((await reminders()).items[1].alreadyRead,false);
+  await member.call('PATCH','reminders',{readAll:true});
+  assert.ok((await reminders()).items.every(row => row.alreadyRead));
+  await owner.call('POST','workspaces/'+workspaceId+'/remove-member',{userId:memberId});
+  assert.deepEqual((await reminders()).items,[]);
+});
+
+test('a deep subtree propagates mixed results, moves projects, and restores by deletion batch', async t => {
+  const store = await testStore(t);
+  const owner = 'owner';
+  await rows(store,'users').insertOne({_id:owner,id:owner,name:'เจ้าของ'});
+  const workspaceId = await atomic(store,s => createWorkspace(s,owner,{name:'พื้นที่ทดสอบ',type:'personal'}));
+  const projectId = await atomic(store,s => createProject(s,owner,{workspaceId,name:'งานของทีม'}));
+  const depth = 1200;
+  const collection = rows(store,'tasks');
+  const chain = Array.from({length:depth},(_,i) => ({
+    _id:String(i),id:String(i),workspaceId,seq:i,projectId:null,parentId:i ? String(i-1) : null,
+    creatorId:owner,title:'งานหลายระดับ',description:'',status:'todo',manualStatus:'todo',blocked:0,
+    priority:'normal',startDate:'',dueDate:'',workflow:'normal',requiresTest:0,version:1,deletedBatch:null,
+    deletedRoot:null,expiresAt:null,deletedAt:null
+  }));
+  await collection.insertMany(chain);
+  const root = (deleted = false) => getTask(store,owner,'0',deleted);
+  const leafId = String(depth-1);
+  for (const [step,status] of ['rework','doing','review','done'].entries()) {
+    await atomic(store,s => editTask(s,owner,leafId,{version:step+1,status}));
+  }
+  assert.equal((await root()).status,'done');
+  const sibling = await atomic(store,async s => {
+    const id = await createTask(s,owner,{workspaceId,parentId:String(depth-2),title:'งานยกเลิก'});
+    await editTask(s,owner,id,{version:1,status:'cancelled'});
+    return id;
+  });
+  assert.equal((await root()).status,'mixed');
+  const version = (await root()).version;
+  await atomic(store,s => editTask(s,owner,'0',{version,projectId}));
+  assert.equal(await collection.countDocuments({projectId}),depth+1);
+
+  const siblingVersion = (await getTask(store,owner,sibling)).version;
+  await atomic(store,s => deleteTask(s,owner,sibling,siblingVersion));
+  const rootVersion = (await root()).version;
+  await atomic(store,s => deleteTask(s,owner,'0',rootVersion));
+  assert.equal(await collection.countDocuments({deletedBatch:null}),0);
+  const trashVersion = (await root(true)).version;
+  await atomic(store,s => restoreTask(s,owner,'0',trashVersion));
+  assert.equal(await collection.countDocuments({deletedBatch:null}),depth);
+  assert.equal((await root()).status,'done');
+  const deletedSibling = await getTask(store,owner,sibling,true);
+  await atomic(store,s => restoreTask(s,owner,sibling,deletedSibling.version));
+  assert.equal(await collection.countDocuments({deletedBatch:null}),depth+1);
+  assert.equal((await root()).status,'mixed');
+});
+
+test('project defaults are prospective and a task hierarchy shares one plan', async t => {
+  const client = (await fixture(t))();
+  await client.register('plans@example.test');
+  const workspaceId = (await client.state()).workspaces[0].id;
+  const {id:projectId} = await client.call('POST','projects',{workspaceId,name:'ระบบใหม่',workflow:'hard'},201);
+  const create = async (fields={}) => (await client.call('POST','tasks',{workspaceId,projectId,title:'งานใหม่',...fields},201)).id;
+  const find = async id => (await client.state()).tasks.find(row => row.id===id);
+  const change = async (id,fields,code=200) => client.call('PATCH','tasks/'+id,{version:(await find(id)).version,...fields},code);
+  const root = await create();
+  const child = await create({parentId:root});
+  const grandchild = await create({parentId:child});
+  assert.equal((await find(grandchild)).workflow,'hard');
+  assert.equal((await find(grandchild)).requiresTest,true);
+  await client.call('PATCH','projects/'+projectId,{workflow:'easy'});
+  assert.equal((await find(await create())).workflow,'easy');
+  const override = await create({workflow:'hard',requiresTest:false});
+  assert.equal((await find(override)).workflow,'hard');
+  assert.equal((await find(override)).requiresTest,false);
+  await client.advance(override,'review');
+  await change(override,{status:'testing'},409);
+  await change(override,{status:'done'},409);
+  await change(override,{status:'approval'});
+  await change(override,{status:'done'});
+  assert.equal((await find(root)).workflow,'hard');
+  await client.call('POST','tasks',{workspaceId,parentId:root,title:'เปลี่ยนแผน',workflow:'easy'},400);
+  await client.call('POST','tasks',{workspaceId,title:'ข้ามคิว',status:'doing',demoSeed:true},400);
+  await client.call('POST','tasks',{workspaceId,title:'ทดสอบ',workflow:'easy',requiresTest:true},400);
+  await change(child,{workflow:'normal'},409);
+  await change(root,{workflow:'normal',requiresTest:true});
+  assert.equal((await find(grandchild)).workflow,'normal');
+  assert.equal((await find(grandchild)).requiresTest,true);
+  assert.equal((await find(child)).canEditWorkflow,false);
+  await change(root,{status:'done'},409);
+  await change(grandchild,{status:'doing'},409);
+  await change(grandchild,{status:'rework'});
+  assert.equal((await find(root)).canEditWorkflow,false);
+  await change(root,{workflow:'easy'},409);
+  await change(grandchild,{status:'doing'});
+  await change(grandchild,{status:'review'});
+  await change(grandchild,{status:'done'},409);
+  await change(grandchild,{status:'testing'});
+  await change(grandchild,{status:'rework',reviewPart:'แบบฟอร์ม',reviewNote:'กรุณาแสดงวันหมดอายุ'});
+  await client.advance(grandchild,'done');
+  assert.equal((await find(root)).status,'done');
+  const easy = await create();
+  await change(easy,{status:'review'},409);
+  await change(easy,{status:'doing'});
+  await change(easy,{status:'done'});
+});
+
+test('hard workflow protects testing and approval, retains precise review history and clears feedback on reopening', async t => {
+  const createClient = await fixture(t), owner=createClient(), editor=createClient();
+  await owner.register('approver@example.test');
+  const {id:editorId} = await editor.register('reviewer@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{name:'ฝ่ายตรวจ',type:'group'},201);
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'บริการ',workflow:'hard'},201);
+  const {token} = await owner.call('POST','workspaces/'+workspaceId+'/invites');
+  await editor.call('POST','join',{token});
+  await editor.call('PATCH','projects/'+projectId,{workflow:'easy'},403);
+  const {id} = await owner.call('POST','tasks',{workspaceId,projectId,title:'ตรวจงาน',assigneeIds:[editorId],dueDate:'2020-01-01'},201);
+  const path = 'tasks/'+id;
+  const find = async c => (await c.state()).tasks.find(task => task.id===id);
+  const patch = async (c,fields,code=200) => c.call('PATCH',path,{version:(await find(c)).version,...fields},code);
+  assert.equal((await find(editor)).canApprove,false);
+  assert.equal((await find(editor)).canEditWorkflow,false);
+  await patch(editor,{workflow:'easy'},403);
+  await patch(editor,{status:'doing'});
+  await patch(owner,{requiresTest:false},409);
+  await patch(editor,{status:'review'});
+  await patch(editor,{status:'approval'},409);
+  await patch(editor,{status:'rework',reviewPart:'   ',reviewNote:'ลองใหม่'},400);
+  await patch(editor,{status:'rework',reviewPart:'ขั้นตอนจ่ายเงิน',reviewNote:'ทดสอบรอบใหม่เมื่อข้อมูลบัตรไม่ครบ'});
+  const {reviewFeedback} = await editor.call('GET',path);
+  assert.equal(reviewFeedback.stage,'review');
+  assert.equal(reviewFeedback.part,'ขั้นตอนจ่ายเงิน');
+  assert.equal(reviewFeedback.authorName,'สมาชิก');
+  assert.ok(reviewFeedback.createdAt);
+  assert.equal((await editor.call('GET','reminders')).items[0].taskId,id);
+  await editor.advance(id,'testing');
+  assert.equal((await editor.call('GET','reminders')).items[0].taskId,id);
+  await patch(editor,{status:'approval'});
+  assert.equal((await editor.call('GET','reminders')).items[0].taskId,id);
+  await patch(editor,{status:'done',canApprove:true},403);
+  await patch(editor,{status:'rework',reviewPart:'สรุปยอด',reviewNote:'ตรวจยอดรวม'},403);
+  await patch(owner,{status:'rework',reviewPart:'สรุปยอด',reviewNote:'ตรวจยอดรวม'});
+  assert.equal((await editor.call('GET',path)).reviewFeedback.stage,'approval');
+  await editor.advance(id,'approval');
+  const stale = (await find(owner)).version;
+  await patch(owner,{status:'done'});
+  await owner.call('PATCH',path,{status:'todo',version:stale},409);
+  await patch(editor,{status:'todo'});
+  const reopened = await editor.call('GET',path);
+  assert.equal(reopened.reviewFeedback,null);
+  assert.deepEqual(reopened.history.filter(event => event.reviewFeedback).map(event=>event.reviewFeedback.stage),['approval','review']);
+  await owner.call('POST','workspaces/'+workspaceId+'/remove-member',{userId:editorId});
+  await editor.call('GET',path,undefined,404);
+});
+
+test('an existing SQLite file gains default plans on tasks and projects without changing status or history', t => {
+  const dir = mkdtempSync(join(tmpdir(),'meteam-workflow-'));
+  const file = join(dir,'legacy.sqlite');
+  t.after(() => {
+    for (const suffix of ['','-shm','-wal']) rmSync(file+suffix,{force:true});
+    rmdirSync(dir);
+  });
+  const old = openDatabase(file);
+  const projectId = 'legacy-project', taskId = 'legacy-task';
+  old.exec(`
+    INSERT INTO users(id,name) VALUES('owner','เจ้าของ');
+    INSERT INTO workspaces(id,name,type) VALUES('legacy-workspace','ที่มีอยู่','personal');
+    INSERT INTO members(workspaceId,userId,role) VALUES('legacy-workspace','owner','owner');
+    INSERT INTO projects(id,workspaceId,name,color) VALUES('legacy-project','legacy-workspace','เดิม','green');
+    INSERT INTO tasks(id,workspaceId,projectId,creatorId,title,description,status,manualStatus,blocked,priority,startDate,dueDate,version)
+      VALUES('legacy-task','legacy-workspace','legacy-project','owner','งานเดิม','','review','review',0,'normal','','',3);
+    INSERT INTO history(id,taskId,authorId,body,createdAt) VALUES('legacy-event','legacy-task','owner','สร้างงาน','2026-01-01');
+  `);
+  for (const table of ['projects','tasks']) old.exec(`ALTER TABLE ${table} DROP COLUMN workflow; ALTER TABLE ${table} DROP COLUMN requiresTest;`);
+  old.exec('DROP TABLE task_transitions');
+  old.close();
+  for (let pass=0; pass<2; pass++) {
+    const db = openDatabase(file);
+    assert.deepEqual({...db.prepare('SELECT workflow,requiresTest FROM projects WHERE id=?').get(projectId)},{workflow:'normal',requiresTest:0});
+    assert.deepEqual({...db.prepare('SELECT workflow,requiresTest,status,version FROM tasks WHERE id=?').get(taskId)},
+      {workflow:'normal',requiresTest:0,status:'review',version:3});
+    assert.equal(db.prepare('SELECT count(*) AS n FROM history WHERE taskId=?').get(taskId).n,1);
+    db.close();
+  }
+});

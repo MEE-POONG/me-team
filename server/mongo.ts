@@ -1,0 +1,68 @@
+import { MongoClient, type ClientSession, type Db, type Collection, type IndexDescription } from 'mongodb';
+
+export type Store = {db:Db, session?:ClientSession};
+export const rows = (store:Store,name:string):Collection<any> => store.db.collection<any>(name);
+
+let previousSeq = 0;
+export function nextSeq() {
+  previousSeq = Math.max(previousSeq + 1,Date.now()*1000);
+  return previousSeq;
+}
+
+const indexes:Record<string,IndexDescription[]> = {
+  users:[{key:{email:1},unique:true,partialFilterExpression:{email:{$type:'string'}},collation:{locale:'en',strength:2}},
+    {key:{googleSubject:1},unique:true,sparse:true},
+    {key:{'passwordReset.hash':1},unique:true,sparse:true}],
+  email_verifications:[{key:{expiresAt:1},expireAfterSeconds:0}],
+  email_verification_deliveries:[{key:{expiresAt:1},expireAfterSeconds:0}],
+  password_reset_requests:[{key:{'challenge.expiresAt':1},expireAfterSeconds:0}],
+  sessions:[{key:{expiresAt:1}},{key:{userId:1}}], workspaces:[],
+  members:[{key:{userId:1,workspaceId:1}},{key:{workspaceId:1,userId:1},unique:true}],
+  invitations:[{key:{expiresAt:1}}], projects:[{key:{workspaceId:1}}],
+  task_shares:[{key:{taskId:1,email:1},unique:true},{key:{userId:1,workspaceId:1}},
+    {key:{tokenDigest:1},unique:true,sparse:true}],
+  tasks:[{key:{workspaceId:1}},{key:{parentId:1}},{key:{deletedBatch:1}}],
+  assignments:[{key:{taskId:1,userId:1},unique:true},{key:{userId:1}}],
+  comments:[{key:{taskId:1,seq:1}}], history:[{key:{taskId:1,seq:-1}}],
+  history_changes:[{key:{eventId:1,field:1},unique:true}], task_transitions:[],
+  reminder_settings:[],reminder_reads:[{key:{userId:1,taskId:1}}],
+  comment_images:[],image_cleanup:[],me_team_migrations:[]
+};
+
+export async function openMongo(uri:string) {
+  if (!uri) throw new Error('กรุณาตั้งค่า DATABASE_URL ของ MongoDB ใน .env');
+  let databaseName:string;
+  try {
+    const address = new URL(uri);
+    databaseName = decodeURIComponent(address.pathname.slice(1));
+    if (!['mongodb:','mongodb+srv:'].includes(address.protocol) || !databaseName) throw new Error();
+  } catch { throw new Error('DATABASE_URL ต้องเป็น MongoDB URI ที่ระบุชื่อฐานข้อมูล'); }
+  const client = new MongoClient(uri,{serverSelectionTimeoutMS:8000});
+  try {
+    await client.connect();
+    const db = client.db(databaseName);
+    const hello = await db.command({hello:1});
+    if (!hello.setName && hello.msg !== 'isdbgrid') throw new Error('MongoDB ต้องรองรับ transaction (replica set หรือ sharded cluster)');
+    const existing = new Set((await db.listCollections({}, {nameOnly:true}).toArray()).map(c => c.name));
+    await Promise.all(Object.entries(indexes).map(async ([name,definitions]) => {
+      if (!existing.has(name)) {
+        try { await db.createCollection(name); }
+        catch (error) { if (error.code !== 48) throw error; }
+      }
+      if (definitions.length) await db.collection(name).createIndexes(definitions);
+    }));
+    return {db,client};
+  } catch (error) {
+    await client.close();
+    throw error;
+  }
+}
+
+export async function atomic<T>(store:Store, operation:(store:Store)=>Promise<T>):Promise<T> {
+  if (store.session) return operation(store);
+  return store.db.client.withSession(session => session.withTransaction(
+    () => operation({db:store.db,session}),
+    {readConcern:{level:'snapshot'},writeConcern:{w:'majority'},readPreference:'primary',timeoutMS:45000}
+  ));
+}
+

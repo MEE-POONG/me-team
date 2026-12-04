@@ -1,0 +1,141 @@
+import { randomUUID } from 'node:crypto';
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import { currentUser, digest, sessionToken } from './accounts.ts';
+import type { ImageService } from './comment-files.ts';
+import { atomic, rows, type Store } from './mongo.ts';
+import { readImageForm } from './request.ts';
+import type { UploadedImage } from './resource.ts';
+import { ApiError, getTask, recordEvent } from './tasks.ts';
+
+const models = {users:'User', workspaces:'Workspace', projects:'Project', tasks:'Task'} as const;
+type Kind = keyof typeof models;
+type Target = {kind:Kind; id:string};
+type ImageState = {image?:UploadedImage; imageRevision?:string; shared?:boolean};
+
+const missing = () => new ApiError(404,'ไม่พบรายการนี้ในพื้นที่ที่เข้าถึงได้');
+
+async function imageState(store:Store, target:Target, userId:string, edit:boolean, lock = false):Promise<ImageState> {
+  const {kind,id} = target;
+  if (kind === 'tasks') {
+    const task = await getTask(store,userId,id,false,lock ? 'write' : edit ? 'edit' : 'read');
+    return {image:task.image,imageRevision:task.imageRevision,shared:task.shared};
+  }
+  const options = {session:store.session};
+  if (kind === 'users' && id !== userId) {
+    if (edit) throw new ApiError(403,'เปลี่ยนรูปโปรไฟล์ได้เฉพาะบัญชีของคุณ');
+    const memberships = rows(store,'members');
+    const shared = await memberships.find({userId},{...options,projection:{_id:0,workspaceId:1}}).toArray();
+    if (!await memberships.findOne({userId:id,workspaceId:{$in:shared.map(row => row.workspaceId)}},options)) throw missing();
+  }
+  const document = await rows(store,kind).findOne({_id:id}, {
+    ...options, projection:{image:1,imageRevision:1,workspaceId:1},
+  });
+  if (!document) throw missing();
+  if (kind !== 'users') {
+    const workspaceId = kind === 'workspaces' ? id : document.workspaceId;
+    const member = await rows(store,'members').findOne({workspaceId,userId},options);
+    if (!member) throw missing();
+    if (edit && member.role !== 'owner') throw new ApiError(403,'เฉพาะเจ้าของพื้นที่เท่านั้นที่เปลี่ยนรูปนี้ได้');
+    if (lock && kind === 'projects') await rows(store,'workspaces').updateOne({_id:workspaceId},{$inc:{mutationVersion:1}},options);
+  }
+  return {image:document.image,imageRevision:document.imageRevision};
+}
+
+async function queueCleanup(store:Store, resourceId:string) {
+  await rows(store,'image_cleanup').updateOne({_id:resourceId},{$set:{queuedAt:new Date()}},{
+    upsert:true,session:store.session,
+  });
+}
+
+async function cleanup(store:Store, service:ImageService, resourceId:string) {
+  try {
+    await service.deleteImage(resourceId);
+    await rows(store,'image_cleanup').deleteOne({_id:resourceId});
+  } catch {
+    // Keep the ID for retry on subsequent image changes, including failed uploads that never linked.
+    try { await queueCleanup(store,resourceId); }
+    catch { console.error('Me Resource cleanup required for file',resourceId); }
+  }
+}
+
+async function cleanupAfterCommit(store:Store, service:ImageService, previous?:UploadedImage) {
+  if (previous) await cleanup(store,service,previous.resourceId);
+  try {
+    const pending = await rows(store,'image_cleanup').findOne(
+      previous ? {_id:{$ne:previous.resourceId}} : {}, {sort:{queuedAt:1}},
+    );
+    if (pending) await cleanup(store,service,pending._id);
+  } catch {
+    // The replacement committed and cleanup jobs remain durable.
+  }
+}
+
+async function persistChange(store:Store, req:IncomingMessage, target:Target, userId:string, before:ImageState, replacement:UploadedImage | null, revision:string) {
+  const {kind,id} = target;
+  const token = sessionToken(req);
+  await atomic(store,async tx => {
+    const options = {session:tx.session};
+    const session = await rows(tx,'sessions').updateOne(
+      {_id:digest(token),userId,expiresAt:{$gt:Date.now()}},{$set:{lastImageChange:revision}},options,
+    );
+    if (!session.matchedCount) throw new ApiError(401,'กรุณาเข้าสู่ระบบอีกครั้ง');
+    const current = await imageState(tx,target,userId,true,true);
+    if (before.imageRevision !== current.imageRevision || before.image?.resourceId !== current.image?.resourceId) {
+      throw new ApiError(409,'รูปภาพมีการเปลี่ยนแปลง กรุณาโหลดข้อมูลล่าสุดแล้วลองอีกครั้ง');
+    }
+    const change = replacement ? {$set:{image:replacement,imageRevision:revision}} :
+      {$unset:{image:''},$set:{imageRevision:revision}};
+    await rows(tx,kind).updateOne({_id:id},{...change,...(kind === 'tasks' ? {$inc:{version:1}} : {})},options);
+    if (kind === 'tasks') await recordEvent(tx,id,userId,replacement ? 'เปลี่ยนรูปปกงาน' : 'นำรูปปกงานออก');
+    if (before.image) await queueCleanup(tx,before.image.resourceId);
+  });
+}
+
+export async function handleEntityImage(store:Store,req:IncomingMessage,res:ServerResponse,path:string,service:ImageService):Promise<boolean> {
+  const match = /^\/api\/(users|workspaces|projects|tasks)\/([\w-]+)\/image$/.exec(path);
+  if (!match) return false;
+  const method = req.method;
+  if (!['GET','PUT','DELETE'].includes(method)) throw new ApiError(405,'รูปภาพรองรับ GET, PUT และ DELETE');
+  const target:Target = {kind:match[1] as Kind,id:match[2]};
+  const {userId,before} = await atomic(store,async tx => {
+    const user = await currentUser(tx,req);
+    if (!user) throw new ApiError(401,'กรุณาเข้าสู่ระบบ');
+    return {userId:user.id,before:await imageState(tx,target,user.id,method !== 'GET')};
+  });
+  if (method === 'GET') {
+    if (!before.image) throw new ApiError(404,'ยังไม่มีรูปภาพ');
+    const {bytes,mimeType} = await service.readImage(before.image.resourceId);
+    if (before.shared) await atomic(store,async tx => {
+      const user = await currentUser(tx,req);
+      if (!user) throw new ApiError(401,'กรุณาเข้าสู่ระบบ');
+      await getTask(tx,user.id,target.id);
+    });
+    if (mimeType !== before.image.mimeType || bytes.length !== before.image.size) throw new ApiError(502,'ข้อมูลไฟล์รูปภาพไม่ตรงกับข้อมูลที่บันทึกไว้');
+    res.writeHead(200,{'Content-Type':mimeType,'Content-Length':bytes.length,'Cache-Control':'private, no-store'});
+    res.end(bytes);
+    return true;
+  }
+  if (method === 'PUT' || before.image) {
+    const revision = randomUUID();
+    const replacement = method === 'PUT'
+      ? await service.uploadImage((await readImageForm(req)).image,revision,models[target.kind]) : null;
+    try {
+      await persistChange(store,req,target,userId,before,replacement,revision);
+    } catch (error) {
+      if (error.hasErrorLabel?.('UnknownTransactionCommitResult')) {
+        // An indeterminate commit may still own the upload. Only acknowledge our own revision.
+        const committed = await rows(store,target.kind).findOne({_id:target.id,imageRevision:revision},{
+          projection:{_id:1},readConcern:{level:'majority'},
+        });
+        if (!committed) throw error;
+      } else {
+        if (replacement) await cleanup(store,service,replacement.resourceId);
+        throw error;
+      }
+    }
+  }
+  await cleanupAfterCommit(store,service,before.image);
+  res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});
+  res.end(JSON.stringify(method === 'PUT' ? {url:path} : {ok:true}));
+  return true;
+}

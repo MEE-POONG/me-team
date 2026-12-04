@@ -1,0 +1,178 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { atomic, rows, type Store } from './mongo.ts';
+import { currentUser, startSession, signOut, authenticate, createAccount, registrationCredentials, invite, joinGroup, removeMember, leaveTeam, editProfile, changePassword } from './accounts.ts';
+import { createWorkspace, editTeam, createProject, editProject, createTask, editTask, deleteTask, restoreTask, addComment, taskDetails, undoField } from './tasks.ts';
+import { ApiError, choice } from './tasks.ts';
+import { getState } from './state.ts';
+import { createDemo } from './seed.ts';
+import { getReminders, updateReminders } from './reminders.ts';
+import { checkOrigin, readJson } from './request.ts';
+import { attachImage, loadCommentImage, type ImageService } from './comment-files.ts';
+import * as resource from './resource.ts';
+import { handleEntityImage } from './entity-images.ts';
+import { handleRecovery, issueRecoveryCodes } from './recovery.ts';
+import { verificationMail } from './recovery-mail.ts';
+import { beginEmailVerification, confirmEmailVerification, resendEmailVerification } from './email-verification.ts';
+import { googleAuthAvailable, handleGoogleAuth } from './google-auth.ts';
+import { acceptTaskInvite, inviteToTask, listTaskShares, revokeTaskShare, taskShareMail, updateTaskShare } from './task-invitations.ts';
+
+const taskSharePath = /^\/api\/tasks\/([\w-]+)\/shares(?:\/([\w-]+))?$/;
+
+function json(res:ServerResponse,status:number,data:unknown) {
+  res.writeHead(status, {'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store'});
+  res.end(JSON.stringify(data));
+}
+
+function rateLimiter() {
+  const requests = new Map<string,{count:number,until:number}>();
+  return (req:IncomingMessage, action:string) => {
+    const now = Date.now();
+    const key = req.socket.remoteAddress + '/' + action;
+    const entry = requests.get(key) ?? {count:0,until:now + 600000};
+    if (entry.until <= now) { entry.count = 0; entry.until = now + 600000; }
+    if (++entry.count > (action === '/api/login' ? 60 : 30)) throw new ApiError(429,'กรุณารอสักครู่แล้วลองใหม่อีกครั้ง');
+    requests.set(key,entry);
+    if (requests.size > 1024) for (const [ip,item] of requests) if (item.until <= now) requests.delete(ip);
+  };
+}
+
+async function completeRegistration(store:Store,req:IncomingMessage,res:ServerResponse,credentials:Awaited<ReturnType<typeof registrationCredentials>>,verified:boolean) {
+  const id = await createAccount(store,{...credentials,...(verified ? {emailVerifiedAt:Date.now()} : {})});
+  const recoveryCodes = await issueRecoveryCodes(store,id);
+  await startSession(store,req,res,id);
+  return {id,recoveryCodes};
+}
+
+async function route(store:Store,req:IncomingMessage,res:ServerResponse,path:string,body:Record<string,any>,getShareMail:typeof taskShareMail) {
+  const method = req.method;
+  const user = await currentUser(store,req);
+  if (method === 'POST' && ['/api/demo','/api/login'].includes(path)) {
+    if (path === '/api/demo' && user?.demo) return {id:user.id};
+    const id = path === '/api/demo' ? await createDemo(store) : await authenticate(store,body);
+    await startSession(store,req,res,id);
+    return {id};
+  }
+  if (method === 'POST' && path === '/api/logout') { await signOut(store,req,res); return {ok:true}; }
+  if (!user) throw new ApiError(401,'กรุณาเข้าสู่ระบบ');
+  if (method === 'PATCH' && path === '/api/profile') return editProfile(store,user,body);
+  if (method === 'POST' && path === '/api/profile/password') {
+    await changePassword(store,user,body);
+    await startSession(store,req,res,user.id);
+    return {ok:true,recoveryCodes:await issueRecoveryCodes(store,user.id)};
+  }
+  if (method === 'GET' && path === '/api/state') return getState(store,user);
+  if (method === 'GET' && path === '/api/reminders') return getReminders(store,user.id);
+  if (method === 'PATCH' && path === '/api/reminders') return updateReminders(store,user.id,body);
+  if (method === 'PATCH' && path === '/api/settings') {
+    const accent = choice(body.accent ?? user.accent,['green','blue']);
+    const mode = choice(body.mode ?? user.mode,['light','dark','system']);
+    await rows(store,'users').updateOne({_id:user.id},{$set:{accent,mode}},{session:store.session});
+    return {ok:true};
+  }
+  if (method === 'POST' && path === '/api/workspaces') {
+    if (user.demo && body.type === 'group') throw new ApiError(403,'กรุณาสมัครสมาชิกหรือเข้าสู่ระบบก่อนสร้างทีม');
+    return {id:await createWorkspace(store,user.id,body)};
+  }
+  const team = /^\/api\/workspaces\/([\w-]+)$/.exec(path);
+  if (method === 'PATCH' && team) {
+    if (user.demo) throw new ApiError(403,'กรุณาเข้าสู่ระบบด้วยบัญชีจริง');
+    return editTeam(store,user.id,team[1],body);
+  }
+  if (method === 'POST' && path === '/api/projects') return {id:await createProject(store,user.id,body)};
+  const project = /^\/api\/projects\/([\w-]+)$/.exec(path);
+  if (method === 'PATCH' && project) {
+    await editProject(store,user.id,project[1],body);
+    return {ok:true};
+  }
+  if (method === 'POST' && path === '/api/join') return joinGroup(store,user,body);
+  const group = /^\/api\/workspaces\/([\w-]+)\/(invites|remove-member|leave)$/.exec(path);
+  if (method === 'POST' && group) {
+    if (group[2] === 'leave') return leaveTeam(store,user,group[1]);
+    return group[2] === 'invites' ? invite(store,user,group[1]) : removeMember(store,user,group[1],body);
+  }
+  if (method === 'POST' && path === '/api/tasks') return {id:await createTask(store,user.id,body)};
+  if (method === 'POST' && path === '/api/task-shares/accept') return acceptTaskInvite(store,user,body.token);
+  const share = taskSharePath.exec(path);
+  if (share) {
+    const [,taskId,shareId] = share;
+    if (method === 'GET' && !shareId) return {...await listTaskShares(store,user,taskId),emailAvailable:Boolean(getShareMail())};
+    if (method === 'PATCH' && shareId) return updateTaskShare(store,user,taskId,shareId,body);
+    if (method === 'DELETE' && shareId) return revokeTaskShare(store,user,taskId,shareId);
+  }
+  const task = /^\/api\/tasks\/([\w-]+)(?:\/(comments|restore|undo))?$/.exec(path);
+  if (task) {
+    const [,id,action] = task;
+    if (method === 'GET' && !action) return taskDetails(store,user.id,id);
+    if (method === 'POST' && action === 'comments') return {id:await addComment(store,user.id,id,body)};
+    if (method === 'POST' && action === 'restore') { await restoreTask(store,user.id,id,body.version); return {ok:true}; }
+    if (method === 'POST' && action === 'undo') { await undoField(store,user.id,id,body); return {ok:true}; }
+    if (method === 'PATCH' && !action) { await editTask(store,user.id,id,body); return {ok:true}; }
+    if (method === 'DELETE' && !action) { await deleteTask(store,user.id,id,body.version); return {ok:true}; }
+  }
+  throw new ApiError(404,'ไม่พบ API ที่เรียกใช้');
+}
+
+export function makeApiHandler(store:Store,service:ImageService=resource,getShareMail=taskShareMail) {
+  const throttle = rateLimiter();
+  return async (req:IncomingMessage,res:ServerResponse) => {
+    res.setHeader('X-Content-Type-Options','nosniff');
+    res.setHeader('Referrer-Policy','same-origin');
+    try {
+      const path = new URL(req.url,'http://localhost').pathname;
+      const method = req.method;
+      if (!path.startsWith('/api/')) throw new ApiError(404,'ไม่พบ API ที่เรียกใช้');
+      if (method !== 'GET') checkOrigin(req);
+      if (method === 'POST' && ['/api/login','/api/demo','/api/register','/api/password/forgot','/api/password/reset',
+        '/api/email/verify','/api/email/resend','/api/profile/password','/api/profile/recovery-codes','/api/task-shares/accept'].includes(path)) throttle(req,path);
+      if (method === 'GET' && path === '/api/auth/options') return json(res,200,{google:googleAuthAvailable(req)});
+      if (await handleGoogleAuth(store,req,res,path)) return;
+      if (await handleRecovery(store,req,res,path)) return;
+      if (await handleEntityImage(store,req,res,path,service)) return;
+      const imageRoute = /^\/api\/tasks\/([\w-]+)\/comments\/([\w-]+)\/image$/.exec(path);
+      if (method === 'GET' && imageRoute) {
+        const result = await loadCommentImage(store,req,imageRoute[1],imageRoute[2],service);
+        res.writeHead(200,{'Content-Type':result.mimeType,'Content-Length':result.bytes.length,'Cache-Control':'private, no-store'});
+        res.end(result.bytes);
+        return;
+      }
+      const comments = /^\/api\/tasks\/([\w-]+)\/comments$/.exec(path);
+      if (method === 'POST' && comments && /^multipart\/form-data\b/i.test(req.headers['content-type'] ?? '')) {
+        return json(res,201,await attachImage(store,req,comments[1],service));
+      }
+      const body = method === 'GET' ? {} : await readJson(req);
+      if (method === 'POST' && path === '/api/register') {
+        const mail = verificationMail();
+        const credentials = await registrationCredentials(body);
+        if (mail) return json(res,200,await beginEmailVerification(store,credentials,mail));
+        return json(res,200,await atomic(store,tx => completeRegistration(tx,req,res,credentials,false)));
+      }
+      if (method === 'POST' && path === '/api/email/verify') {
+        const result = await confirmEmailVerification(store,body.challengeId,body.code,
+          (tx,credentials) => completeRegistration(tx,req,res,credentials,true));
+        return json(res,200,result);
+      }
+      if (method === 'POST' && path === '/api/email/resend') {
+        const mail = verificationMail();
+        if (!mail) throw new ApiError(503,'ระบบส่งอีเมลยืนยันยังไม่พร้อมใช้งาน');
+        return json(res,200,await resendEmailVerification(store,body.challengeId,mail));
+      }
+      const share = taskSharePath.exec(path);
+      if (method === 'POST' && share && !share[2]) {
+        throttle(req,'/api/tasks/shares');
+        return json(res,200,await inviteToTask(store,req,share[1],body,getShareMail));
+      }
+      const result = await atomic(store,tx => route(tx,req,res,path,body,getShareMail));
+      const created = method === 'POST' && (comments || ['/api/workspaces','/api/projects','/api/tasks'].includes(path));
+      json(res,created ? 201 : 200,result);
+    } catch (error) {
+      res.removeHeader('Set-Cookie');
+      if (error instanceof ApiError) return json(res,error.status,{error:error.message});
+      console.error('MeTeam API error',error.name,error.code);
+      json(res,500,{error:'เกิดข้อผิดพลาดภายในระบบ'});
+    }
+  };
+}
+
+export function makeServer(store:Store,service:ImageService=resource,getShareMail=taskShareMail) {
+  return createServer({requestTimeout:30000,headersTimeout:15000},makeApiHandler(store,service,getShareMail));
+}

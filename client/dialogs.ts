@@ -1,0 +1,290 @@
+import { api, avatar, esc, icon, priorityLabel, statusLabel } from './ui';
+import { planFields, handlePlanFieldChange } from './plan-fields';
+import { entityImageSrc, imageEditor, saveEntityImage, validateImageSelection, type ImageEntity } from './entity-image';
+import type { Project, Workspace } from './types';
+
+let context;
+let modal: HTMLDialogElement | null;
+const wsLabel = { personal:'ส่วนตัว', group:'กลุ่ม', organization:'องค์กร' };
+export function setupDialogs(value) { context=value; }
+export function closeDialog() { if(modal?.open) modal.close(); }
+function errorLine(element, message) {
+  const notice=element.querySelector('[data-error]');
+  if(notice) notice.textContent=message;
+}
+const input = (label,name,opts='') => `<label class="field">${label}<input name="${name}" ${opts}></label>`;
+const options = (choices,current) => Object.entries(choices).map(([key,val])=>`<option value="${esc(key)}" ${key===current?'selected':''}>${esc(val)}</option>`).join('');
+const footer = (text) => `<p class="form-error" data-error role="alert"></p><div class="form-footer"><button type="button" class="secondary" data-close>ยกเลิก</button><button class="primary" type="submit">${text}</button></div>`;
+const bioField = (label: string, name: string, value = '') => `<label class="field">${label}<textarea name="${name}" rows="3" maxlength="500">${esc(value)}</textarea></label>`;
+const currentPassword = () => input('รหัสผ่านปัจจุบัน','currentPassword','type="password" required maxlength="256" autocomplete="current-password"');
+type EditValues = Record<string,string | boolean>;
+const savedValues = new WeakMap<HTMLFormElement,EditValues>();
+function editValues(form: HTMLFormElement): EditValues {
+  const data=new FormData(form);
+  if(form.dataset.form==='project-plan')return {workflow:String(data.get('workflow')),requiresTest:data.has('requiresTest')};
+  const details=form.dataset.form==='profile'?'bio':'description';
+  return {name:String(data.get('name') ?? '').trim(),[details]:String(data.get(details) ?? '').trim()};
+}
+function content(title,body) {
+  modal.innerHTML=`<div class="dialog-head"><h2>${esc(title)}</h2><button type="button" class="icon-btn" aria-label="ปิด" data-close>${icon('x',18)}</button></div><div class="dialog-body">${body}</div>`;
+  modal.setAttribute('aria-label',title);
+  const form=modal.querySelector<HTMLFormElement>('form[data-form="project-plan"], form[data-form="team-settings"], form[data-form="profile"]');
+  if(form)savedValues.set(form,editValues(form));
+}
+function spaceIcon(w: Workspace) {
+  const logo = entityImageSrc('workspaces', w.id, w.imageUrl);
+  return `<span class="utility-icon">${logo ? `<img class="space-logo" src="${esc(logo)}" alt="">` : icon(w.type==='personal'?'user-round':w.type==='organization'?'building-2':'layers',18)}</span>`;
+}
+function workspaces() {
+  const user=context.state().user;
+  content('พื้นที่ทำงาน', `<div class="picker-list">${context.state().workspaces.map(w=>`<button class="pick-row" data-switch="${esc(w.id)}">${spaceIcon(w)}<span class="row-text"><b>${esc(w.name)}</b><small>${wsLabel[w.type]}</small></span>${w.id===context.workspace().id?icon('check',17):''}</button>`).join('')}</div>
+    <div class="dialog-actions"><button class="primary" data-panel="team">${icon('users',16)}สร้างทีม</button><button class="secondary" data-panel="workspace">${icon('plus',16)}สร้างพื้นที่อื่น</button>${user.demo?'':`<button class="secondary" data-panel="join">${icon('key-round',16)}ใช้รหัสเชิญ</button>`}</div>`);
+}
+function members() {
+  const ws=context.workspace(), state=context.state(), owner=ws.role==='owner' && !state.user.demo && ws.type==='group';
+  const managesLogo=ws.role==='owner' && ws.type!=='group';
+  content('สมาชิกในพื้นที่ทำงาน', `<div class="account-summary">${spaceIcon(ws)}<div><b>${esc(ws.name)}</b><p>${ws.memberIds.length} คน</p></div></div>
+    ${ws.description?`<p class="team-description">${esc(ws.description)}</p>`:''}
+    <div class="picker-list">${ws.memberIds.map(id=>{
+    const person=state.people.find(p=>p.id===id);
+    return `<div class="pick-row"><button class="member-profile-link" data-person="${esc(id)}">${avatar(person)}<span class="row-text">${esc(person?.name)}${state.user.id===id?' (คุณ)':''}</span></button>${owner && id!==state.user.id?`<button type="button" class="text-btn danger" data-remove="${esc(id)}">นำออก</button>`:''}</div>`;
+  }).join('')}</div>${owner?`<div class="dialog-actions"><button class="primary" data-invite>${icon('user-plus',16)}สร้างรหัสเชิญ</button><button class="secondary" data-panel="team-settings">${icon('settings',16)}ตั้งค่าทีม</button></div>`:''}
+    ${managesLogo?'<div class="dialog-actions"><button class="secondary" data-panel="workspace-logo">รูปพื้นที่ทำงาน</button></div>':''}
+    ${ws.type==='group' && ws.role!=='owner' && !state.user.demo?'<div class="dialog-actions"><button class="text-btn danger" data-panel="leave">ออกจากทีมนี้</button></div>':''}<p class="form-error" data-error role="alert"></p>`);
+}
+const accountActions = '<div class="dialog-actions"><a class="primary" href="/register">สมัครสมาชิก</a><button class="secondary" data-auth="login">เข้าสู่ระบบ</button></div>';
+function account() {
+  const u=context.state().user;
+  content('บัญชีผู้ใช้',`<div class="account-summary">${avatar(u)}<div><b>${esc(u.name)}</b><p>${u.demo?'บัญชีทดลองส่วนตัว':esc(u.email)}</p>${u.emailVerified?'<small class="account-verified">ยืนยันอีเมลแล้ว</small>':''}</div></div>${u.demo?`<p class="form-help">ข้อมูลตัวอย่างนี้แยกเฉพาะเบราว์เซอร์ของคุณ สมัครบัญชีเพื่อเริ่มพื้นที่ของตัวเองและเชิญเพื่อนเข้ากลุ่ม</p>${accountActions}`:`
+    ${u.bio?`<p class="team-description">${esc(u.bio)}</p>`:''}
+    <div class="account-menu">
+      <button class="pick-row" data-panel="profile">${icon('user-round',18)}<span class="row-text">แก้ไขโปรไฟล์</span>${icon('chevron-right',16)}</button>
+      ${u.hasPassword?`<button class="pick-row" data-panel="password">${icon('lock-keyhole',18)}<span class="row-text">เปลี่ยนรหัสผ่าน</span>${icon('chevron-right',16)}</button>
+      <button class="pick-row" data-panel="recovery">${icon('key-round',18)}<span class="row-text">สร้างรหัสกู้บัญชีชุดใหม่</span>${icon('chevron-right',16)}</button>`:''}
+    </div><div class="dialog-actions"><button class="secondary" data-logout>ออกจากระบบ</button></div>`}<p class="form-error" data-error role="alert"></p>`);
+}
+
+function recoveryResult(codes: string[], passwordChanged: boolean) {
+  content('เก็บรหัสกู้บัญชี', `<p class="form-help">${passwordChanged?'เปลี่ยนรหัสผ่านแล้ว อุปกรณ์อื่นต้องเข้าสู่ระบบใหม่ ':''}เก็บรหัสชุดนี้ไว้ในที่ส่วนตัว ระบบแสดงให้ดูครั้งเดียว รหัสมีอายุ 365 วัน เมื่อใช้รหัสใดรหัสหนึ่งกู้บัญชี รหัสที่เหลือในชุดจะหมดอายุทันที</p>
+    <label class="field">รหัสกู้บัญชี<textarea id="recovery-codes" class="recovery-codes" rows="6" readonly spellcheck="false">${esc(codes.join('\n'))}</textarea></label>
+    <div class="dialog-actions"><button class="primary" data-copy-codes>${icon('copy',16)}คัดลอกรหัส</button><button class="secondary" data-save-codes>บันทึกไฟล์ .txt</button><button class="text-btn" data-close>ปิด</button></div><p class="form-error" data-error role="alert"></p>`);
+}
+
+async function copyText(field: HTMLInputElement | HTMLTextAreaElement) {
+  field.select();
+  if (navigator.clipboard) await navigator.clipboard.writeText(field.value);
+  else if (!document.execCommand('copy')) throw new Error('เลือกข้อความแล้ว กดคัดลอกจากอุปกรณ์ของคุณ');
+}
+
+async function openCreated(form: HTMLFormElement) {
+  await context.refresh();
+  if (form.dataset.form==='project') context.navigate('project',form.dataset.createdId);
+  else context.switchWorkspace(form.dataset.createdId);
+}
+
+async function createWithImage(form: HTMLFormElement, data: Record<string,FormDataEntryValue>) {
+  const project = form.dataset.form==='project';
+  const noun = project ? 'โปรเจกต์' : form.dataset.form==='team' ? 'ทีม' : 'พื้นที่ทำงาน';
+  const kind = project ? 'projects' : 'workspaces';
+  if (!form.dataset.createdId) {
+    const payload = project ? { workspaceId:context.workspace().id,...data,requiresTest:data.requiresTest==='on' } :
+      form.dataset.form==='team' ? { ...data,type:'group' } : data;
+    const {id}=await api('/api/'+kind,'POST',payload);
+    form.dataset.createdId=id;
+    for (const field of form.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('[name]')) field.disabled=true;
+  }
+  try { await saveEntityImage(kind,form.dataset.createdId,form); }
+  catch (error) {
+    const footer = form.querySelector('.form-footer');
+    footer.querySelector<HTMLElement>('[type=submit]').textContent='ลองบันทึกรูปอีกครั้ง';
+    if (!footer.querySelector('[data-open-created]')) footer.insertAdjacentHTML('afterbegin',`<button type="button" data-open-created class="secondary">เปิด${noun}</button>`);
+    throw new Error(`สร้าง${noun}แล้ว แต่ยังบันทึกรูปไม่ได้ · ${error.message}`);
+  }
+  await openCreated(form);
+}
+
+async function updateWithImage(form: HTMLFormElement, kind: ImageEntity, id: string, path: string, label: string) {
+  const values=editValues(form);
+  const saved=savedValues.get(form);
+  const changes=Object.fromEntries(Object.entries(values).filter(([key,value])=>saved?.[key]!==value));
+  if ('workflow' in changes) changes.requiresTest=values.requiresTest;
+  if(Object.keys(changes).length){
+    await api(path,'PATCH',changes);
+    savedValues.set(form,values);
+    form.dataset.metadataSaved='1';
+  }
+  try { await saveEntityImage(kind,id,form); }
+  catch(error){
+    if(form.dataset.metadataSaved)throw new Error(`บันทึก${label}แล้ว แต่ยังบันทึกรูปไม่ได้ · ${error.message}`);
+    throw error;
+  }
+}
+function settings() {
+  const u=context.state().user;
+  const choices=(key:string,values:Record<string,[string,string?]>)=>Object.entries(values).map(([val,[label,glyph]])=>`<button type="button" class="choice ${u[key]===val?'selected':''}" aria-pressed="${u[key]===val}" data-setting="${key}" data-value="${val}">${glyph?icon(glyph,15):`<i class="color-sample ${val}"></i>`}${label}${u[key]===val?icon('check',13):''}</button>`).join('');
+  content('ตั้งค่า',`<h3>รูปลักษณ์</h3><p class="form-help">บันทึกตัวเลือกไว้กับบัญชีของคุณ</p><div class="setting-row"><h4>สีหลัก</h4><div class="choices">${choices('accent',{green:['เขียว'],blue:['น้ำเงิน']})}</div></div>
+    <div class="setting-row"><h4>โหมดหน้าจอ</h4><div class="choices">${choices('mode',{system:['ตามอุปกรณ์','monitor'],light:['สว่าง','sun'],dark:['มืด','moon']})}</div></div><div class="setting-row reminder-setting"><span><b>แจ้งเตือนกำหนดส่งในเว็บ</b><small>งานที่มอบหมายให้คุณ ภายใน 3 วันและงานเลยกำหนด</small></span><button class="switch" role="switch" aria-label="แจ้งเตือนกำหนดส่งในเว็บ" aria-checked="${context.reminders().enabled}" data-alert-setting><i></i></button></div><p class="form-error" data-error role="alert"></p>`);
+}
+function panel(type) {
+  const ui=context.ui;
+  const user=context.state().user;
+  if(type==='account')return account();
+  if(type==='settings')return settings();
+  if(type==='workspaces')return workspaces();
+  if(type==='members')return members();
+  if(type==='profile' && user.demo)return account();
+  if(type==='profile')return content('แก้ไขโปรไฟล์',`<form data-form="profile">
+    <p class="form-help profile-email">อีเมล · ${esc(user.email)}</p>
+    ${input('ชื่อที่แสดง','name',`required maxlength="100" autocomplete="name" autofocus value="${esc(user.name)}"`)}
+    ${bioField('เกี่ยวกับฉัน','bio',user.bio)}${imageEditor('รูปโปรไฟล์',entityImageSrc('users',user.id,user.imageUrl))}${footer('บันทึกโปรไฟล์')}</form>`);
+  if(type==='password' && !user.demo)return content('เปลี่ยนรหัสผ่าน',`<form data-form="password">${currentPassword()}
+    ${input('รหัสผ่านใหม่','password','type="password" minlength="8" maxlength="256" required autocomplete="new-password"')}
+    ${input('ยืนยันรหัสผ่านใหม่','confirmation','type="password" minlength="8" maxlength="256" required autocomplete="new-password"')}
+    <p class="form-help">อุปกรณ์อื่นต้องเข้าสู่ระบบใหม่ คุณจะได้รับรหัสกู้บัญชีชุดใหม่หลังบันทึก</p>${footer('เปลี่ยนรหัสผ่าน')}</form>`);
+  if(type==='recovery' && !user.demo)return content('สร้างรหัสกู้บัญชีชุดใหม่',`<form data-form="recovery">
+    <p class="form-help profile-email">ใช้รหัสกู้บัญชีกับอีเมลเมื่อลืมรหัสผ่าน รหัสชุดเดิมจะหมดอายุทันทีที่สร้างชุดใหม่</p>${currentPassword()}${footer('สร้างรหัสชุดใหม่')}</form>`);
+  if(type==='team' && user.demo)return content('สร้างทีม',`<p>เข้าสู่ระบบด้วยบัญชีของคุณเพื่อสร้างทีมและเชิญสมาชิก</p>${accountActions}<p class="form-error" data-error role="alert"></p>`);
+  if(type==='team')return content('สร้างทีม',`<form data-form="team">${input('ชื่อทีม','name','required maxlength="100" autocomplete="off" autofocus')}
+    ${bioField('คำอธิบายทีม','description')}${imageEditor('โลโก้ทีม')}${footer('สร้างทีม')}</form>`);
+  if(type==='team-settings'){
+    const ws=context.workspace();
+    if(user.demo || ws.type!=='group' || ws.role!=='owner')return members();
+    return content('ตั้งค่าทีม',`<form data-form="team-settings" data-id="${esc(ws.id)}">${input('ชื่อทีม','name',`required maxlength="100" autofocus value="${esc(ws.name)}"`)}
+      ${bioField('คำอธิบายทีม','description',ws.description)}${imageEditor('โลโก้ทีม',entityImageSrc('workspaces',ws.id,ws.imageUrl))}${footer('บันทึกข้อมูลทีม')}</form>`);
+  }
+  if(type==='workspace-logo'){
+    const ws=context.workspace();
+    if(ws.role!=='owner')return members();
+    return content('รูปพื้นที่ทำงาน',`<form data-form="workspace-logo" data-id="${esc(ws.id)}">${imageEditor('โลโก้ '+ws.name,entityImageSrc('workspaces',ws.id,ws.imageUrl))}${footer('บันทึกรูป')}</form>`);
+  }
+  if(type==='leave') {
+    const ws=context.workspace();
+    return content('ออกจากทีม',`<form data-form="leave" data-id="${esc(ws.id)}"><p>ยืนยันการออกจาก ${esc(ws.name)}? คุณจะเข้าถึงงานของทีมนี้ได้อีกครั้งเมื่อเข้าร่วมด้วยรหัสเชิญใหม่</p>${footer('ยืนยันออกจากทีม')}</form>`);
+  }
+  if(type==='workspace')return content('สร้างพื้นที่ทำงาน',`<form data-form="workspace">${input('ชื่อพื้นที่ทำงาน','name','required maxlength="100" autocomplete="off" autofocus')}<label class="field">ประเภทพื้นที่<select name="type">${options({personal:'ส่วนตัว',organization:'องค์กร'},'personal')}</select></label>${imageEditor('โลโก้พื้นที่ทำงาน')}${footer('สร้างพื้นที่')}</form>`);
+  if(type==='project')return content('สร้างโปรเจกต์',`<form data-form="project">${input('ชื่อโปรเจกต์','name','required maxlength="100" autocomplete="off" autofocus')}<label class="field">สีประจำโปรเจกต์<select name="color">${options({'#599b88':'เขียว','#638ec5':'น้ำเงิน','#9271bf':'ม่วง','#c9894e':'ส้ม','#c47689':'ชมพู'},'#599b88')}</select></label>${planFields()}${imageEditor('ภาพปกโปรเจกต์')}${footer('สร้างโปรเจกต์')}</form>`);
+  if(type==='project-plan'){
+    const project:Project = context.state().projects.find(p=>p.id===ui.projectId);
+    if(!project)return;
+    return content('ตั้งค่าโปรเจกต์',`<form data-form="project-plan" data-id="${esc(project.id)}"><p class="form-help plan-note">แผนเริ่มต้นสำหรับงานที่สร้างใหม่ใน ${esc(project.name)} ผู้สร้างงานเลือกแผนเฉพาะงานได้</p>${planFields(project.workflow,project.requiresTest)}${imageEditor('ภาพปกโปรเจกต์',entityImageSrc('projects',project.id,project.imageUrl))}${footer('บันทึกโปรเจกต์')}</form>`);
+  }
+  if(type==='join')return content('เข้าร่วมกลุ่ม',`<form data-form="join">${input('รหัสเชิญจากเจ้าของกลุ่ม','token','required maxlength="128" spellcheck="false" autocomplete="off" autofocus')}${footer('เข้าร่วมกลุ่ม')}</form>`);
+  if(type==='filters')return content('ตัวกรองงาน',`<form data-form="filters"><label class="field">สถานะ<select name="status">${options({'':'ทุกสถานะ',...statusLabel},ui.status)}</select></label><label class="field">ความสำคัญ<select name="priority">${options({'':'ทุกระดับ',...priorityLabel},ui.priority)}</select></label><div class="form-footer"><button type="button" class="secondary" data-clear>ล้างตัวกรอง</button><button class="primary" type="submit">แสดงงาน</button></div></form>`);
+}
+export function showDialog(type) {
+  if(!['account','settings','workspaces','workspace','team','team-settings','profile','project','project-plan','join','filters','members'].includes(type))return;
+  closeDialog();
+  const el=document.createElement('dialog');
+  modal=el;
+  el.className='app-dialog';
+  document.body.append(el);
+  panel(type);
+  el.setAttribute('aria-label',el.querySelector('h2').textContent);
+  el.showModal();
+  el.addEventListener('change',handlePlanFieldChange);
+  el.addEventListener('cancel',e=>{ if(el.dataset.saving) e.preventDefault(); });
+  el.addEventListener('close',()=>{el.remove(); if(modal===el)modal=null;});
+  el.addEventListener('click',async e=>{
+    if(el.dataset.saving)return;
+    if(e.target===el){const r=el.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)el.close();return;}
+    const b=(e.target as Element).closest('button');
+    if(!b)return;
+    const d=b.dataset;
+    if(b.form && b.type==='submit')return;
+    try {
+      if('close' in d){el.close();return;}
+      if('openCreated' in d){await openCreated(b.form);return;}
+      if(d.person){
+        const person=context.state().people.find(p=>p.id===d.person);
+        if(!person || !context.workspace().memberIds.includes(person.id))return;
+        content('โปรไฟล์สมาชิก',`<div class="account-summary member-profile">${avatar(person)}<div><b>${esc(person.name)}</b></div></div>
+          <p class="team-description">${esc(person.bio || 'ยังไม่ได้เขียนแนะนำตัว')}</p><div class="dialog-actions"><button class="secondary" data-panel="members">กลับไปที่สมาชิก</button>${person.id===context.state().user.id && !context.state().user.demo?'<button class="primary" data-panel="profile">แก้ไขโปรไฟล์</button>':''}</div>`);
+        return;
+      }
+      if('copyCodes' in d){await copyText(el.querySelector<HTMLTextAreaElement>('#recovery-codes'));context.toast('คัดลอกรหัสกู้บัญชีแล้ว');return;}
+      if('saveCodes' in d){
+        const field=el.querySelector<HTMLTextAreaElement>('#recovery-codes');
+        const url=URL.createObjectURL(new Blob([field.value+'\n'],{type:'text/plain;charset=utf-8'}));
+        const download=document.createElement('a');download.href=url;download.download='meteam-recovery-codes.txt';
+        el.append(download);download.click();download.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);return;
+      }
+      if(d.panel){panel(d.panel);el.setAttribute('aria-label',el.querySelector('h2').textContent);el.querySelector<HTMLElement>('[autofocus]')?.focus();return;}
+      if(d.switch){context.switchWorkspace(d.switch);return;}
+      if('clear' in d){Object.assign(context.ui,{status:'',priority:'',metric:''});el.close();context.render();return;}
+      if(d.auth || 'logout' in d){await context.signedOut();return;}
+      if(d.setting||'alertSetting' in d){
+        if(el.dataset.saving) return;
+        el.dataset.saving='1';
+        try{
+          if(d.setting)await api('/api/settings','PATCH',{[d.setting]:d.value});
+          else await api('/api/reminders','PATCH',{enabled:!context.reminders().enabled});
+          await context.refresh();if(el.open){settings();el.querySelector<HTMLElement>(d.setting?'[data-setting="'+d.setting+'"][data-value="'+d.value+'"]':'[data-alert-setting]')?.focus();}context.toast('บันทึกการตั้งค่าแล้ว');
+        }finally{delete el.dataset.saving;}
+        return;
+      }
+      if('invite' in d){
+        b.disabled=true;
+        const {token,expiresAt}=await api('/api/workspaces/'+context.workspace().id+'/invites','POST',{});
+        if(!el.open)return;
+        content('รหัสเชิญเข้ากลุ่ม',`<p class="form-help">ผู้ใช้รหัสจะเข้าถึงงานทั้งหมดในกลุ่ม ${esc(context.workspace().name)} รหัสใช้ได้หนึ่งครั้ง ถึง ${esc(new Date(expiresAt).toLocaleString('th-TH',{timeZone:'Asia/Bangkok'}))} น.</p><label class="field">รหัสเชิญ<input id="invite-code" readonly value="${esc(token)}"></label><div class="dialog-actions"><button class="primary" data-copy>${icon('copy',16)}คัดลอกรหัส</button></div><p class="form-error" data-error role="alert"></p>`);return;
+      }
+      if('copy' in d){
+        await copyText(el.querySelector<HTMLInputElement>('#invite-code'));
+        context.toast('คัดลอกรหัสเชิญแล้ว');return;
+      }
+      if(d.remove){
+        const person=context.state().people.find(p=>p.id===d.remove);
+        content('นำสมาชิกออกจากกลุ่ม',`<p>ยืนยันการนำ ${esc(person?.name)} ออกจาก ${esc(context.workspace().name)}? สมาชิกจะเสียสิทธิ์เข้าถึงงานของกลุ่มทันที</p><form data-form="remove"><input type="hidden" name="userId" value="${esc(d.remove)}">${footer('นำออกจากกลุ่ม')}</form>`);
+      }
+    } catch(error){b.disabled=false;errorLine(el,error.message);}
+  });
+  el.addEventListener('submit',async e=>{
+    e.preventDefault();
+    if(el.dataset.saving)return;
+    const f=e.target as HTMLFormElement, data=Object.fromEntries(new FormData(f));
+    el.dataset.saving='1';f.inert=true;f.setAttribute('aria-busy','true');errorLine(el,'');
+    const button=f.querySelector<HTMLButtonElement>('[type="submit"]');button.disabled=true;
+    try{
+      await validateImageSelection(f);
+      switch(f.dataset.form){
+        case 'filters':
+          Object.assign(context.ui,{status:data.status,priority:data.priority,metric:''});el.close();context.render();break;
+        case 'join': {
+          const result=await api('/api/join','POST',data);
+          await context.refresh();context.switchWorkspace(result.id);break;
+        }
+        case 'workspace':
+        case 'team':
+        case 'project': await createWithImage(f,data);break;
+        case 'workspace-logo':
+          await saveEntityImage('workspaces',f.dataset.id,f);
+          await context.refresh();if(el.open)members();context.toast('บันทึกรูปพื้นที่ทำงานแล้ว');break;
+        case 'project-plan':
+          await updateWithImage(f,'projects',f.dataset.id,'/api/projects/'+f.dataset.id,'แผนโปรเจกต์');
+          await context.refresh();el.close();context.toast('บันทึกโปรเจกต์แล้ว');break;
+        case 'team-settings':
+          await updateWithImage(f,'workspaces',f.dataset.id,'/api/workspaces/'+f.dataset.id,'ข้อมูลทีม');
+          await context.refresh();if(el.open)members();context.toast('บันทึกข้อมูลทีมแล้ว');break;
+        case 'leave':
+          await api('/api/workspaces/'+f.dataset.id+'/leave','POST',{});
+          await context.refresh();el.close();context.toast('ออกจากทีมแล้ว');break;
+        case 'profile':
+          await updateWithImage(f,'users',context.state().user.id,'/api/profile','ข้อมูลโปรไฟล์');
+          await context.refresh();if(el.open)account();context.toast('บันทึกโปรไฟล์แล้ว');break;
+        case 'password': {
+          if(data.password!==data.confirmation)throw new Error('รหัสผ่านใหม่ทั้งสองช่องไม่ตรงกัน');
+          const result=await api('/api/profile/password','POST',{currentPassword:data.currentPassword,password:data.password});
+          if(el.open)recoveryResult(result.recoveryCodes,true);
+          break;
+        }
+        case 'recovery': {
+          const {codes}=await api('/api/profile/recovery-codes','POST',{password:data.currentPassword});
+          if(el.open)recoveryResult(codes,false);
+          break;
+        }
+        case 'remove':
+          await api('/api/workspaces/'+context.workspace().id+'/remove-member','POST',data);await context.refresh();members();context.toast('นำสมาชิกออกแล้ว');break;
+      }
+    }catch(error){errorLine(el,error.message);}finally{button.disabled=false;delete el.dataset.saving;f.inert=false;f.removeAttribute('aria-busy');}
+  });
+}
