@@ -25,5 +25,5 @@ COPY --from=build --chown=node:node /app/.next ./.next
 USER node
 EXPOSE 3010
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --start-interval=2s \
-    CMD ["node", "-e", "fetch('http://127.0.0.1:' + process.env.PORT + '/').then(response => process.exit(response.ok ? 0 : 1), () => process.exit(1))"]
+    CMD ["node", "-e", "fetch('http://127.0.0.1:' + process.env.PORT + '/api/health/ready').then(response => process.exit(response.ok ? 0 : 1), () => process.exit(1))"]
 CMD ["node", "start.ts"]

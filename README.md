@@ -38,6 +38,8 @@ docker compose up -d --build --wait
 
 เปิด [เว็บในเครื่อง](http://localhost:3010) หรือเข้า `http://<IP-เซิร์ฟเวอร์>:3010` จากเครื่องอื่น ดูสถานะด้วย `docker compose ps` และดู log ด้วย `docker compose logs -f web`
 
+ตั้งค่า Public health path ใน Me Resource เป็น `/api/health/ready` ซึ่งเป็นเส้นทางเดียวกับ Docker healthcheck คำขอ `GET` และ `HEAD` ใช้ได้โดยไม่ต้องเข้าสู่ระบบ โดยจะตอบ HTTP 200 เมื่อ MongoDB ตอบสนอง และ HTTP 503 เมื่อเชื่อมต่อไม่ได้หรือหมดเวลารอ
+
 ### ตั้งค่า Google และอีเมลยืนยัน
 
 - เปิด MeTeam ผ่าน URL เดียวกับ `APP_BASE_URL` แล้วตั้ง Authorized redirect URI ใน Google Cloud Console เป็น URL นั้นต่อท้ายด้วย `/api/auth/google/callback` สำหรับ Docker ในเครื่องใช้ `http://localhost:3010/api/auth/google/callback` สำหรับเซิร์ฟเวอร์ให้ตั้ง `APP_BASE_URL` เป็นโดเมน HTTPS และ `COOKIE_SECURE=1` หากมี reverse proxy ให้ส่งค่า `Host` ของโดเมนมาที่แอป [ข้อกำหนด redirect URI ของ Google](https://developers.google.com/identity/protocols/oauth2/web-server#uri-validation)

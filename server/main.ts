@@ -121,6 +121,11 @@ export function makeApiHandler(store:Store,service:ImageService=resource,getShar
       const path = new URL(req.url,'http://localhost').pathname;
       const method = req.method;
       if (!path.startsWith('/api/')) throw new ApiError(404,'ไม่พบ API ที่เรียกใช้');
+      if (path === '/api/health/ready' && (method === 'GET' || method === 'HEAD')) {
+        try { await store.db.command({ping:1},{signal:AbortSignal.timeout(2000)}); }
+        catch { return json(res,503,{ok:false}); }
+        return json(res,200,{ok:true});
+      }
       if (method !== 'GET') checkOrigin(req);
       if (method === 'POST' && ['/api/login','/api/demo','/api/register','/api/password/forgot','/api/password/reset',
         '/api/email/verify','/api/email/resend','/api/profile/password','/api/profile/recovery-codes','/api/task-shares/accept'].includes(path)) throttle(req,path);
