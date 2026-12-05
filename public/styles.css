@@ -245,7 +245,7 @@ h1,h2,h3,h4,p{margin:0}
 .auth-google:not([hidden]){display:flex;align-items:center;justify-content:center;gap:10px;width:100%;min-height:40px;padding:8px 12px;margin:0 0 10px;border:1px solid #747775;border-radius:7px;background:#fff;color:#1f1f1f;font:500 14px/20px "Google Sans","Noto Thai",sans-serif}
 .auth-google:hover{background:#f5f8ff}.auth-google img{flex:none;object-fit:contain}
 .account-verified{color:var(--accent-strong);font-size:12px}
-.auth-links{display:flex;align-items:center;justify-content:space-between;gap:10px}.auth-links button:last-child{color:var(--muted)}
+.auth-links{display:flex;align-items:center;justify-content:space-between;gap:10px}.auth-links .text-btn:last-child{color:var(--muted)}
 .auth-links.reset-actions{flex-wrap:wrap;justify-content:flex-start}
 #messages{position:fixed;z-index:30;bottom:24px;left:50%;transform:translate(-50%,8px);border-radius:9px;background:var(--text);color:var(--surface);padding:9px 16px;box-shadow:var(--shadow);opacity:0;pointer-events:none;transition:opacity .15s,transform .15s;max-width:90%;font-size:13px}
 #messages.visible{opacity:1;transform:translate(-50%,0)}
