@@ -9,6 +9,7 @@ import { ApiError } from './task-validation.ts';
 const startPath = '/api/auth/google';
 const callbackPath = `${startPath}/callback`;
 const flowSeconds = 600;
+const loopbackHosts = ['localhost','127.0.0.1','[::1]'];
 const oauth = new OAuth2Client({transporterOptions:{timeout:8000}});
 
 function googleConfig() {
@@ -18,7 +19,7 @@ function googleConfig() {
   const base = URL.parse(process.env.APP_BASE_URL?.trim() || process.env.AUTH_URL?.trim() || 'http://localhost:3010');
   if (!clientId || !clientSecret || !secret || !base || base.username || base.password || base.pathname !== '/' || base.search || base.hash) return null;
   const secure = base.protocol === 'https:';
-  if (!secure && (base.protocol !== 'http:' || !['localhost','127.0.0.1','[::1]'].includes(base.hostname))) return null;
+  if (!secure && (base.protocol !== 'http:' || !loopbackHosts.includes(base.hostname))) return null;
   return {clientId,clientSecret,secret,base,secure,redirectUri:new URL(callbackPath,base).href};
 }
 
@@ -28,9 +29,18 @@ function matchesHost(req:IncomingMessage,config:GoogleConfig) {
   return req.headers.host?.toLowerCase() === config.base.host.toLowerCase();
 }
 
-export function googleAuthAvailable(req?:IncomingMessage) {
+export function googleAuthOptions(req:IncomingMessage) {
   const config = googleConfig();
-  return config !== null && (!req || matchesHost(req,config));
+  if (!config) return {google:false};
+  if (matchesHost(req,config)) return {google:true};
+  if (config.secure) return {google:false};
+
+  const host = req.headers.host?.toLowerCase();
+  const port = config.base.port ? `:${config.base.port}` : '';
+  if (loopbackHosts.some(hostname => host === `${hostname}${port}`)) {
+    return {google:true,googleOrigin:config.base.origin};
+  }
+  return {google:false};
 }
 
 function signFlow(secret:string,payload:string) {

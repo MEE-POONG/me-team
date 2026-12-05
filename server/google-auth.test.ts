@@ -68,13 +68,24 @@ test('Google sign-in creates a verified account and preserves the boundary of an
     return response;
   }
 
-  process.env.APP_BASE_URL = `http://localhost:${address.port}`;
+  const localhost = `http://localhost:${address.port}`;
+  process.env.APP_BASE_URL = localhost;
   const alternateOptions = await localFetch(`${base}/api/auth/options`);
-  assert.deepEqual(await alternateOptions.json(),{google:false});
-  const alternateOrigin = await localFetch(`${base}/api/auth/google`,{redirect:'manual'});
-  assert.equal(alternateOrigin.status,400);
-  assert.equal(alternateOrigin.headers.get('location'),null);
+  assert.deepEqual(await alternateOptions.json(),{google:true,googleOrigin:localhost});
+  for (const path of ['/api/auth/google','/api/auth/google/callback']) {
+    const alternateOrigin = await localFetch(`${base}${path}`,{redirect:'manual'});
+    assert.equal(alternateOrigin.status,400);
+    assert.equal(alternateOrigin.headers.get('location'),null);
+    assert.deepEqual(alternateOrigin.headers.getSetCookie(),[]);
+  }
+  for (const origin of ['http://localhost:1','https://meteam.example','https://localhost']) {
+    process.env.APP_BASE_URL = origin;
+    const options = await localFetch(`${base}/api/auth/options`);
+    assert.deepEqual(await options.json(),{google:false});
+  }
   process.env.APP_BASE_URL = base;
+  const canonicalOptions = await localFetch(`${base}/api/auth/options`);
+  assert.deepEqual(await canonicalOptions.json(),{google:true});
 
   const invalid = await callback(await begin(),'invalid-state');
   assert.equal(invalid.headers.get('location'),'/workspace?auth=google-error');

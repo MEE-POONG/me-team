@@ -13,7 +13,7 @@ import { handleEntityImage } from './entity-images.ts';
 import { handleRecovery, issueRecoveryCodes } from './recovery.ts';
 import { verificationMail } from './recovery-mail.ts';
 import { beginEmailVerification, confirmEmailVerification, resendEmailVerification } from './email-verification.ts';
-import { googleAuthAvailable, handleGoogleAuth } from './google-auth.ts';
+import { googleAuthOptions, handleGoogleAuth } from './google-auth.ts';
 import { acceptTaskInvite, inviteToTask, listTaskShares, revokeTaskShare, taskShareMail, updateTaskShare } from './task-invitations.ts';
 
 const taskSharePath = /^\/api\/tasks\/([\w-]+)\/shares(?:\/([\w-]+))?$/;
@@ -129,7 +129,7 @@ export function makeApiHandler(store:Store,service:ImageService=resource,getShar
       if (method !== 'GET') checkOrigin(req);
       if (method === 'POST' && ['/api/login','/api/demo','/api/register','/api/password/forgot','/api/password/reset',
         '/api/email/verify','/api/email/resend','/api/profile/password','/api/profile/recovery-codes','/api/task-shares/accept'].includes(path)) throttle(req,path);
-      if (method === 'GET' && path === '/api/auth/options') return json(res,200,{google:googleAuthAvailable(req)});
+      if (method === 'GET' && path === '/api/auth/options') return json(res,200,googleAuthOptions(req));
       if (await handleGoogleAuth(store,req,res,path)) return;
       if (await handleRecovery(store,req,res,path)) return;
       if (await handleEntityImage(store,req,res,path,service)) return;

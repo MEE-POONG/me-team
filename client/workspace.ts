@@ -4,7 +4,7 @@ import { openTask, syncTaskAccess } from './task';
 import { readTaskInvite } from './task-shares';
 import { renderViews, type ViewContext } from './views';
 import { showDialog, closeDialog, setupDialogs } from './dialogs';
-import { showAuth } from './auth';
+import { googleContinuation, showAuth, startGoogleAuth } from './auth';
 import { statusLabel, workflowNames, type Status, type Plan } from '../shared/workflow';
 import type { AppState, Reminders, Task, TaskContext } from './types';
 
@@ -427,8 +427,13 @@ document.addEventListener('visibilitychange',checkChanges,listeners);
 async function start(){
   const resetToken=readResetToken();
   if(resetToken) return loginPage(resetToken);
-  inviteToken=readTaskInvite();
   const url=new URL(location.href);
+  inviteToken=readTaskInvite();
+  if(new URLSearchParams(url.hash.slice(1)).get(googleContinuation)==='1'){
+    url.hash='';
+    history.replaceState(history.state,'',url);
+    return startGoogleAuth(inviteToken);
+  }
   const signInRequested=url.searchParams.get('signin')==='1';
   const googleResult=url.searchParams.get('auth');
   if(googleResult==='google-success' || googleResult==='google-error'){

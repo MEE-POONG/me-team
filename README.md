@@ -42,7 +42,7 @@ docker compose up -d --build --wait
 
 ### ตั้งค่า Google และอีเมลยืนยัน
 
-- เปิด MeTeam ผ่าน URL เดียวกับ `APP_BASE_URL` แล้วตั้ง Authorized redirect URI ใน Google Cloud Console เป็น URL นั้นต่อท้ายด้วย `/api/auth/google/callback` สำหรับ Docker ในเครื่องใช้ `http://localhost:3010/api/auth/google/callback` สำหรับเซิร์ฟเวอร์ให้ตั้ง `APP_BASE_URL` เป็นโดเมน HTTPS และ `COOKIE_SECURE=1` หากมี reverse proxy ให้ส่งค่า `Host` ของโดเมนมาที่แอป [ข้อกำหนด redirect URI ของ Google](https://developers.google.com/identity/protocols/oauth2/web-server#uri-validation)
+- ตั้ง Authorized redirect URI ใน Google Cloud Console เป็น URL ตาม `APP_BASE_URL` ต่อท้ายด้วย `/api/auth/google/callback` ในเครื่องค่าเริ่มต้นคือ `http://localhost:3010/api/auth/google/callback` เมื่อเปิดผ่าน `127.0.0.1` บนพอร์ตเดียวกัน ปุ่ม Google จะพาไปยัง `localhost` เพื่อเข้าสู่ระบบ สำหรับเซิร์ฟเวอร์ให้ตั้ง `APP_BASE_URL` เป็นโดเมน HTTPS และ `COOKIE_SECURE=1` หากมี reverse proxy ให้ส่งค่า `Host` ของโดเมนมาที่แอป [ข้อกำหนด redirect URI ของ Google](https://developers.google.com/identity/protocols/oauth2/web-server#uri-validation)
 - เมื่อกำหนด SMTP แล้ว ผู้สมัครด้วยอีเมลต้องกรอกรหัส 8 หลักภายใน 15 นาทีเพื่อเปิดบัญชีและรับรหัสกู้คืน บัญชีที่สร้างไว้ก่อนเปิดใช้งานขั้นตอนยืนยันยังเข้าสู่ระบบด้วยรหัสผ่านเดิมได้
 - การเข้าสู่ระบบด้วย Google รองรับ Gmail และ Google Workspace ที่ยืนยันอีเมลแล้ว หากอีเมลมีบัญชี MeTeam อยู่ก่อน ให้เข้าสู่ระบบด้วยรหัสผ่านของบัญชีนั้น
 

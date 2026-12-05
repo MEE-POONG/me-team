@@ -1,5 +1,14 @@
 import { api, esc, icon } from './ui';
 import { displayRecoveryCodes, renderRecovery } from './recovery';
+import { workspacePath } from '../shared/routes';
+
+export const googleContinuation = 'continue-google';
+
+export function startGoogleAuth(inviteToken:string | null) {
+  if (inviteToken!==null) sessionStorage.setItem('meteam-google-invite',inviteToken);
+  else sessionStorage.removeItem('meteam-google-invite');
+  location.assign('/api/auth/google');
+}
 
 function errorLine(element: HTMLElement, message: string) {
   const notice = element.querySelector('[data-error]');
@@ -10,6 +19,7 @@ const input = (label: string, name: string, opts: string) => `<label class="fiel
 
 type EmailChallenge = {verificationRequired:true; challengeId:string; email:string};
 type SignedIn = {id:string; recoveryCodes?:string[]};
+type GoogleOptions = {google:boolean; googleOrigin?:string};
 type AuthOptions = {
   resetToken?: string | null;
   inviteToken?: string | null;
@@ -38,7 +48,7 @@ const loginPassword = `<div class="field login-password-field">
 export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,inviteToken=null,message='',registrationPage=false,onDemo}:AuthOptions) {
   let mode=registrationPage?'register':'login';
   const taskInvite=inviteToken!==null;
-  let googleOption:Promise<boolean>;
+  let googleOptions:Promise<GoogleOptions>;
   function login(){mode='login';draw();}
 
   async function complete(account:SignedIn) {
@@ -111,13 +121,16 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
     message='';
     const google=host.querySelector<HTMLButtonElement>('[data-google]');
     const divider=host.querySelector<HTMLElement>('[data-google-divider]');
-    google.onclick=()=>{
-      if(inviteToken!==null)sessionStorage.setItem('meteam-google-invite',inviteToken);
-      else sessionStorage.removeItem('meteam-google-invite');
-      location.assign('/api/auth/google');
-    };
-    googleOption??=api<{google:boolean}>('/api/auth/options').then(options=>options.google,()=>false);
-    void googleOption.then(available=>{
+    googleOptions??=api<GoogleOptions>('/api/auth/options').catch(()=>({google:false}));
+    void googleOptions.then(({google:available,googleOrigin})=>{
+      google.onclick=()=>{
+        if(!googleOrigin) return startGoogleAuth(inviteToken);
+        const target=new URL(workspacePath,googleOrigin);
+        const fragment=new URLSearchParams({[googleContinuation]:'1'});
+        if(inviteToken!==null) fragment.set('task-invite',inviteToken);
+        target.hash=fragment.toString();
+        location.assign(target);
+      };
       google.hidden=!available;
       if(divider)divider.hidden=!available;
     });
