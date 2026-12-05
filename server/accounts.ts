@@ -5,11 +5,12 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { rows, nextSeq, type Store } from './mongo.ts';
 import { ApiError, createWorkspace, stringField } from './tasks.ts';
 import { imageUrlFor } from './image-url.ts';
+import { normalizeUsername, usernameHint } from '../shared/account.ts';
 
 const deriveKey = promisify(scrypt) as (password:string, salt:string, size:number) => Promise<Buffer>;
 export const digest = (value:string) => createHash('sha256').update(value).digest('hex');
 export const sessionDays = 14;
-const invalidLogin = () => new ApiError(401, 'อีเมลหรือรหัสผ่านไม่ถูกต้อง');
+const invalidLogin = () => new ApiError(401, 'ชื่อผู้ใช้ อีเมล หรือรหัสผ่านไม่ถูกต้อง');
 
 export function sessionToken(req) {
   return req.headers.cookie?.match(/(?:^|;\s*)meteam_session=([a-f0-9]{64})(?:;|$)/)?.[1];
@@ -26,11 +27,25 @@ export function emailAddress(value:unknown):string | null {
   return /^[^\s@,;<>\x00-\x1f\x7f]+@[^\s@,;<>\x00-\x1f\x7f]+\.[^\s@,;<>\x00-\x1f\x7f]+$/.test(email) ? email : null;
 }
 
-export async function registrationCredentials(input:{name?:unknown,email?:unknown,password?:unknown}) {
+export function requireUsername(value:unknown) {
+  const username = normalizeUsername(value);
+  if (!username) throw new ApiError(400, `ชื่อผู้ใช้ไม่ถูกต้อง ${usernameHint}`);
+  return username;
+}
+
+export function accountConflict(error:{code?:number;keyPattern?:Record<string,unknown>}) {
+  if (error.code !== 11000) return error;
+  if (error.keyPattern?.username) return new ApiError(409,'ชื่อผู้ใช้นี้ถูกใช้แล้ว กรุณาเลือกชื่ออื่น');
+  if (error.keyPattern?.googleSubject) return new ApiError(409,'บัญชี Google นี้เชื่อมกับบัญชี MeTeam อื่นแล้ว');
+  return new ApiError(409,'อีเมลนี้มีบัญชี MeTeam อยู่แล้ว กรุณาเข้าสู่ระบบ');
+}
+
+export async function registrationCredentials(input:{name?:unknown,email?:unknown,username?:unknown,password?:unknown}) {
   const name = stringField(input.name, 'ชื่อที่แสดง', 100, true);
   const email = emailAddress(input.email);
   if (!email) throw new ApiError(400, 'รูปแบบอีเมลไม่ถูกต้อง');
-  return {name,email,passwordHash:await hashPassword(input.password)};
+  const username = input.username === undefined ? undefined : requireUsername(input.username);
+  return {name,email,...(username ? {username} : {}),passwordHash:await hashPassword(input.password)};
 }
 
 export async function hashPassword(password:unknown) {
@@ -39,9 +54,14 @@ export async function hashPassword(password:unknown) {
   return salt + '.' + (await deriveKey(password, salt, 64)).toString('hex');
 }
 
-export function loginEmail({email,password}) {
-  if (typeof email !== 'string' || email.length > 254 || typeof password !== 'string' || password.length > 256) throw invalidLogin();
-  return email.trim().toLowerCase();
+function loginLookup(input:{identifier?:unknown;email?:unknown;username?:unknown;password?:unknown}) {
+  const value = input.identifier ?? input.email ?? input.username;
+  if (typeof value !== 'string' || value.length > 254 || typeof input.password !== 'string' || input.password.length > 256) throw invalidLogin();
+  const identifier = value.trim().toLowerCase();
+  if (identifier.includes('@')) return {email:identifier};
+  const username = normalizeUsername(identifier);
+  if (!username) throw invalidLogin();
+  return {username};
 }
 
 export async function verifyPassword(password:string, passwordHash:string | undefined) {
@@ -79,11 +99,12 @@ export async function currentUser(store:Store, req:IncomingMessage) {
   );
   if (!session) return null;
   const user = await rows(store,'users').findOne({_id:session.userId}, {session:store.session, projection:{
-    _id:0, id:1, name:1, email:1, demo:1, accent:1, mode:1, bio:1, emailVerifiedAt:1, imageUrl:imageUrlFor('users'),
+    _id:0, id:1, name:1, email:1, username:1, demo:1, accent:1, mode:1, bio:1, emailVerifiedAt:1, imageUrl:imageUrlFor('users'),
     hasPassword:{$eq:[{$type:'$passwordHash'},'string']},
   }});
   return user ? {id:user.id, name:user.name, email:user.email ?? '', demo:Boolean(user.demo), accent:user.accent, mode:user.mode,
     emailVerified:Boolean(user.emailVerifiedAt), hasPassword:user.hasPassword,
+    ...(user.username ? {username:user.username} : {}),
     ...(user.bio ? {bio:user.bio} : {}), ...(user.imageUrl ? {imageUrl:user.imageUrl} : {})} : null;
 }
 
@@ -91,7 +112,7 @@ export async function register(store:Store, input) {
   return createAccount(store,await registrationCredentials(input));
 }
 
-type AccountDetails = {name:string;email:string;passwordHash?:string;googleSubject?:string;emailVerifiedAt?:number};
+type AccountDetails = {name:string;email:string;username?:string;passwordHash?:string;googleSubject?:string;emailVerifiedAt?:number};
 
 export async function createAccount(store:Store, credentials:AccountDetails) {
   const id = randomUUID();
@@ -100,16 +121,17 @@ export async function createAccount(store:Store, credentials:AccountDetails) {
       _id:id, id, ...credentials, demo:0, accent:'blue', mode:'light', seq:nextSeq(),
     }, {session:store.session});
   } catch (error) {
-    if (error.code === 11000) throw new ApiError(409, 'มีบัญชีที่ใช้อีเมลนี้อยู่แล้ว');
-    throw error;
+    throw accountConflict(error);
   }
   await createWorkspace(store,id,{name:'พื้นที่ส่วนตัว',type:'personal'});
   return id;
 }
 
 export async function authenticate(store:Store, input) {
-  const user = await rows(store,'users').findOne({email:loginEmail(input), demo:0}, {
-    session:store.session, projection:{id:1,passwordHash:1}, collation:{locale:'en',strength:2},
+  const lookup = loginLookup(input);
+  const user = await rows(store,'users').findOne({...lookup,demo:0}, {
+    session:store.session, projection:{id:1,passwordHash:1},
+    ...('email' in lookup ? {collation:{locale:'en',strength:2}} : {}),
   });
   await verifyPassword(input.password, user?.passwordHash);
   const confirmed = await rows(store,'users').updateOne({_id:user.id,passwordHash:user.passwordHash},
@@ -118,13 +140,18 @@ export async function authenticate(store:Store, input) {
   return user.id;
 }
 
-export async function editProfile(store:Store,user:Actor,input:{name?:unknown,bio?:unknown}) {
+export async function editProfile(store:Store,user:Actor,input:{name?:unknown,bio?:unknown,username?:unknown}) {
   if (user.demo) throw new ApiError(403,'กรุณาเข้าสู่ระบบด้วยบัญชีจริง');
   const updates:Record<string,string> = {};
   if (input.name !== undefined) updates.name = stringField(input.name,'ชื่อที่แสดง',100,true);
   if (input.bio !== undefined) updates.bio = stringField(input.bio,'ประวัติย่อ',500);
+  if (input.username !== undefined) updates.username = requireUsername(input.username);
   if (!Object.keys(updates).length) throw new ApiError(400,'กรุณาระบุข้อมูลโปรไฟล์');
-  await rows(store,'users').updateOne({_id:user.id},{$set:updates},{session:store.session});
+  try {
+    await rows(store,'users').updateOne({_id:user.id},{$set:updates},{session:store.session});
+  } catch (error) {
+    throw accountConflict(error);
+  }
   return {ok:true};
 }
 

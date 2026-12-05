@@ -3,7 +3,7 @@ import { atomic, type Store } from './mongo.ts';
 import type { MailSender } from './recovery-mail.ts';
 import { ApiError } from './task-validation.ts';
 
-type PendingAccount = {name:string;email:string;passwordHash:string};
+type PendingAccount = {name:string;email:string;username?:string;passwordHash:string};
 type Challenge = {
   _id:string;
   account:PendingAccount;

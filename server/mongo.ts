@@ -11,10 +11,12 @@ export function nextSeq() {
 
 const indexes:Record<string,IndexDescription[]> = {
   users:[{key:{email:1},unique:true,partialFilterExpression:{email:{$type:'string'}},collation:{locale:'en',strength:2}},
+    {key:{username:1},unique:true,partialFilterExpression:{username:{$type:'string'}}},
     {key:{googleSubject:1},unique:true,sparse:true},
     {key:{'passwordReset.hash':1},unique:true,sparse:true}],
   email_verifications:[{key:{expiresAt:1},expireAfterSeconds:0}],
   email_verification_deliveries:[{key:{expiresAt:1},expireAfterSeconds:0}],
+  google_account_setups:[{key:{expiresAt:1},expireAfterSeconds:0}],
   password_reset_requests:[{key:{'challenge.expiresAt':1},expireAfterSeconds:0}],
   sessions:[{key:{expiresAt:1}},{key:{userId:1}}], workspaces:[],
   members:[{key:{userId:1,workspaceId:1}},{key:{workspaceId:1,userId:1},unique:true}],
