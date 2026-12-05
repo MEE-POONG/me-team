@@ -37,7 +37,7 @@ export function displayRecoveryCodes(host:HTMLElement,codes:string[],onContinue:
 }
 
 export function renderRecovery(host:HTMLElement,onLogin:()=>void,initialToken?:string | null,initialEmail = '') {
-  type Mode = 'email' | 'email-code' | 'backup' | 'token' | 'unavailable' | 'done';
+  type Mode = 'email' | 'email-code' | 'not-member' | 'backup' | 'token' | 'unavailable' | 'done';
   let mode:Mode = initialToken ? 'token' : 'email';
   let previousEmail = initialEmail;
   let reference = '';
@@ -48,18 +48,19 @@ export function renderRecovery(host:HTMLElement,onLogin:()=>void,initialToken?:s
   }
 
   function draw() {
-    const titles:Record<Mode,string> = {email:'ลืมรหัสผ่าน','email-code':'ตั้งรหัสผ่านใหม่',backup:'กู้คืนด้วยรหัสสำรอง',
+    const titles:Record<Mode,string> = {email:'ลืมรหัสผ่าน','email-code':'ตั้งรหัสผ่านใหม่','not-member':'อีเมลนี้ยังไม่ได้เป็นสมาชิก MeTeam',backup:'กู้คืนด้วยรหัสสำรอง',
       token:'ตั้งรหัสผ่านใหม่',unavailable:'ระบบส่งอีเมลยังไม่พร้อมใช้งาน',done:'ตั้งรหัสผ่านใหม่แล้ว'};
     const hints:Record<Mode,string> = {
       email:'กรอกอีเมลบัญชีเพื่อรับรหัสตั้งรหัสผ่านใหม่',
-      'email-code':`หากอีเมล <strong class="reset-recipient">${esc(previousEmail)}</strong> ตรงกับบัญชี คุณจะได้รับรหัส 8 หลัก รหัสใช้ได้ ${resetCodeLifetimeMinutes} นาทีหลังส่งคำขอ`,
+      'email-code':`ตรวจอีเมล <strong class="reset-recipient">${esc(previousEmail)}</strong> แล้วนำรหัส 8 หลักมากรอก รหัสใช้ได้ ${resetCodeLifetimeMinutes} นาทีหลังส่งคำขอ`,
+      'not-member':`ไม่พบบัญชีที่ใช้อีเมล <strong class="reset-recipient">${esc(previousEmail)}</strong> คุณสมัครสมาชิกหรือแก้ไขอีเมลเพื่อลองอีกครั้งได้`,
       backup:'ใช้รหัสกู้คืนที่เก็บไว้ตอนสมัครหรือสร้างไว้ในหน้าโปรไฟล์',
       token:'ตั้งรหัสผ่านใหม่อย่างน้อย 8 ตัวอักษร',
       unavailable:'คุณสามารถใช้รหัสกู้คืนที่เก็บไว้ตอนสมัครหรือสร้างไว้ในหน้าโปรไฟล์',
       done:'เข้าสู่ระบบด้วยรหัสผ่านใหม่ แล้วสร้างรหัสกู้คืนชุดใหม่ได้ในหน้าโปรไฟล์'
     };
     const emailCode = mode === 'email-code';
-    const hasForm = mode !== 'unavailable' && mode !== 'done';
+    const hasForm = mode !== 'unavailable' && mode !== 'done' && mode !== 'not-member';
     host.innerHTML = shell(titles[mode],`<p>${hints[mode]}</p>
       ${emailCode ? `<div class="reset-reference">เลขอ้างอิง <code>${esc(reference)}</code></div>
         <p>เลือกอีเมลที่มีเลขอ้างอิงตรงกับหน้านี้</p>` : ''}
@@ -70,8 +71,9 @@ export function renderRecovery(host:HTMLElement,onLogin:()=>void,initialToken?:s
         ${emailCode ? '<p class="form-help" data-status role="status"></p>' : ''}
         <button class="primary" type="submit">${mode === 'email' ? 'ส่งรหัสทางอีเมล' : 'บันทึกรหัสผ่านใหม่'}${icon('arrow-right',16)}</button></form>` : ''}
       <div class="auth-links${emailCode ? ' reset-actions' : ''}">${emailCode ? '<button class="text-btn" type="button" data-resend>ส่งรหัสอีกครั้ง</button>' : ''}
-        ${emailCode || mode === 'backup' || mode === 'token' ? `<button class="text-btn" type="button" data-choice="email">${emailCode ? 'เปลี่ยนอีเมล' : 'ขอรหัสทางอีเมล'}</button>` : ''}
-        ${mode !== 'done' && mode !== 'backup' ? '<button class="text-btn" type="button" data-choice="backup">ใช้รหัสกู้คืนแทน</button>' : ''}
+        ${mode === 'not-member' ? '<a class="primary" href="/register">สมัครสมาชิก</a>' : ''}
+        ${emailCode || mode === 'not-member' || mode === 'backup' || mode === 'token' ? `<button class="text-btn" type="button" data-choice="email">${emailCode || mode === 'not-member' ? 'เปลี่ยนอีเมล' : 'ขอรหัสทางอีเมล'}</button>` : ''}
+        ${mode !== 'done' && mode !== 'backup' && mode !== 'not-member' ? '<button class="text-btn" type="button" data-choice="backup">ใช้รหัสกู้คืนแทน</button>' : ''}
         <button type="button" class="${mode === 'done' ? 'primary' : 'text-btn'}" data-login>กลับไปเข้าสู่ระบบ</button></div>`);
     host.querySelector<HTMLButtonElement>('[data-login]').onclick = onLogin;
     const email = host.querySelector<HTMLInputElement>('[name=email]');
@@ -89,7 +91,8 @@ export function renderRecovery(host:HTMLElement,onLogin:()=>void,initialToken?:s
     async function requestCode() {
       const result = await api<PasswordResetRequest>('/api/password/forgot','POST',{email:previousEmail});
       if (!host.contains(form)) return;
-      if (!result.emailAvailable) showMode('unavailable');
+      if ('member' in result && result.member === false) showMode('not-member');
+      else if (!result.emailAvailable) showMode('unavailable');
       else if (emailCode && result.reference === reference) {
         status.textContent = `ใช้เลขอ้างอิงเดิมได้ หากยังไม่ได้รับอีเมล ให้ลองส่งอีกครั้งเมื่อครบ ${resetCodeResendMinutes} นาทีหลังส่งคำขอก่อนหน้า`;
       } else {

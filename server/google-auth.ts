@@ -2,8 +2,11 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { OAuth2Client } from 'google-auth-library';
 import { workspacePath } from '../shared/routes.ts';
-import { createAccount, emailAddress, startSession } from './accounts.ts';
-import { atomic, rows, type Store } from './mongo.ts';
+import { googleSetupPath } from '../shared/account.ts';
+import { emailAddress } from './accounts.ts';
+import { completeGoogleSetup, googleSetupDetails, signInWithGoogle } from './google-account.ts';
+import type { Store } from './mongo.ts';
+import { readJson } from './request.ts';
 import { ApiError } from './task-validation.ts';
 
 const startPath = '/api/auth/google';
@@ -103,34 +106,26 @@ async function googleProfile(config:GoogleConfig,code:string,{nonce,verifier}:No
   return {googleSubject:claims.sub,email,name:name || email.slice(0,100)};
 }
 
-async function startGoogleSession(store:Store,req:IncomingMessage,res:ServerResponse,secure:boolean,
-  profile:Awaited<ReturnType<typeof googleProfile>>) {
-  const signIn = (canCreate:boolean) => atomic(store,async tx => {
-    const account = await rows(tx,'users').findOne({googleSubject:profile.googleSubject,demo:0},
-      {session:tx.session,projection:{id:1,email:1}});
-    if (account && account.email !== profile.email) throw new GoogleEmailError();
-    if (!account && !canCreate) throw new ApiError(409,'มีบัญชีที่ใช้อีเมลนี้อยู่แล้ว');
-    const id = account?.id ?? await createAccount(tx,{...profile,emailVerifiedAt:Date.now()});
-    await startSession(tx,req,res,id,secure);
-  });
-  try {
-    await signIn(true);
-  } catch (error) {
-    if (!(error instanceof ApiError && error.status === 409)) throw error;
-    await signIn(false);
-  }
-}
-
-function finish(res:ServerResponse,secure:boolean,result:'google-success'|'google-error',reason?:'email'|'existing') {
+function finish(res:ServerResponse,secure:boolean,result:'google-success'|'google-error'|'google-setup',reason?:'email'|'existing') {
   setFlowCookie(res,'',secure,0);
   redirect(res,`${workspacePath}?auth=${result}${reason ? `&reason=${reason}` : ''}`);
 }
 
 export async function handleGoogleAuth(store:Store,req:IncomingMessage,res:ServerResponse,path:string):Promise<boolean> {
-  if (req.method !== 'GET' || (path !== startPath && path !== callbackPath)) return false;
+  const setup = path === googleSetupPath;
+  if (setup && req.method !== 'GET' && req.method !== 'POST') return false;
+  if (!setup && (req.method !== 'GET' || (path !== startPath && path !== callbackPath))) return false;
   const config = googleConfig();
   if (!config) throw new ApiError(503,'ยังไม่ได้ตั้งค่าการเข้าสู่ระบบด้วย Google');
   if (!matchesHost(req,config)) throw new ApiError(400,'เปิด MeTeam จาก URL ที่ตั้งค่าไว้สำหรับเข้าสู่ระบบด้วย Google');
+  if (setup) {
+    const result = req.method === 'GET'
+      ? await googleSetupDetails(store,req,config.secure)
+      : await completeGoogleSetup(store,req,res,config.secure,await readJson(req));
+    res.writeHead(200,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});
+    res.end(JSON.stringify(result));
+    return true;
+  }
   if (path === startPath) {
     begin(res,config);
     return true;
@@ -146,7 +141,8 @@ export async function handleGoogleAuth(store:Store,req:IncomingMessage,res:Serve
 
   try {
     const profile = await googleProfile(config,code,flow);
-    await startGoogleSession(store,req,res,config.secure,profile);
+    const result = await signInWithGoogle(store,req,res,config.secure,profile);
+    finish(res,config.secure,result);
   } catch (error) {
     const reason = error instanceof GoogleEmailError ? 'email' : error instanceof ApiError && error.status === 409 ? 'existing' : undefined;
     if (!reason) console.error('MeTeam Google sign-in failed');
@@ -154,6 +150,5 @@ export async function handleGoogleAuth(store:Store,req:IncomingMessage,res:Serve
     finish(res,config.secure,'google-error',reason);
     return true;
   }
-  finish(res,config.secure,'google-success');
   return true;
 }

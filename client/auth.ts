@@ -1,6 +1,7 @@
 import { api, esc, icon } from './ui';
 import { displayRecoveryCodes, renderRecovery } from './recovery';
 import { workspacePath } from '../shared/routes';
+import { googleSetupPath, usernameHint, usernamePattern } from '../shared/account';
 
 export const googleContinuation = 'continue-google';
 
@@ -20,10 +21,12 @@ const input = (label: string, name: string, opts: string) => `<label class="fiel
 type EmailChallenge = {verificationRequired:true; challengeId:string; email:string};
 type SignedIn = {id:string; recoveryCodes?:string[]};
 type GoogleOptions = {google:boolean; googleOrigin?:string};
+type GoogleSetupDetails = {email:string;username:string;usesExistingPassword:boolean};
 type AuthOptions = {
   resetToken?: string | null;
   inviteToken?: string | null;
   message?: string;
+  googleSetup?: boolean;
   registrationPage?: boolean;
   onDemo?: () => Promise<void>;
 };
@@ -45,7 +48,20 @@ const loginPassword = `<div class="field login-password-field">
   </div>
 </div>`;
 
-export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,inviteToken=null,message='',registrationPage=false,onDemo}:AuthOptions) {
+const usernameField = input('ชื่อผู้ใช้','username',`required minlength="3" maxlength="30" autocomplete="username"
+  autocapitalize="none" spellcheck="false" pattern="${usernamePattern}" aria-describedby="username-hint"`) +
+  `<p class="form-help" id="username-hint">${usernameHint}</p>`;
+const newPassword = input('รหัสผ่าน','password','type="password" required minlength="8" maxlength="256" autocomplete="new-password"');
+const confirmPassword = input('ยืนยันรหัสผ่าน','confirm','type="password" required minlength="8" maxlength="256" autocomplete="new-password"');
+
+function checkPasswordConfirmation(form:HTMLFormElement,data:FormData) {
+  if (!data.has('confirm') || data.get('password')===data.get('confirm')) return true;
+  errorLine(form,'รหัสผ่านและยืนยันรหัสผ่านต้องตรงกัน');
+  form.querySelector<HTMLInputElement>('[name=confirm]')?.focus();
+  return false;
+}
+
+export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,inviteToken=null,message='',googleSetup=false,registrationPage=false,onDemo}:AuthOptions) {
   let mode=registrationPage?'register':'login';
   const taskInvite=inviteToken!==null;
   let googleOptions:Promise<GoogleOptions>;
@@ -57,6 +73,73 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
       try { await onEnter(); }
       catch(error) { host.querySelector('[data-status]').textContent=error.message; }
     });
+  }
+
+  function closeGoogleSetup() {
+    const url=new URL(location.href);
+    if(url.searchParams.get('auth')==='google-setup'){
+      url.searchParams.delete('auth');
+      history.replaceState(history.state,'',url);
+    }
+    sessionStorage.removeItem('meteam-google-invite');
+  }
+
+  async function showGoogleSetup(){
+    host.innerHTML=authCard('ตั้งค่าการเข้าสู่ระบบด้วย Google','<p role="status">กำลังตรวจข้อมูลบัญชี…</p>');
+    const card=host.querySelector('.auth-card');
+    let setup:GoogleSetupDetails;
+    try {
+      setup=await api<GoogleSetupDetails>(googleSetupPath);
+    } catch(error) {
+      if(!card.isConnected)return;
+      closeGoogleSetup();
+      message=error.message;
+      return login();
+    }
+    if(!card.isConnected)return;
+    const {email,username,usesExistingPassword}=setup;
+    const title=usesExistingPassword ? 'เชื่อม Google กับบัญชี MeTeam เดิม' : 'ตั้งข้อมูลเข้าสู่ระบบ MeTeam';
+    const intro=usesExistingPassword
+      ? `อีเมล <strong>${esc(email)}</strong> มีบัญชี MeTeam อยู่แล้ว กรอกรหัสผ่าน MeTeam เดิมเพื่อเชื่อมบัญชี ครั้งถัดไปใช้ Google เข้าสู่ระบบได้เลย`
+      : `ยืนยันอีเมล <strong>${esc(email)}</strong> ด้วย Google แล้ว ตั้งชื่อผู้ใช้และรหัสผ่านเพื่อใช้เข้าสู่ระบบ MeTeam ได้อีกทาง`;
+    const password=usesExistingPassword
+      ? input('รหัสผ่าน MeTeam เดิม','currentPassword','type="password" required maxlength="256" autocomplete="current-password"')
+      : newPassword+confirmPassword;
+    host.innerHTML=authCard(title,`<p>${intro}</p><form>${username ? `<p>ชื่อผู้ใช้ <strong>${esc(username)}</strong></p>` : usernameField}
+      ${password}<p class="form-error" data-error role="alert"></p>
+      <button class="primary" type="submit">${usesExistingPassword ? 'ยืนยันและเชื่อมบัญชี' : 'บันทึกและเข้าสู่ระบบ'}${icon('arrow-right',16)}</button>
+      </form><div class="auth-links">${usesExistingPassword ? '<button type="button" class="text-btn" data-forgot>ลืมรหัสผ่าน MeTeam?</button>' : ''}
+      <button type="button" class="text-btn" data-cancel>กลับไปเข้าสู่ระบบ</button></div>`);
+    const form=host.querySelector('form');
+    const submit=form.querySelector('button');
+    host.querySelector<HTMLButtonElement>('[data-cancel]').onclick=()=>{closeGoogleSetup();login();};
+    const forgot=host.querySelector<HTMLButtonElement>('[data-forgot]');
+    if(forgot) forgot.onclick=()=>{
+      closeGoogleSetup();
+      renderRecovery(host,()=>{
+        message='หากตั้งรหัสผ่านใหม่แล้ว ให้เลือกเข้าสู่ระบบด้วย Google อีกครั้งเพื่อเชื่อมบัญชี';
+        login();
+      },null,email);
+    };
+    form.querySelector('input')?.focus();
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      if(submit.disabled)return;
+      const data=new FormData(form);
+      errorLine(form,'');
+      if(!checkPasswordConfirmation(form,data))return;
+      data.delete('confirm');
+      submit.disabled=true;
+      try{
+        const account=await api<SignedIn>(googleSetupPath,'POST',Object.fromEntries(data));
+        if(!form.isConnected)return;
+        closeGoogleSetup();
+        await complete(account);
+      }catch(error){
+        if(!form.isConnected)return;
+        errorLine(form,error.message);
+      }finally{submit.disabled=false;}
+    };
   }
 
   function confirmEmail(challenge:EmailChallenge) {
@@ -104,17 +187,20 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
       ? '<p>ยังไม่มีบัญชี? <a class="text-btn" href="/register">สมัครสมาชิก</a></p>'
       : `<button type="button" class="text-btn" id="auth-toggle">${register?'มีบัญชีแล้ว เข้าสู่ระบบ':'ยังไม่มีบัญชี? สมัครสมาชิก'}</button>`;
     const demoButton=onDemo && !taskInvite ? '<button type="button" class="text-btn" id="demo-enter">ทดลองใช้งาน</button>' : '';
-    const emailField=input('อีเมล','email','type="email" required maxlength="254" autocomplete="username"'+(workspaceLogin?' placeholder="name@example.com"':''));
-    const passwordField=workspaceLogin ? loginPassword : input('รหัสผ่าน','password','type="password" required maxlength="256" '+(register?'minlength="8" placeholder="อย่างน้อย 8 ตัวอักษร" autocomplete="new-password"':'autocomplete="current-password"'));
+    const identifierField=register
+      ? input('อีเมล','email','type="email" required maxlength="254" autocomplete="email"')
+      : input('ชื่อผู้ใช้หรืออีเมล','identifier','type="text" required maxlength="254" autocomplete="username" autocapitalize="none" spellcheck="false"');
+    const passwordField=register ? newPassword+confirmPassword : workspaceLogin ? loginPassword :
+      input('รหัสผ่าน','password','type="password" required maxlength="256" autocomplete="current-password"');
     const formMarkup=`<form>${register?input('ชื่อที่แสดง','name','required maxlength="100" autocomplete="name"'):''}
-      ${emailField}${passwordField}<p class="form-error" data-error role="alert">${esc(message)}</p>
+      ${identifierField}${register?usernameField:''}${passwordField}<p class="form-error" data-error role="alert">${esc(message)}</p>
       <button class="primary" type="submit">${register?'สมัครสมาชิก':'เข้าสู่ระบบ'}${icon('arrow-right',workspaceLogin?20:16)}</button></form>`;
 
     host.innerHTML=workspaceLogin ? loginLayout(intro,`${formMarkup}
       <div class="auth-divider login-divider" data-google-divider hidden>หรือ</div>${googleButton}
       <div class="login-footer">${modeToggle}${demoButton}</div>`)
       : authCard(title,`<p>${intro}</p>
-        ${registrationPage?`${googleButton}<div class="auth-divider" data-google-divider hidden><span>${register?'หรือสมัครด้วยอีเมล':'หรือเข้าสู่ระบบด้วยอีเมล'}</span></div>`:''}
+        ${registrationPage?`${googleButton}<div class="auth-divider" data-google-divider hidden><span>${register?'หรือสมัครด้วยอีเมล':'หรือใช้ชื่อผู้ใช้หรืออีเมล'}</span></div>`:''}
         ${formMarkup}${registrationPage?'':googleButton}
         ${register?'':'<button type="button" class="text-btn forgot-link" id="auth-forgot">ลืมรหัสผ่าน?</button>'}
         <div class="auth-links">${modeToggle}${demoButton}</div>`);
@@ -141,8 +227,8 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
       host.querySelector('input')?.focus();
     };
     if(!register)host.querySelector<HTMLButtonElement>('#auth-forgot').onclick=()=>{
-      const email=host.querySelector<HTMLInputElement>('[name=email]').value;
-      renderRecovery(host,login,null,email);
+      const identifier=host.querySelector<HTMLInputElement>('[name=identifier]').value.trim();
+      renderRecovery(host,login,null,identifier.includes('@')?identifier:'');
     };
     const showPassword=host.querySelector<HTMLButtonElement>('[data-password-toggle]');
     if(showPassword)showPassword.onclick=()=>{
@@ -162,9 +248,13 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
     form.onsubmit=async event=>{
       event.preventDefault();
       if(submit.disabled)return;
-      errorLine(form,'');submit.disabled=true;
+      const data=new FormData(form);
+      errorLine(form,'');
+      if(!checkPasswordConfirmation(form,data))return;
+      data.delete('confirm');
+      submit.disabled=true;
       try {
-        const account=await api<SignedIn | EmailChallenge>(register?'/api/register':'/api/login','POST',Object.fromEntries(new FormData(form)));
+        const account=await api<SignedIn | EmailChallenge>(register?'/api/register':'/api/login','POST',Object.fromEntries(data));
         if(!form.isConnected)return;
         if('verificationRequired' in account)confirmEmail(account);
         else await complete(account);
@@ -172,5 +262,7 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
       catch(error){if(form.isConnected)errorLine(form,error.message);submit.disabled=false;}
     };
   }
-  if(resetToken)renderRecovery(host,login,resetToken);else draw();
+  if(resetToken)renderRecovery(host,login,resetToken);
+  else if(googleSetup)void showGoogleSetup();
+  else draw();
 }

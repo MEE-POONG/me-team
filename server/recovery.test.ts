@@ -99,14 +99,15 @@ test('email reset API keeps a single reference for duplicates and accepts only t
     const response = await post('password/forgot',{email:address});
     assert.equal(response.status,200);
     const data = await response.json();
-    assert.match(data.reference,/^[A-F\d]{6}-[A-F\d]{6}$/);
     return data;
   }
 
   const [first,duplicate,unknown] = await Promise.all([request(email.toUpperCase()),request(email),request('nobody@example.test')]);
+  assert.match(first.reference,/^[A-F\d]{6}-[A-F\d]{6}$/);
   assert.deepEqual(duplicate,first);
-  assert.deepEqual(unknown,{...first,reference:unknown.reference});
+  assert.deepEqual(unknown,{ok:true,member:false,emailAvailable:false});
   assert.deepEqual(await request('nobody@example.test'),unknown);
+  assert.equal(await rows(store,'password_reset_requests').countDocuments({_id:digest('nobody@example.test')}),0);
   assert.equal(deliveries.length,1);
   assert.equal(deliveries[0].to.address,email);
   const firstProof = readResetMessage(deliveries[0]);

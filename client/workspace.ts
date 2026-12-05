@@ -339,14 +339,14 @@ async function enterDemo() {
   sessionStorage.setItem(demoAccountKey,id);
   await enter();
 }
-async function loginPage(resetToken:string | null = null, message = '') {
+async function loginPage(resetToken:string | null = null, message = '', googleSetup = false) {
   ++generation;
   state=null;
   loading=false;
   syncTaskAccess(null);
   closeDialog();
   sessionStorage.removeItem(demoAccountKey);
-  showAuth(app,enter,{resetToken,inviteToken,message,onDemo:enterDemo});
+  showAuth(app,enter,{resetToken,inviteToken,message,googleSetup,onDemo:enterDemo});
   if(location.hash==='#demo-enter') app.querySelector<HTMLButtonElement>('#demo-enter')?.focus();
 }
 async function signedOut() {
@@ -436,17 +436,18 @@ async function start(){
   }
   const signInRequested=url.searchParams.get('signin')==='1';
   const googleResult=url.searchParams.get('auth');
-  if(googleResult==='google-success' || googleResult==='google-error'){
+  if(googleResult==='google-success' || googleResult==='google-error' || googleResult==='google-setup'){
     const savedInvite=sessionStorage.getItem('meteam-google-invite');
-    sessionStorage.removeItem('meteam-google-invite');
     if(inviteToken===null && savedInvite!==null)inviteToken=savedInvite;
+    if(googleResult==='google-setup')return loginPage(null,'',true);
+    sessionStorage.removeItem('meteam-google-invite');
     const reason=url.searchParams.get('reason');
     url.searchParams.delete('auth');url.searchParams.delete('reason');
     history.replaceState(history.state,'',url);
     if(googleResult==='google-error'){
       const message=reason==='email'?'เลือกบัญชี Gmail หรือ Google Workspace ที่ยืนยันอีเมลแล้ว':
-        reason==='existing'?'อีเมลนี้มีบัญชี MeTeam อยู่แล้ว กรุณาเข้าสู่ระบบด้วยรหัสผ่าน':
-        'เข้าสู่ระบบด้วย Google ไม่สำเร็จ กรุณาลองอีกครั้ง';
+        reason==='existing'?'Google ที่เลือกเชื่อมกับบัญชี MeTeam นี้ไม่ได้ กรุณาใช้ Google ที่เคยเชื่อมหรือเข้าสู่ระบบด้วยรหัสผ่าน MeTeam':
+        'MeTeam ยืนยันการเข้าสู่ระบบด้วย Google ไม่สำเร็จ กรุณากดปุ่ม Google เพื่อเริ่มใหม่';
       return loginPage(null,message);
     }
   }

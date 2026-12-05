@@ -14,6 +14,7 @@ import { handleRecovery, issueRecoveryCodes } from './recovery.ts';
 import { verificationMail } from './recovery-mail.ts';
 import { beginEmailVerification, confirmEmailVerification, resendEmailVerification } from './email-verification.ts';
 import { googleAuthOptions, handleGoogleAuth } from './google-auth.ts';
+import { googleSetupPath } from '../shared/account.ts';
 import { acceptTaskInvite, inviteToTask, listTaskShares, revokeTaskShare, taskShareMail, updateTaskShare } from './task-invitations.ts';
 
 const taskSharePath = /^\/api\/tasks\/([\w-]+)\/shares(?:\/([\w-]+))?$/;
@@ -128,7 +129,7 @@ export function makeApiHandler(store:Store,service:ImageService=resource,getShar
       }
       if (method !== 'GET') checkOrigin(req);
       if (method === 'POST' && ['/api/login','/api/demo','/api/register','/api/password/forgot','/api/password/reset',
-        '/api/email/verify','/api/email/resend','/api/profile/password','/api/profile/recovery-codes','/api/task-shares/accept'].includes(path)) throttle(req,path);
+        '/api/email/verify','/api/email/resend','/api/profile/password','/api/profile/recovery-codes','/api/task-shares/accept',googleSetupPath].includes(path)) throttle(req,path);
       if (method === 'GET' && path === '/api/auth/options') return json(res,200,googleAuthOptions(req));
       if (await handleGoogleAuth(store,req,res,path)) return;
       if (await handleRecovery(store,req,res,path)) return;
@@ -148,6 +149,9 @@ export function makeApiHandler(store:Store,service:ImageService=resource,getShar
       if (method === 'POST' && path === '/api/register') {
         const mail = verificationMail();
         const credentials = await registrationCredentials(body);
+        if (mail && credentials.username && await rows(store,'users').findOne({username:credentials.username},{projection:{_id:1}})) {
+          throw new ApiError(409,'ชื่อผู้ใช้นี้ถูกใช้แล้ว กรุณาเลือกชื่ออื่น');
+        }
         if (mail) return json(res,200,await beginEmailVerification(store,credentials,mail));
         return json(res,200,await atomic(store,tx => completeRegistration(tx,req,res,credentials,false)));
       }
