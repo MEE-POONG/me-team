@@ -99,7 +99,7 @@ test('สมัครผ่าน HTTP ต้องยืนยันอีเ�
   const post = (path:string,body:unknown) => fetch(`${origin}/api/${path}`,{
     method:'POST',headers:{'Content-Type':'application/json',Origin:origin},body:JSON.stringify(body),
   });
-  const signup = {name:account.name,email:account.email,password:'test-password-1234'};
+  const signup = {name:account.name,email:account.email,username:'Mail_Fixture',password:'test-password-1234'};
   const registration = await post('register',signup);
   assert.equal(registration.status,200);
   assert.equal(registration.headers.get('set-cookie'),null);
@@ -127,12 +127,17 @@ test('สมัครผ่าน HTTP ต้องยืนยันอีเ�
   const {user,workspaces} = await state.json();
   assert.equal(user.id,id);
   assert.equal(user.email,signup.email);
+  assert.equal(user.username,'mail_fixture');
   assert.equal(user.emailVerified,true);
   assert.equal(workspaces.length,1);
   const replay = await post('email/verify',proof);
   assert.equal(replay.status,400);
   assert.equal(replay.headers.get('set-cookie'),null);
   assert.equal(await rows(store,'sessions').countDocuments(),1);
+  const usernameLogin = await post('login',{identifier:signup.username.toUpperCase(),password:signup.password});
+  assert.equal(usernameLogin.status,200);
+  assert.equal((await usernameLogin.json()).id,id);
+  assert.equal((await post('register',{...signup,email:'different@example.test'})).status,409);
 });
 
 test('email OTP accepts separate SMTP settings without a public URL and preserves the sender name',async t => {

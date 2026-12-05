@@ -2,6 +2,7 @@ import { api, avatar, esc, icon, priorityLabel, statusLabel } from './ui';
 import { planFields, handlePlanFieldChange } from './plan-fields';
 import { entityImageSrc, imageEditor, saveEntityImage, validateImageSelection, type ImageEntity } from './entity-image';
 import type { Project, Workspace } from './types';
+import { usernameHint, usernamePattern } from '../shared/account';
 
 let context;
 let modal: HTMLDialogElement | null;
@@ -22,8 +23,11 @@ const savedValues = new WeakMap<HTMLFormElement,EditValues>();
 function editValues(form: HTMLFormElement): EditValues {
   const data=new FormData(form);
   if(form.dataset.form==='project-plan')return {workflow:String(data.get('workflow')),requiresTest:data.has('requiresTest')};
-  const details=form.dataset.form==='profile'?'bio':'description';
-  return {name:String(data.get('name') ?? '').trim(),[details]:String(data.get(details) ?? '').trim()};
+  if(form.dataset.form==='profile'){
+    const username=String(data.get('username') ?? '').trim();
+    return {name:String(data.get('name') ?? '').trim(),bio:String(data.get('bio') ?? '').trim(),...(username?{username}:{})};
+  }
+  return {name:String(data.get('name') ?? '').trim(),description:String(data.get('description') ?? '').trim()};
 }
 function content(title,body) {
   modal.innerHTML=`<div class="dialog-head"><h2>${esc(title)}</h2><button type="button" class="icon-btn" aria-label="ปิด" data-close>${icon('x',18)}</button></div><div class="dialog-body">${body}</div>`;
@@ -55,7 +59,7 @@ function members() {
 const accountActions = '<div class="dialog-actions"><a class="primary" href="/register">สมัครสมาชิก</a><button class="secondary" data-auth="login">เข้าสู่ระบบ</button></div>';
 function account() {
   const u=context.state().user;
-  content('บัญชีผู้ใช้',`<div class="account-summary">${avatar(u)}<div><b>${esc(u.name)}</b><p>${u.demo?'บัญชีทดลองส่วนตัว':esc(u.email)}</p>${u.emailVerified?'<small class="account-verified">ยืนยันอีเมลแล้ว</small>':''}</div></div>${u.demo?`<p class="form-help">ข้อมูลตัวอย่างนี้แยกเฉพาะเบราว์เซอร์ของคุณ สมัครบัญชีเพื่อเริ่มพื้นที่ของตัวเองและเชิญเพื่อนเข้ากลุ่ม</p>${accountActions}`:`
+  content('บัญชีผู้ใช้',`<div class="account-summary">${avatar(u)}<div><b>${esc(u.name)}</b><p>${u.demo?'บัญชีทดลองส่วนตัว':esc(u.email)}</p>${u.username?`<p>ชื่อผู้ใช้ · ${esc(u.username)}</p>`:''}${u.emailVerified?'<small class="account-verified">ยืนยันอีเมลแล้ว</small>':''}</div></div>${u.demo?`<p class="form-help">ข้อมูลตัวอย่างนี้แยกเฉพาะเบราว์เซอร์ของคุณ สมัครบัญชีเพื่อเริ่มพื้นที่ของตัวเองและเชิญเพื่อนเข้ากลุ่ม</p>${accountActions}`:`
     ${u.bio?`<p class="team-description">${esc(u.bio)}</p>`:''}
     <div class="account-menu">
       <button class="pick-row" data-panel="profile">${icon('user-round',18)}<span class="row-text">แก้ไขโปรไฟล์</span>${icon('chevron-right',16)}</button>
@@ -136,6 +140,9 @@ function panel(type) {
   if(type==='profile')return content('แก้ไขโปรไฟล์',`<form data-form="profile">
     <p class="form-help profile-email">อีเมล · ${esc(user.email)}</p>
     ${input('ชื่อที่แสดง','name',`required maxlength="100" autocomplete="name" autofocus value="${esc(user.name)}"`)}
+    ${input('ชื่อผู้ใช้','username',`${user.username?'required':''} minlength="3" maxlength="30" autocomplete="username"
+      autocapitalize="none" spellcheck="false" pattern="${usernamePattern}" aria-describedby="profile-username-hint" value="${esc(user.username ?? '')}"`)}
+    <p class="form-help" id="profile-username-hint">ใช้เข้าสู่ระบบแทนอีเมลได้ ${usernameHint}</p>
     ${bioField('เกี่ยวกับฉัน','bio',user.bio)}${imageEditor('รูปโปรไฟล์',entityImageSrc('users',user.id,user.imageUrl))}${footer('บันทึกโปรไฟล์')}</form>`);
   if(type==='password' && !user.demo)return content('เปลี่ยนรหัสผ่าน',`<form data-form="password">${currentPassword()}
     ${input('รหัสผ่านใหม่','password','type="password" minlength="8" maxlength="256" required autocomplete="new-password"')}

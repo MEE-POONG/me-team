@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypt
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { OAuth2Client } from 'google-auth-library';
 import { workspacePath } from '../shared/routes.ts';
+import { googleSetupPath } from '../shared/account.ts';
 import { emailAddress } from './accounts.ts';
 import { completeGoogleSetup, googleSetupDetails, signInWithGoogle } from './google-account.ts';
 import type { Store } from './mongo.ts';
@@ -10,7 +11,6 @@ import { ApiError } from './task-validation.ts';
 
 const startPath = '/api/auth/google';
 const callbackPath = `${startPath}/callback`;
-export const googleSetupPath = `${startPath}/setup`;
 const flowSeconds = 600;
 const loopbackHosts = ['localhost','127.0.0.1','[::1]'];
 const oauth = new OAuth2Client({transporterOptions:{timeout:8000}});
@@ -113,7 +113,8 @@ function finish(res:ServerResponse,secure:boolean,result:'google-success'|'googl
 
 export async function handleGoogleAuth(store:Store,req:IncomingMessage,res:ServerResponse,path:string):Promise<boolean> {
   const setup = path === googleSetupPath;
-  if (setup ? req.method !== 'GET' && req.method !== 'POST' : req.method !== 'GET' || (path !== startPath && path !== callbackPath)) return false;
+  if (setup && req.method !== 'GET' && req.method !== 'POST') return false;
+  if (!setup && (req.method !== 'GET' || (path !== startPath && path !== callbackPath))) return false;
   const config = googleConfig();
   if (!config) throw new ApiError(503,'ยังไม่ได้ตั้งค่าการเข้าสู่ระบบด้วย Google');
   if (!matchesHost(req,config)) throw new ApiError(400,'เปิด MeTeam จาก URL ที่ตั้งค่าไว้สำหรับเข้าสู่ระบบด้วย Google');

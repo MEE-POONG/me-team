@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import test from 'node:test';
 import { OAuth2Client } from 'google-auth-library';
-import { digest, register } from './accounts.ts';
+import { createAccount, digest, register } from './accounts.ts';
 import { makeServer } from './main.ts';
 import { atomic, rows } from './mongo.ts';
 import { testStore } from './test-mongo.ts';
 
-test('Google sign-in creates a verified account and preserves the boundary of an existing account',async t => {
+test('Google sign-in completes new accounts and links existing accounts only after their password is verified',async t => {
   const store = await testStore(t);
   const server = makeServer(store);
   await new Promise<void>(resolve => server.listen(0,'127.0.0.1',resolve));
@@ -68,6 +68,22 @@ test('Google sign-in creates a verified account and preserves the boundary of an
     return response;
   }
 
+  function setupCookie(response:Response) {
+    assert.equal(response.headers.get('location'),'/workspace?auth=google-setup');
+    assert.ok(!response.headers.getSetCookie().some(cookie => cookie.startsWith('meteam_session=')));
+    const cookie = response.headers.getSetCookie().find(value => value.startsWith('meteam_google_setup='));
+    assert.match(cookie,/HttpOnly; SameSite=Lax/);
+    return cookie.split(';')[0];
+  }
+
+  function post(path:string,data:object,cookie = '') {
+    return localFetch(`${base}${path}`,{method:'POST',
+      headers:{'Content-Type':'application/json',Origin:base,Cookie:cookie},body:JSON.stringify(data)});
+  }
+
+  const setupPath = '/api/auth/google/setup';
+  const setupInfo = (cookie:string) => localFetch(`${base}${setupPath}`,{headers:{Cookie:cookie}});
+
   const localhost = `http://localhost:${address.port}`;
   process.env.APP_BASE_URL = localhost;
   const alternateOptions = await localFetch(`${base}/api/auth/options`);
@@ -92,17 +108,32 @@ test('Google sign-in creates a verified account and preserves the boundary of an
   assert.equal(exchanges,0);
 
   const valid = await callback(await begin());
-  assert.equal(valid.headers.get('location'),'/workspace?auth=google-success');
-  const session = valid.headers.getSetCookie().find(cookie => cookie.startsWith('meteam_session='));
+  const pending = setupCookie(valid);
+  assert.equal(await rows(store,'users').countDocuments({googleSubject:identity.sub}),0);
+  assert.deepEqual(await (await setupInfo(pending)).json(),{email:identity.email,username:'',usesExistingPassword:false});
+  assert.equal((await setupInfo('')).status,410);
+  const credentials = {username:'Google-Fixture',password:'fixture-password'};
+  assert.equal((await post(setupPath,{...credentials,password:'short'},pending)).status,400);
+  const completed = await post(setupPath,credentials,pending);
+  assert.equal(completed.status,200);
+  const session = completed.headers.getSetCookie().find(cookie => cookie.startsWith('meteam_session='));
   assert.ok(session);
   const account = await rows(store,'users').findOne({googleSubject:identity.sub});
   assert.equal(account.email,identity.email);
   assert.ok(account.emailVerifiedAt);
-  assert.equal(account.passwordHash,undefined);
+  assert.equal(account.username,'google-fixture');
+  assert.ok(account.passwordHash);
+  assert.equal((await completed.json()).id,account.id);
+  assert.equal((await post(setupPath,credentials,pending)).status,410);
   const memberships = await rows(store,'members').countDocuments({userId:account.id,role:'owner'});
   assert.equal(memberships,1);
   const token = session.match(/^meteam_session=([a-f0-9]{64});/)[1];
   assert.equal((await rows(store,'sessions').findOne({_id:digest(token)})).userId,account.id);
+  for (const identifier of [credentials.username.toUpperCase(),identity.email.toUpperCase()]) {
+    const login = await post('/api/login',{identifier,password:credentials.password});
+    assert.equal(login.status,200);
+    assert.equal((await login.json()).id,account.id);
+  }
 
   const repeat = await callback(await begin());
   assert.equal(repeat.headers.get('location'),'/workspace?auth=google-success');
@@ -116,9 +147,26 @@ test('Google sign-in creates a verified account and preserves the boundary of an
   identity = {...identity,sub:'collision',email:'existing@gmail.com'};
   const owner = await atomic(store,tx => register(tx,{name:'Existing',email:identity.email,password:'fixture-password'}));
   const conflict = await callback(await begin());
-  assert.equal(conflict.headers.get('location'),'/workspace?auth=google-error&reason=existing');
+  const linkCookie = setupCookie(conflict);
+  assert.deepEqual(await (await setupInfo(linkCookie)).json(),{email:identity.email,username:'',usesExistingPassword:true});
+  assert.equal((await post(setupPath,{username:'existing',currentPassword:'incorrect-password'},linkCookie)).status,401);
   assert.equal((await rows(store,'users').findOne({_id:owner})).googleSubject,undefined);
-  assert.equal(conflict.headers.getSetCookie().some(cookie => cookie.startsWith('meteam_session=')),false);
+  assert.equal((await post(setupPath,{username:'GOOGLE-FIXTURE',currentPassword:'fixture-password'},linkCookie)).status,409);
+  const attached = await post(setupPath,{username:'existing',currentPassword:'fixture-password'},linkCookie);
+  assert.equal(attached.status,200);
+  assert.equal((await attached.json()).id,owner);
+  assert.equal((await rows(store,'users').findOne({_id:owner})).googleSubject,identity.sub);
+  assert.equal(await rows(store,'members').countDocuments({userId:owner,role:'owner'}),1);
+  assert.equal((await callback(await begin())).headers.get('location'),'/workspace?auth=google-success');
+  identity = {...identity,sub:'other-google-account'};
+  assert.equal((await callback(await begin())).headers.get('location'),'/workspace?auth=google-error&reason=existing');
+
+  identity = {...identity,sub:'legacy-google',email:'legacy@gmail.com'};
+  const legacyId = await atomic(store,tx => createAccount(tx,{googleSubject:identity.sub,email:identity.email,name:'Legacy'}));
+  const legacySetup = setupCookie(await callback(await begin()));
+  const legacy = await post(setupPath,{username:'legacy',password:'legacy-new-password'},legacySetup);
+  assert.equal(legacy.status,200);
+  assert.equal((await legacy.json()).id,legacyId);
 
   nonceOverride = 'different-nonce';
   assert.equal((await callback(await begin())).headers.get('location'),'/workspace?auth=google-error');

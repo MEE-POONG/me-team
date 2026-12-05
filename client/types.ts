@@ -3,7 +3,7 @@ import type { Plan, Status } from '../shared/workflow';
 export interface Person { id: string; name: string; imageUrl?: string; bio?: string }
 export interface User extends Person {
   email: string; demo: boolean; accent: 'green' | 'blue'; mode: 'system' | 'light' | 'dark';
-  emailVerified: boolean; hasPassword: boolean;
+  emailVerified: boolean; hasPassword: boolean; username?: string;
 }
 export interface Workspace {
   id: string; name: string; type: 'personal' | 'group' | 'organization';

@@ -50,14 +50,14 @@ async function setupAccount(store:Store,setup:GoogleSetup) {
 }
 
 export async function signInWithGoogle(store:Store,req:IncomingMessage,res:ServerResponse,secure:boolean,identity:GoogleIdentity) {
-  return atomic(store,async tx => {
+  const token = await atomic(store,async tx => {
     const users = rows(tx,'users');
     const options = {session:tx.session,projection:accountFields};
     const linked = await users.findOne<GoogleAccount>({googleSubject:identity.googleSubject,demo:0},options);
     if (linked) checkSetupAccount(identity,linked);
     if (linked?.username && linked.passwordHash) {
       await startSession(tx,req,res,linked.id,secure);
-      return 'google-success';
+      return null;
     }
 
     const account = linked ?? await users.findOne<GoogleAccount>(
@@ -68,9 +68,11 @@ export async function signInWithGoogle(store:Store,req:IncomingMessage,res:Serve
     await setups(tx).insertOne({
       _id:digest(token),identity,accountId:account?.id,expiresAt:new Date(Date.now()+setupSeconds*1000),
     },{session:tx.session});
-    setSetupCookie(res,secure,token,setupSeconds);
-    return 'google-setup';
+    return token;
   });
+  if (!token) return 'google-success';
+  setSetupCookie(res,secure,token,setupSeconds);
+  return 'google-setup';
 }
 
 export async function googleSetupDetails(store:Store,req:IncomingMessage,secure:boolean) {

@@ -16,7 +16,7 @@ const emailCollation = {locale:'en',strength:2};
 const invalidProof = () => new ApiError(400,'ลิงก์หรือรหัสกู้คืนใช้ไม่ได้หรือหมดอายุแล้ว');
 const invalidResetCode = () => new ApiError(400,'รหัสใช้ไม่ได้ กรุณาตรวจเลขอ้างอิงในอีเมล หรือขอรหัสใหม่');
 
-type PasswordAccount = {id:string;passwordHash:string};
+type PasswordAccount = {id:string;passwordHash?:string | null};
 type ResetChallenge = {
   reference:string;
   codeHash:string;
@@ -26,11 +26,11 @@ type ResetChallenge = {
   expiresAt:Date;
 };
 const resetRequests = (store:Store) => store.db.collection<{_id:string;challenge:ResetChallenge}>('password_reset_requests');
-const accountKey = (account:PasswordAccount) => digest(`${account.id}:${account.passwordHash}`);
+const accountKey = (account:PasswordAccount) => digest(`${account.id}:${account.passwordHash ?? ''}`);
 
 async function passwordAccount(store:Store,email:string):Promise<PasswordAccount | null> {
   const account = await rows(store,'users').findOne<PasswordAccount & {email:string}>(
-    {email,demo:{$nin:[1,true]},passwordHash:{$type:'string'}},
+    {email,demo:{$nin:[1,true]}},
     {session:store.session,projection:{_id:0,id:1,email:1,passwordHash:1},collation:emailCollation}
   );
   return emailAddress(account?.email) === email ? account : null;
@@ -63,21 +63,23 @@ export async function rotateRecoveryCodes(store:Store,req:IncomingMessage,passwo
 }
 
 export async function requestPasswordReset(store:Store,value:unknown,mail:MailSender | null):Promise<PasswordResetRequest> {
-  if (!mail) return {ok:true,emailAvailable:false};
   const email = emailAddress(value);
   if (!email) throw new ApiError(400,'รูปแบบอีเมลไม่ถูกต้อง');
+  const account = await passwordAccount(store,email);
+  if (!account) return {ok:true,member:false,emailAvailable:false};
+  if (!mail) return {ok:true,emailAvailable:false};
   const reference = `${randomBytes(3).toString('hex')}-${randomBytes(3).toString('hex')}`.toUpperCase();
   const code = String(randomInt(100_000_000)).padStart(8,'0');
-  const [account,codeHash] = await Promise.all([passwordAccount(store,email),hashPassword(code)]);
+  const codeHash = await hashPassword(code);
   const now = Date.now();
-  const challenge:ResetChallenge = {reference,codeHash,accountKey:account ? accountKey(account) : null,
+  const challenge:ResetChallenge = {reference,codeHash,accountKey:accountKey(account),
     attempts:0,resendAt:new Date(now+resendInterval),expiresAt:new Date(now+resetLifetime)};
-  // Every address gets the same receipt and cooldown, including addresses without an eligible account.
   const request = await resetRequests(store).findOneAndUpdate({_id:digest(email)},[{$set:{challenge:{$cond:[
-    {$gt:['$challenge.resendAt',new Date(now)]},'$challenge',{$literal:challenge}
+    {$and:[{$gt:['$challenge.resendAt',new Date(now)]},{$eq:['$challenge.accountKey',challenge.accountKey]}]},
+    '$challenge',{$literal:challenge}
   ]}}}],{upsert:true,returnDocument:'after',projection:{'challenge.reference':1}});
   const currentReference = request.challenge.reference;
-  if (currentReference === reference && account) {
+  if (currentReference === reference) {
     // Delivery can finish out of order. The stored challenge decides which reference is current.
     void sendPasswordResetCode(mail,email,reference,code)
       .catch(() => console.error('MeTeam password recovery email delivery failed'));
@@ -121,7 +123,7 @@ async function resetWithEmailCode(store:Store,input:ResetInput,email:string | nu
     const passwordHash = await hashPassword(input.password);
     const used = await requests.deleteOne({...active,'challenge.expiresAt':{$gt:new Date()}},options);
     if (!used.deletedCount) return null;
-    return applyPasswordReset(tx,account.id,{_id:account.id,passwordHash:account.passwordHash},undefined,passwordHash);
+    return applyPasswordReset(tx,account.id,{_id:account.id,passwordHash:account.passwordHash ?? null},undefined,passwordHash);
   });
   if (!result) throw invalidResetCode();
   return result;
