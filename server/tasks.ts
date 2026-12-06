@@ -14,6 +14,7 @@ export { statusLabel as statusNames } from '../shared/workflow.ts';
 
 type Input = Record<string, unknown>;
 type Review = {stage:string, part:string, note:string};
+type ChecklistItem = {id:string;title:string;done:boolean};
 const basePlan:Plan = {workflow:'normal', requiresTest:false};
 const opt = (s:Store) => ({session:s.session});
 const composite = (...parts:string[]) => JSON.stringify(parts);
@@ -486,6 +487,28 @@ async function fieldHistory(s:Store, task:Task, events:Record<string,any>[]) {
   });
 }
 
+export async function editChecklist(s:Store, actorId:string, taskId:string, input:Input) {
+  const task = await getTask(s,actorId,taskId,false,'write');
+  if (!task.parentId) throw new ApiError(400,'เพิ่มเช็กลิสต์ได้ในงานย่อย');
+  const checklist:ChecklistItem[] = task.checklist ?? [];
+  const action = choice(input.action,['add','toggle','remove'] as const);
+  if (action === 'add') {
+    if (checklist.length >= 100) throw new ApiError(400,'เพิ่มเช็กลิสต์ได้สูงสุด 100 รายการ');
+    checklist.push({id:randomUUID(),title:stringField(input.title,'ชื่อรายการ',200,true),done:false});
+  } else {
+    const id = idField(input.itemId);
+    const index = checklist.findIndex(item=>item.id===id);
+    if (index === -1) throw new ApiError(409,'รายการนี้ถูกลบแล้ว กรุณาโหลดงานอีกครั้ง');
+    if (action === 'remove') checklist.splice(index,1);
+    else {
+      if (typeof input.done !== 'boolean') throw new ApiError(400,'สถานะเช็กลิสต์ไม่ถูกต้อง');
+      checklist[index].done = input.done;
+    }
+  }
+  await rows(s,'tasks').updateOne({_id:taskId},{$set:{checklist}},opt(s));
+  return {checklist};
+}
+
 export async function taskDetails(s:Store, actorId:string, taskId:string) {
   const task = await getTask(s,actorId,taskId);
   const rawComments = await rows(s,'comments').find({taskId},opt(s)).sort({seq:1,createdAt:1,_id:1}).toArray();
@@ -515,7 +538,7 @@ export async function taskDetails(s:Store, actorId:string, taskId:string) {
     if (transition && terminal.has(transition.fromStatus) && !terminal.has(transition.toStatus)) currentCycle = false;
     return {id,authorName,body,createdAt,reviewFeedback:feedback,changes:byEvent.get(id) ?? []};
   });
-  return {comments,history,reviewFeedback};
+  return {comments,history,reviewFeedback,checklist:task.checklist ?? []};
 }
 
 export async function undoField(s:Store, actorId:string, id:string, {version,historyId,field}:Input) {

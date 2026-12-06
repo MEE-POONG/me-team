@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { atomic, rows, type Store } from './mongo.ts';
 import { currentUser, startSession, signOut, authenticate, createAccount, registrationCredentials, invite, joinGroup, removeMember, leaveTeam, editProfile, changePassword } from './accounts.ts';
-import { createWorkspace, editTeam, createProject, editProject, createTask, editTask, editTaskBoard, deleteTask, restoreTask, addComment, taskDetails, undoField, getTask } from './tasks.ts';
+import { createWorkspace, editTeam, createProject, editProject, createTask, editTask, editTaskBoard, editChecklist, deleteTask, restoreTask, addComment, taskDetails, undoField, getTask } from './tasks.ts';
 import { createTaskFolder, deleteTaskFolder, renameTaskFolder, setTaskFolder } from './task-folders.ts';
 import { ApiError, choice } from './tasks.ts';
 import { getState } from './state.ts';
@@ -122,7 +122,7 @@ async function route(store:Store,req:IncomingMessage,res:ServerResponse,path:str
     if (method === 'PATCH' && shareId) return updateTaskShare(store,user,taskId,shareId,body);
     if (method === 'DELETE' && shareId) return revokeTaskShare(store,user,taskId,shareId);
   }
-  const task = /^\/api\/tasks\/([\w-]+)(?:\/(comments|restore|undo|board|board-status|folder))?$/.exec(path);
+  const task = /^\/api\/tasks\/([\w-]+)(?:\/(comments|restore|undo|board|board-status|folder|checklist))?$/.exec(path);
   if (task) {
     const [,id,action] = task;
     if (method === 'GET' && !action) return taskDetails(store,user.id,id);
@@ -130,6 +130,7 @@ async function route(store:Store,req:IncomingMessage,res:ServerResponse,path:str
     if (method === 'POST' && action === 'restore') { await restoreTask(store,user.id,id,body.version); return {ok:true}; }
     if (method === 'POST' && action === 'undo') { await undoField(store,user.id,id,body); return {ok:true}; }
     if (method === 'PATCH' && action === 'board') { await editTaskBoard(store,user.id,id,body); return {ok:true}; }
+    if (method === 'PATCH' && action === 'checklist') return editChecklist(store,user.id,id,body);
     if (method === 'PATCH' && action === 'board-status') {
       await editTask(store,user.id,id,{status:body.status,version:body.version,boardMove:true},null,true);
       return {ok:true};

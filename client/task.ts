@@ -13,7 +13,8 @@ type CommentImage = { url: string, name: string };
 type TaskComment = { id: string, authorId?: string, authorName: string, body: string, parentId?: string, createdAt: string, image?: CommentImage };
 type FieldChange = {field: string, before: string | boolean, after: string | boolean, canUndo: boolean};
 type HistoryEvent = {id: string, authorName: string, body: string, createdAt: string, changes?: FieldChange[], reviewFeedback?: Feedback};
-type TaskDetail = {comments: TaskComment[], history: HistoryEvent[], reviewFeedback?: Feedback};
+type ChecklistItem = {id:string;title:string;done:boolean};
+type TaskDetail = {comments: TaskComment[], history: HistoryEvent[], reviewFeedback?: Feedback, checklist?: ChecklistItem[]};
 
 const priorities = ['low', 'normal', 'high'];
 const fieldNames = { title: 'ชื่องาน', description: 'รายละเอียด', startDate: 'วันที่เริ่ม', dueDate: 'กำหนดส่ง', priority: 'ความสำคัญ', blocked: 'ป้ายติดปัญหา' };
@@ -290,7 +291,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       loadError = error.message || 'โหลดบทสนทนาและประวัติไม่ได้';
     }
     if (opening) render();
-    else if (mode === 'detail') renderActivity();
+    else if (mode === 'detail') { renderActivity(); renderChecklist(); }
   }
 
   function trail(state: AppState) {
@@ -334,6 +335,49 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     </section>`;
   }
 
+  function checklistBody() {
+    const items = details?.checklist ?? [];
+    const editable = task.canEdit !== false;
+    return `<div class="td-section-head"><h3 id="td-checklist-title">เช็กลิสต์ <small aria-live="polite">${items.filter(item=>item.done).length}/${items.length}</small></h3></div>
+      ${items.length ? `<ul class="td-checklist-items">${items.map(item=>`<li>
+        <label><input type="checkbox" data-checklist-item="${esc(item.id)}"${item.done?' checked':''}${editable?'':' disabled'}><span>${esc(item.title)}</span></label>
+        ${editable ? `<button type="button" class="td-icon-btn" data-act="remove-checklist" data-id="${esc(item.id)}" aria-label="ลบรายการ ${esc(item.title)}">${icon('trash-2',15)}</button>` : ''}
+      </li>`).join('')}</ul>` : editable ? '' : '<p class="td-empty-mini">ยังไม่มีรายการ</p>'}
+      ${editable ? `<form class="td-checklist-form" data-form="checklist">
+        <input name="checklistTitle" aria-label="ชื่อรายการเช็กลิสต์" placeholder="เพิ่มรายการเช็กลิสต์" maxlength="200" required>
+        <button type="submit" class="td-btn td-btn-secondary">${icon('plus',16)} เพิ่ม</button>
+      </form>` : ''}`;
+  }
+
+  function renderChecklist() {
+    const section = $('.td-checklist');
+    if (section) section.innerHTML = checklistBody();
+  }
+
+  async function saveChecklist(change: {action:'add';title:string} | {action:'toggle';itemId:string;done:boolean} | {action:'remove';itemId:string}) {
+    if (busy || !details || task.canEdit === false) return;
+    const box = $('.td-alert');
+    if (box) box.hidden = true;
+    setBusy(true);
+    try {
+      const {checklist} = await api<{checklist:ChecklistItem[]}>(`${endpoint()}/checklist`,'PATCH',change);
+      if (!current()) return;
+      const draft = change.action==='add' ? '' : $<HTMLInputElement>('[name="checklistTitle"]')?.value ?? '';
+      details.checklist = checklist;
+      renderChecklist();
+      const input = $<HTMLInputElement>('[name="checklistTitle"]');
+      if (input) input.value = draft;
+      const checkbox = change.action==='toggle' && $<HTMLInputElement>(`[data-checklist-item="${CSS.escape(change.itemId)}"]`);
+      (checkbox || input)?.focus({preventScroll:true});
+    } catch (error) {
+      if (change.action==='toggle') {
+        const checkbox = $<HTMLInputElement>(`[data-checklist-item="${CSS.escape(change.itemId)}"]`);
+        if (checkbox) checkbox.checked = !change.done;
+      }
+      handleError(error,error.status===409);
+    } finally { setBusy(false); }
+  }
+
   function detailBody(state: AppState) {
     const project = state.projects.find(item => item.id === task.projectId);
     const assignees = state.people.filter(person => task.assigneeIds.includes(person.id));
@@ -353,6 +397,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       ${meta ? `<dl class="td-meta">${meta}</dl>` : ''}
       ${task.description || !compact ? `<section class="td-section"><h3>รายละเอียด</h3>${task.description ? `<p class="td-prose">${linkedText(task.description)}</p>` : '<p class="td-empty-mini">ยังไม่มีรายละเอียด</p>'}</section>` : ''}
       ${subtasks(state)}
+      ${compact ? `<section class="td-section td-checklist" aria-labelledby="td-checklist-title">${checklistBody()}</section>` : ''}
       <section class="td-section td-activity"><div class="td-tabbar" aria-label="กิจกรรมของงาน">${['comments', 'history'].map(item => `<button type="button" data-act="tab" data-tab="${item}" aria-pressed="${tab === item}">${icon(item === 'comments' ? 'message-square' : 'history', 16)}${item === 'comments' ? 'ความคิดเห็น' : 'ประวัติ'}</button>`).join('')}</div><div class="td-activity-panel"></div></section>`;
   }
 
@@ -524,6 +569,10 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
 
   dialog.addEventListener('change', event => {
     const picker = event.target;
+    if (picker instanceof HTMLInputElement && picker.dataset.checklistItem) {
+      void saveChecklist({action:'toggle',itemId:picker.dataset.checklistItem,done:picker.checked});
+      return;
+    }
     if (picker instanceof HTMLInputElement && picker.name === 'image') {
       if (picker.files?.[0]) selectedImage = picker.files[0];
       commentError('');
@@ -543,6 +592,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     if (!button || busy) return;
     switch (button.dataset.act) {
       case 'close': dismiss(); break;
+      case 'remove-checklist': await saveChecklist({action:'remove',itemId:button.dataset.id}); break;
       case 'cancel': cancel(); break;
       case 'finish-cover':
         setBusy(true);
@@ -621,6 +671,13 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const data = new FormData(form);
     const box = $('.td-alert');
     if (box) box.hidden = true;
+    if (form.dataset.form === 'checklist') {
+      const input = form.elements.namedItem('checklistTitle') as HTMLInputElement;
+      const title = input.value.trim();
+      if (!title) { input.focus(); return; }
+      await saveChecklist({action:'add',title});
+      return;
+    }
     if (form.dataset.form === 'comment') {
       const body = String(data.get('body') || '').trim();
       if (!body && !selectedImage) { commentError('กรุณาเขียนความคิดเห็นหรือแนบรูปก่อนส่ง'); $('#td-comment')?.focus(); return; }

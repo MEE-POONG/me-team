@@ -161,6 +161,17 @@ test('personal task boards support account and single-use code invitations scope
   assert.deepEqual(await byCode.call('POST','join',{token:code.toLowerCase()}),{taskId:root});
   assert.equal((await byCode.state()).tasks.find(task=>task.id===child).canEdit,false);
   await byCode.call('PATCH','tasks/'+root+'/board',{action:'add',title:'ไม่มีสิทธิ์'},403);
+  const checklist = 'tasks/'+child+'/checklist';
+  const addItem = {action:'add',title:'ตรวจรายการ'};
+  assert.deepEqual((await owner.call('GET','tasks/'+child)).checklist,[]);
+  await owner.call('PATCH','tasks/'+root+'/checklist',addItem,400);
+  await byCode.call('PATCH',checklist,addItem,403);
+  const {checklist:[item]} = await byName.call('PATCH',checklist,addItem);
+  assert.equal(item.done,false);
+  await owner.call('PATCH',checklist,{action:'toggle',itemId:item.id,done:true});
+  assert.deepEqual((await byCode.call('GET','tasks/'+child)).checklist,[{...item,done:true}]);
+  await byName.call('PATCH',checklist,{action:'remove',itemId:item.id});
+  assert.deepEqual((await owner.call('GET','tasks/'+child)).checklist,[]);
   await outsider.call('POST','join',{token:code},400);
   const revocable = await owner.call('POST',shares,{delivery:'code',role:'edit'});
   await owner.call('DELETE','tasks/'+root+'/invite-codes/'+revocable.codeId);
