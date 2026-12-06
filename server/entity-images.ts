@@ -6,6 +6,7 @@ import { atomic, rows, type Store } from './mongo.ts';
 import { readImageForm } from './request.ts';
 import type { UploadedImage } from './resource.ts';
 import { ApiError, getTask, recordEvent } from './tasks.ts';
+import { taskInviteRecipientImage } from './task-invitations.ts';
 
 const models = {users:'User', workspaces:'Workspace', projects:'Project', tasks:'Task'} as const;
 type Kind = keyof typeof models;
@@ -91,7 +92,26 @@ async function persistChange(store:Store, req:IncomingMessage, target:Target, us
   });
 }
 
+async function sendImage(res:ServerResponse, service:ImageService, image?:UploadedImage, authorize?:()=>Promise<void>) {
+  if (!image) throw new ApiError(404,'ยังไม่มีรูปภาพ');
+  const {bytes,mimeType} = await service.readImage(image.resourceId);
+  await authorize?.();
+  if (mimeType !== image.mimeType || bytes.length !== image.size) throw new ApiError(502,'ข้อมูลไฟล์รูปภาพไม่ตรงกับข้อมูลที่บันทึกไว้');
+  res.writeHead(200,{'Content-Type':mimeType,'Content-Length':bytes.length,'Cache-Control':'private, no-store'});
+  res.end(bytes);
+}
+
 export async function handleEntityImage(store:Store,req:IncomingMessage,res:ServerResponse,path:string,service:ImageService):Promise<boolean> {
+  const recipient = /^\/api\/tasks\/([\w-]+)\/invite-recipients\/([\w-]+)\/image$/.exec(path);
+  if (req.method === 'GET' && recipient) {
+    const image = await atomic(store,async tx => {
+      const user = await currentUser(tx,req);
+      if (!user) throw new ApiError(401,'กรุณาเข้าสู่ระบบ');
+      return taskInviteRecipientImage(tx,user,recipient[1],recipient[2]);
+    });
+    await sendImage(res,service,image);
+    return true;
+  }
   const match = /^\/api\/(users|workspaces|projects|tasks)\/([\w-]+)\/image$/.exec(path);
   if (!match) return false;
   const method = req.method;
@@ -103,16 +123,11 @@ export async function handleEntityImage(store:Store,req:IncomingMessage,res:Serv
     return {userId:user.id,before:await imageState(tx,target,user.id,method !== 'GET')};
   });
   if (method === 'GET') {
-    if (!before.image) throw new ApiError(404,'ยังไม่มีรูปภาพ');
-    const {bytes,mimeType} = await service.readImage(before.image.resourceId);
-    if (before.shared) await atomic(store,async tx => {
+    await sendImage(res,service,before.image,before.shared ? () => atomic(store,async tx => {
       const user = await currentUser(tx,req);
       if (!user) throw new ApiError(401,'กรุณาเข้าสู่ระบบ');
       await getTask(tx,user.id,target.id);
-    });
-    if (mimeType !== before.image.mimeType || bytes.length !== before.image.size) throw new ApiError(502,'ข้อมูลไฟล์รูปภาพไม่ตรงกับข้อมูลที่บันทึกไว้');
-    res.writeHead(200,{'Content-Type':mimeType,'Content-Length':bytes.length,'Cache-Control':'private, no-store'});
-    res.end(bytes);
+    }) : undefined);
     return true;
   }
   if (method === 'PUT' || before.image) {

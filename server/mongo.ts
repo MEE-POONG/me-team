@@ -22,9 +22,12 @@ const indexes:Record<string,IndexDescription[]> = {
   members:[{key:{userId:1,workspaceId:1}},{key:{workspaceId:1,userId:1},unique:true}],
   invitations:[{key:{expiresAt:1}}], projects:[{key:{workspaceId:1}}],
   task_shares:[{key:{taskId:1,email:1},unique:true},{key:{userId:1,workspaceId:1}},
-    {key:{tokenDigest:1},unique:true,sparse:true}],
+    {key:{tokenDigest:1},unique:true,sparse:true},{key:{targetUserId:1,expiresAt:1}}],
+  task_invite_codes:[{key:{taskId:1}},{key:{tokenDigest:1},unique:true},{key:{expiresAt:1},expireAfterSeconds:0}],
   tasks:[{key:{workspaceId:1}},{key:{parentId:1}},{key:{deletedBatch:1}}],
   assignments:[{key:{taskId:1,userId:1},unique:true},{key:{userId:1}}],
+  task_folders:[{key:{userId:1,seq:-1}}],
+  task_folder_links:[{key:{userId:1,taskId:1},unique:true},{key:{userId:1,folderId:1}}],
   comments:[{key:{taskId:1,seq:1}}], history:[{key:{taskId:1,seq:-1}}],
   history_changes:[{key:{eventId:1,field:1},unique:true}], task_transitions:[],
   reminder_settings:[],reminder_reads:[{key:{userId:1,taskId:1}}],
@@ -53,6 +56,10 @@ export async function openMongo(uri:string) {
       }
       if (definitions.length) await db.collection(name).createIndexes(definitions);
     }));
+    // Older root tasks may still carry the status previously derived from their children.
+    await db.collection('tasks').updateMany({
+      parentId:null,manualStatus:{$type:'string'},$expr:{$ne:['$status','$manualStatus']},
+    },[{$set:{status:'$manualStatus',version:{$add:['$version',1]}}}]);
     return {db,client};
   } catch (error) {
     await client.close();

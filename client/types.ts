@@ -14,15 +14,21 @@ export interface Project extends Plan {
 }
 export interface Task extends Plan {
   id: string; workspaceId: string; projectId: string | null; parentId: string | null;
+  creatorId?: string;
   title: string; description: string; status: Status; blocked: boolean;
   priority: 'low' | 'normal' | 'high'; startDate: string; dueDate: string; version: number;
   assigneeIds: string[]; canEdit: boolean; canDelete: boolean; canApprove: boolean;
   canShare: boolean; shared?: boolean;
   canEditWorkflow: boolean; commentCount: number; imageUrl?: string;
+  board?: import('../shared/task-board').TaskBoard;
+  boardPlacement?: import('../shared/task-board').BoardPlacement;
 }
 export interface TrashedTask extends Task {expiresAt:string; deletedCount:number}
+export interface TaskFolder {id:string; name:string}
 export interface AppState {
   user: User; workspaces: Workspace[]; projects: Project[]; people: Person[]; tasks: Task[]; trash: TrashedTask[];
+  taskFolders: TaskFolder[]; taskFolderIds: Record<string,string | undefined>;
+  taskInvites: {id:string;title:string;role:'view'|'edit'}[];
 }
 export interface TaskContext {
   getState: () => AppState; getWorkspaceId: () => string; refresh: () => Promise<void>; toast: (message:string) => void;

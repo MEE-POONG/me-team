@@ -1,12 +1,12 @@
 import { api, avatar, esc, icon, priorityLabel } from './ui';
 import { checkImage, entityImageSrc, imageEditor, imageTypes, saveEntityImage, validateImageSelection } from './entity-image';
-import { actionLabel, isDecisionStage, nextStatus, planSummary, statusLabel, workflowNames, workflowSteps } from '../shared/workflow';
+import { planSummary, statusLabel, workflowNames, workflowSteps } from '../shared/workflow';
 import { handlePlanFieldChange, planFields, updatePlanFields } from './plan-fields';
 import { openTaskShares } from './task-shares';
 import type { AppState, Task, TaskContext } from './types';
 import type { Status, Workflow } from '../shared/workflow';
 
-type TaskDefaults = Partial<Pick<Task, 'workspaceId' | 'projectId' | 'parentId' | 'title' | 'priority' | 'assigneeIds' | 'startDate' | 'dueDate'>> & { decision?: boolean, status?: Status };
+type TaskDefaults = Partial<Pick<Task, 'workspaceId' | 'projectId' | 'parentId' | 'title' | 'priority' | 'assigneeIds' | 'startDate' | 'dueDate'>> & { folderId?:string };
 type DraftTask = Pick<Task, 'workspaceId' | 'parentId' | 'projectId' | 'title' | 'description' | 'status' | 'workflow' | 'requiresTest' | 'priority' | 'blocked' | 'assigneeIds' | 'startDate' | 'dueDate'> & Partial<Task>;
 type Feedback = { part: string, note: string, stage: Status, authorName: string, createdAt: string };
 type CommentImage = { url: string, name: string };
@@ -182,7 +182,6 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   let loadEpoch = 0;
   let loadError = '';
   let pendingUndo = null;
-  let focusWorkflow = Boolean(initial.decision);
   let authorizedId = null;
   let closeShares: (() => void) | undefined;
   const accountId = ctx.getState().user?.id;
@@ -260,7 +259,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     }
   }
 
-  function resetDetail(nextId: string, nextTab = 'comments', decision = false) {
+  function resetDetail(nextId: string, nextTab = 'comments') {
     taskId = nextId;
     mode = 'detail';
     tab = nextTab;
@@ -269,7 +268,6 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     selectedImage = null;
     replyId = null;
     pendingUndo = null;
-    focusWorkflow = decision;
     authorizedId = null;
     loadError = '';
     render();
@@ -312,6 +310,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
 
   function subtasks(state: AppState) {
     const { children, leaves } = taskFamily(task, state.tasks);
+    if (task.parentId && !children.length) return '';
     const endedCount = leaves.filter(item => ended.has(item.status)).length;
     const totals = ['done', 'cancelled', 'closed'].map(key => {
       const count = leaves.filter(item => item.status === key).length;
@@ -319,44 +318,40 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     }).join('');
     return `<section class="td-section"><div class="td-section-head"><h3>งานย่อย <small>${children.length}</small></h3>
       ${task.canEdit === false ? '' : action('child', 'เพิ่มงานย่อย', 'plus', 'td-btn-plain')}</div>
-      ${children.length ? `<div class="td-subtasks">${children.map(child => `<button type="button" data-act="open" data-id="${esc(child.id)}"><span>${icon('corner-down-right', 14)}${esc(child.title)}</span>${statusChip(child.status)}${icon('chevron-right', 14)}</button>`).join('')}</div>
-      <div class="td-outcomes"><span>สิ้นสุดแล้ว ${endedCount} จาก ${leaves.length} งานระดับสุดท้าย</span>${totals}</div>` : '<p class="td-empty-mini">ยังไม่มีงานย่อย</p>'}</section>`;
+      ${children.length ? `<div class="td-subtasks">${children.map(child => `<button type="button" data-act="open" data-id="${esc(child.id)}"><span>${icon('corner-down-right', 14)}${esc(child.title)}</span>${task.parentId ? '' : statusChip(child.status)}${icon('chevron-right', 14)}</button>`).join('')}</div>
+      ${task.parentId ? '' : `<div class="td-outcomes"><span>สิ้นสุดแล้ว ${endedCount} จาก ${leaves.length} งานระดับสุดท้าย</span>${totals}</div>`}` : '<p class="td-empty-mini">ยังไม่มีงานย่อย</p>'}</section>`;
   }
 
-  function workflowPanel(state: AppState) {
+  function workflowPanel() {
     const workflow = task.workflow || 'normal';
     const steps = workflowSteps(workflow, task.requiresTest);
     if (task.status === 'rework' && !steps.includes('rework')) steps.splice(1, 0, 'rework');
     const index = steps.indexOf(task.status);
-    const hasChildren = state.tasks.some(item => item.parentId === task.id);
-    const canDecide = task.canEdit !== false && (task.status !== 'approval' || task.canApprove);
-    const canAdvance = !hasChildren && canDecide && !ended.has(task.status) && nextStatus(task);
-    const canReject = canAdvance && isDecisionStage(task.status);
-    return `<section class="td-workflow" aria-labelledby="td-workflow-heading"><div class="td-workflow-heading"><h3 id="td-workflow-heading" tabindex="-1">ขั้นตอนของงาน</h3><span>${esc(workflowNames[workflow])}</span></div>
+    return `<section class="td-workflow" aria-labelledby="td-workflow-heading"><div class="td-workflow-heading"><h3 id="td-workflow-heading">ขั้นตอนของงาน</h3><span>${esc(workflowNames[workflow])}</span></div>
       <ol class="td-step-list">${steps.map((step, i) => `<li${step === task.status ? ' aria-current="step"' : ''} class="${i < index ? 'td-step-done' : ''}"><i aria-hidden="true"></i>${esc(statusLabel[step])}</li>`).join('')}</ol>
       ${feedbackBlock(details?.reviewFeedback)}
-      ${hasChildren ? '<p class="td-workflow-note">สถานะงานนี้อัปเดตตามผลของงานย่อย</p>' : ''}
-      ${!hasChildren && !canDecide && task.status === 'approval' ? '<p class="td-workflow-note">รอผู้มีสิทธิ์อนุมัติตัดสินผลขั้นนี้</p>' : ''}
-      ${canAdvance ? `<div class="td-step-actions">${action('advance', actionLabel(task), 'check', 'td-btn-primary')}${canReject ? action('reject', 'ไม่ผ่าน · ส่งกลับแก้ไข', '', 'td-btn-secondary') : ''}</div>` : ''}
-      ${canReject ? `<form class="td-rework-form" data-form="rework" hidden><label class="td-field"><span>ส่วนที่ไม่ผ่าน <em>*</em></span><input name="reviewPart" maxlength="200" required placeholder="เช่น ฟอร์มสมัครสมาชิกบนมือถือ"></label>
-        <label class="td-field"><span>รายละเอียดที่ต้องแก้ไข <em>*</em></span><textarea name="reviewNote" maxlength="4000" required rows="3" placeholder="ระบุสิ่งที่พบและผลลัพธ์ที่ต้องการ"></textarea></label>
-        <div>${action('cancel-reject', 'ยกเลิก', '', 'td-btn-secondary')}<button type="submit" class="td-btn td-btn-primary">ส่งกลับแก้ไข</button></div></form>` : ''}</section>`;
+      ${task.canEdit && !task.shared ? '<p class="td-workflow-note">ลากการ์ดบนบอร์ดรวมเพื่อเปลี่ยนสถานะ</p>' : ''}
+    </section>`;
   }
 
   function detailBody(state: AppState) {
     const project = state.projects.find(item => item.id === task.projectId);
     const assignees = state.people.filter(person => task.assigneeIds.includes(person.id));
     const cover = entityImageSrc('tasks',task.id,task.imageUrl);
-    return `<div class="td-intro"><div class="td-heading-row">${statusChip(task.status)}${task.shared ? `<span class="td-access-note">${icon(task.canEdit ? 'pencil' : 'eye', 14)}${task.canEdit ? 'แก้ไขได้' : 'ดูได้'}</span>` : ''}${task.blocked ? `<span class="td-blocked">${icon('flag', 13)}ติดปัญหา</span>` : ''}</div><h2 id="td-title" tabindex="-1">${esc(task.title)}</h2></div>
+    const compact = Boolean(task.parentId);
+    const badges = `${compact ? '' : statusChip(task.status)}${task.shared ? `<span class="td-access-note">${icon(task.canEdit ? 'pencil' : 'eye', 14)}${task.canEdit ? 'แก้ไขได้' : 'ดูได้'}</span>` : ''}${task.blocked ? `<span class="td-blocked">${icon('flag', 13)}ติดปัญหา</span>` : ''}`;
+    const meta = [
+      !compact && !task.shared ? property('โปรเจกต์', project ? esc(project.name) : 'ไม่ได้ระบุ') : '',
+      !compact || task.priority !== 'normal' ? property('ความสำคัญ', esc(priorityLabel[task.priority])) : '',
+      !compact || task.startDate ? property('วันที่เริ่ม', dueDate(task.startDate)) : '',
+      !compact || task.dueDate ? property('กำหนดส่ง', dueDate(task.dueDate)) : '',
+      !task.shared && (!compact || assignees.length) ? `<div class="td-property td-wide"><dt>ผู้รับผิดชอบ</dt><dd class="td-assignee-names">${assignees.length ? assignees.map(person => `<span>${avatar(person)}${esc(person.name)}</span>`).join('') : 'ยังไม่ได้มอบหมาย'}</dd></div>` : '',
+    ].join('');
+    return `<div class="td-intro">${badges ? `<div class="td-heading-row">${badges}</div>` : ''}<h2 id="td-title" tabindex="-1">${esc(task.title)}</h2></div>
       ${cover ? `<a class="td-cover-link" href="${esc(cover)}" target="_blank" rel="noopener noreferrer"><img class="td-cover" src="${esc(cover)}" alt="รูปปกงาน ${esc(task.title)}"></a>` : ''}
-      ${workflowPanel(state)}<dl class="td-meta">
-        ${task.shared ? '' : property('โปรเจกต์', project ? esc(project.name) : 'ไม่ได้ระบุ')}
-        ${property('ความสำคัญ', esc(priorityLabel[task.priority]))}
-        ${property('วันที่เริ่ม', dueDate(task.startDate))}
-        ${property('กำหนดส่ง', dueDate(task.dueDate))}
-        ${task.shared ? '' : `<div class="td-property td-wide"><dt>ผู้รับผิดชอบ</dt><dd class="td-assignee-names">${assignees.length ? assignees.map(person => `<span>${avatar(person)}${esc(person.name)}</span>`).join('') : 'ยังไม่ได้มอบหมาย'}</dd></div>`}
-      </dl>
-      <section class="td-section"><h3>รายละเอียด</h3>${task.description ? `<p class="td-prose">${linkedText(task.description)}</p>` : '<p class="td-empty-mini">ยังไม่มีรายละเอียด</p>'}</section>
+      ${compact ? feedbackBlock(details?.reviewFeedback) : workflowPanel()}
+      ${meta ? `<dl class="td-meta">${meta}</dl>` : ''}
+      ${task.description || !compact ? `<section class="td-section"><h3>รายละเอียด</h3>${task.description ? `<p class="td-prose">${linkedText(task.description)}</p>` : '<p class="td-empty-mini">ยังไม่มีรายละเอียด</p>'}</section>` : ''}
       ${subtasks(state)}
       <section class="td-section td-activity"><div class="td-tabbar" aria-label="กิจกรรมของงาน">${['comments', 'history'].map(item => `<button type="button" data-act="tab" data-tab="${item}" aria-pressed="${tab === item}">${icon(item === 'comments' ? 'message-square' : 'history', 16)}${item === 'comments' ? 'ความคิดเห็น' : 'ประวัติ'}</button>`).join('')}</div><div class="td-activity-panel"></div></section>`;
   }
@@ -424,16 +419,12 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const people = state.people.filter(person => space?.memberIds?.includes(person.id));
     const projects = state.projects.filter(project => project.workspaceId === task.workspaceId);
     const title = mode === 'edit' ? 'แก้ไขงาน' : (task.parentId ? 'สร้างงานย่อย' : 'สร้างงาน');
-    const aggregate = task.id && state.tasks.some(item => item.parentId === task.id);
-    const alternatives = ended.has(task.status) ? ['todo'] : ['cancelled', 'closed'];
-    const editableStatus = mode === 'edit' && !aggregate;
     return `<h2 id="td-title" tabindex="-1">${title}</h2><form id="td-edit-form" data-form="edit" class="td-edit">
       <label class="td-field td-wide"><span>ชื่องาน <em>*</em></span><input name="title" required maxlength="200" value="${esc(task.title)}" placeholder="ระบุชื่องาน" autocomplete="off"></label>
       <label class="td-field td-wide"><span>รายละเอียด</span><textarea name="description" maxlength="10000" rows="3" placeholder="เพิ่มรายละเอียดของงาน">${esc(task.description)}</textarea></label>
       ${imageEditor('รูปปกงาน',task.id ? entityImageSrc('tasks',task.id,task.imageUrl) : '')}
-      ${task.shared ? '' : `<label class="td-field"><span>โปรเจกต์</span><select name="projectId"${task.parentId ? ' disabled' : ''}><option value="">ไม่ระบุโปรเจกต์</option>${projects.map(project => `<option value="${esc(project.id)}"${project.id === task.projectId ? ' selected' : ''}>${esc(project.name)}</option>`).join('')}</select></label>`}
-      <label class="td-field"><span>สถานะ</span><select name="status"${editableStatus ? '' : ' disabled'}>${options(editableStatus ? [task.status, ...alternatives] : [task.status], statusLabel, task.status)}</select></label>
-      ${workflowEditor(task, !task.parentId && (mode === 'create' || task.canEditWorkflow))}
+      ${task.shared || task.parentId ? '' : `<label class="td-field"><span>โปรเจกต์</span><select name="projectId"><option value="">ไม่ระบุโปรเจกต์</option>${projects.map(project => `<option value="${esc(project.id)}"${project.id === task.projectId ? ' selected' : ''}>${esc(project.name)}</option>`).join('')}</select></label>`}
+      ${task.parentId ? '' : workflowEditor(task, mode === 'create' || task.canEditWorkflow)}
       <label class="td-field"><span>วันที่เริ่ม</span><input type="date" name="startDate" value="${esc(task.startDate || '')}"></label>
       <label class="td-field"><span>กำหนดส่ง</span><input type="date" name="dueDate" value="${esc(task.dueDate || '')}"></label>
       <label class="td-field"><span>ความสำคัญ</span><select name="priority">${options(priorities, priorityLabel, task.priority)}</select></label>
@@ -459,14 +450,14 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const isDetail = mode === 'detail';
     const isDelete = mode === 'delete';
     dialog.dataset.mode = mode;
+    dialog.toggleAttribute('data-subtask', Boolean(task.parentId));
     dialog.innerHTML = `<header class="td-top">${trail(state)}<button type="button" class="td-icon-btn" data-act="close" aria-label="ปิดหน้าต่าง">${icon('x', 19)}</button></header>
       <div class="td-scroll"><div class="td-alert" role="alert" hidden></div>${isDetail ? detailBody(state) : isDelete ? `<h2 id="td-title" tabindex="-1">ย้ายงานเข้าถังขยะ?</h2><p class="td-delete-note">งาน “${esc(task.title)}” และงานย่อย ${taskFamily(task, state.tasks).descendantCount} งาน รวมถึงความคิดเห็นและประวัติของงานเหล่านี้ จะถูกย้ายไปพร้อมกัน คุณกู้คืนได้จากถังขยะภายในเวลาที่กำหนด</p>` : editBody(state)}</div>
       <footer class="td-footer">${isDetail ? `${task.canDelete === false ? '' : action('delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger-plain')}<div class="td-push"></div>${task.canShare ? action('share', 'แชร์งาน', 'user-plus', 'td-btn-secondary') : ''}${task.canEdit === false ? '' : action('edit', 'แก้ไขงาน', 'pencil', 'td-btn-primary')}` : `${action('cancel', 'ยกเลิก', '', 'td-btn-secondary')} ${isDelete ? action('confirm-delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger') : `<button type="submit" form="td-edit-form" class="td-btn td-btn-primary">${icon(mode === 'create' ? 'plus' : 'check', 16)} ${mode === 'create' ? (task.parentId ? 'สร้างงานย่อย' : 'สร้างงาน') : 'บันทึก'}</button>`}`}</footer>`;
     if (isDetail) renderActivity();
     if (dialog.open) {
-      const focus = isDetail && focusWorkflow ? $('#td-workflow-heading') : (isDetail || isDelete ? $('#td-title') : $('[name="title"]'));
-      focus?.focus({ preventScroll: !focusWorkflow });
-      focusWorkflow = false;
+      const focus = isDetail || isDelete ? $('#td-title') : $('[name="title"]');
+      focus?.focus({ preventScroll:true });
     }
   }
 
@@ -502,18 +493,6 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     await synchronizeAfterSave(() => resetDetail(taskId));
   }
 
-  async function advanceStatus(status: Status, correction?: {reviewPart: string, reviewNote: string}) {
-    setBusy(true);
-    try {
-      await api(endpoint(), 'PATCH', { version: base.version, status, ...correction });
-      await synchronizeAfterSave(() => {
-        ctx.toast(correction ? 'ส่งงานกลับแก้ไขแล้ว' : `เปลี่ยนสถานะเป็น${statusLabel[status]}แล้ว`);
-        resetDetail(taskId, 'comments', true);
-      });
-    } catch (error) { handleError(error, error.status === 409); }
-    finally { setBusy(false); }
-  }
-
   function cancel() {
     if (mode === 'cover-retry') void finishCover();
     else if (mode === 'create' && task?.parentId) resetDetail(task.parentId);
@@ -535,7 +514,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   dialog.addEventListener('input', event => {
     const input = event.target as HTMLInputElement | HTMLTextAreaElement;
     if (input.name === 'body') commentDraft = input.value;
-    if (['title', 'reviewPart', 'reviewNote'].includes(input.name)) input.setCustomValidity('');
+    if (input.name === 'title') input.setCustomValidity('');
     if (['startDate', 'dueDate'].includes(input.name)) {
       const startDate = input.form.elements.namedItem('startDate') as HTMLInputElement;
       const dueDate = input.form.elements.namedItem('dueDate') as HTMLInputElement;
@@ -590,21 +569,6 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       case 'reply':
       case 'cancel-reply': replyId = button.dataset.id || null; renderActivity(); $('#td-comment')?.focus(); break;
       case 'reload-detail': await loadDetail(); break;
-      case 'advance': {
-        const target = nextStatus(task);
-        if (target) await advanceStatus(target);
-        break;
-      }
-      case 'reject':
-        $('.td-step-actions').hidden = true;
-        $('.td-rework-form').hidden = false;
-        $('[name="reviewPart"]').focus();
-        break;
-      case 'cancel-reject':
-        $('.td-step-actions').hidden = false;
-        $('.td-rework-form').hidden = true;
-        $('[data-act="reject"]').focus();
-        break;
       case 'undo':
         pendingUndo = { historyId: button.dataset.history, field: button.dataset.field, version: base.version };
         renderActivity();
@@ -657,18 +621,6 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const data = new FormData(form);
     const box = $('.td-alert');
     if (box) box.hidden = true;
-    if (form.dataset.form === 'rework') {
-      const reviewPart = String(data.get('reviewPart') || '').trim();
-      const reviewNote = String(data.get('reviewNote') || '').trim();
-      if (!reviewPart || !reviewNote) {
-        const invalid = form.elements.namedItem(!reviewPart ? 'reviewPart' : 'reviewNote') as HTMLInputElement | HTMLTextAreaElement;
-        invalid.setCustomValidity(!reviewPart ? 'กรุณาระบุส่วนที่ไม่ผ่าน' : 'กรุณาระบุรายละเอียดที่ต้องแก้ไข');
-        invalid.reportValidity();
-        return;
-      }
-      await advanceStatus('rework', { reviewPart, reviewNote });
-      return;
-    }
     if (form.dataset.form === 'comment') {
       const body = String(data.get('body') || '').trim();
       if (!body && !selectedImage) { commentError('กรุณาเขียนความคิดเห็นหรือแนบรูปก่อนส่ง'); $('#td-comment')?.focus(); return; }
@@ -708,8 +660,8 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     }
     const edit = {
       title, description: String(data.get('description') || '').trim(),
-      status: data.get('status') || base.status, priority: data.get('priority'),
-      ...(data.has('workflow') ? { workflow: String(data.get('workflow')) as Workflow, requiresTest: data.has('requiresTest') } : {}),
+      priority: data.get('priority'),
+      ...(data.has('workflow') ? { workflow: String(data.get('workflow')) as Workflow, requiresTest: data.get('requiresTest')==='true' } : {}),
       startDate: data.get('startDate'), dueDate: data.get('dueDate'),
       ...(!base.shared ? {
         projectId: base.parentId ? base.projectId : (data.get('projectId') || null),
@@ -733,7 +685,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       const parentId = base.parentId;
       let savedId = taskId;
       if (mode === 'create') {
-        const result = await api('/api/tasks', 'POST', { ...edit, ...(!base.shared ? {workspaceId:base.workspaceId} : {}), parentId: base.parentId });
+        const result = await api('/api/tasks', 'POST', { ...edit, ...(!base.shared ? {workspaceId:base.workspaceId} : {}), parentId: base.parentId, folderId:defaults.folderId });
         savedId = result.id;
       } else {
         const changes = Object.fromEntries(Object.entries(edit).filter(([key, value]) => key === 'assigneeIds' ? JSON.stringify(value) !== JSON.stringify([...base.assigneeIds].sort()) : value !== base[key]));

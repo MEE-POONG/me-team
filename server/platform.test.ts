@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, rmdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { nextStatus } from '../shared/workflow.ts';
+import { taskBoardColumn, taskBoardColumnIds } from '../shared/task-board.ts';
 import { openDatabase } from './database.ts';
 import { atomic, rows } from './mongo.ts';
 import { makeServer } from './main.ts';
@@ -111,6 +112,64 @@ test('external task sharing is scoped, account-bound and revocable in personal a
   }
 });
 
+test('personal task boards support account and single-use code invitations scoped to the task hierarchy', async t => {
+  const createClient = await fixture(t,()=>null);
+  const owner = createClient(), byName = createClient(), byCode = createClient(), outsider = createClient();
+  await owner.register('board-invite-owner@example.test');
+  await byName.call('POST','register',{name:'เพื่อน',email:'board-invite-name@example.test',username:'board_friend',password:'test-pass-1234'});
+  await byCode.register('board-invite-code@example.test');
+  await outsider.register('board-invite-other@example.test');
+  const {id:workspaceId} = (await owner.state()).workspaces[0];
+  const {id:root} = await owner.call('POST','tasks',{workspaceId,title:'บอร์ดที่แชร์'},201);
+  const {id:child} = await owner.call('POST','tasks',{workspaceId,parentId:root,title:'งานย่อย'},201);
+  const {id:unrelated} = await owner.call('POST','tasks',{workspaceId,title:'งานอื่น'},201);
+  assert.equal((await owner.state()).tasks.find(task=>task.id===root).canShare,true);
+  const shares = 'tasks/'+root+'/shares';
+  const suggestions = 'tasks/'+root+'/invite-recipients?q=';
+  await outsider.call('GET',suggestions+'b',undefined,404);
+  const {recipients:firstLetter} = await owner.call('GET',suggestions+'b');
+  assert.ok(firstLetter.some(recipient=>recipient.username==='board_friend'));
+  assert.deepEqual((await owner.call('GET',suggestions+'FRIEND')).recipients,[]);
+  assert.deepEqual((await owner.call('GET',suggestions+'example.test')).recipients,[]);
+  const {recipients:matches} = await owner.call('GET',suggestions+'BOARD_FR');
+  assert.equal(matches.length,1);
+  assert.equal(matches[0].username,'board_friend');
+  assert.deepEqual((await owner.call('GET',suggestions+encodeURIComponent('@board_fr'))).recipients,matches);
+  assert.match(matches[0].emailHint,/^b•••@e•••$/);
+  assert.ok(!JSON.stringify(matches).includes('board-invite-name@example.test'));
+  assert.deepEqual((await owner.call('GET',suggestions+encodeURIComponent('.*'))).recipients,[]);
+  await owner.call('POST',shares,{delivery:'account',recipientId:matches[0].id,role:'edit'});
+  assert.equal((await owner.call('GET',shares)).shares[0].recipientLabel,'เพื่อน');
+  assert.deepEqual((await owner.call('GET',suggestions+'board_fr')).recipients,[]);
+  const [invite] = (await byName.state()).taskInvites;
+  assert.equal(invite.title,'บอร์ดที่แชร์');
+  assert.deepEqual((await outsider.state()).taskInvites,[]);
+  await outsider.call('POST','task-shares/accept',{inviteId:invite.id},400);
+  await byName.call('GET','tasks/'+root,undefined,404);
+  assert.deepEqual(await byName.call('POST','task-shares/accept',{inviteId:invite.id}),{taskId:root});
+  assert.deepEqual((await byName.state()).taskInvites,[]);
+  const guestCreated = await byName.call('POST','tasks',{parentId:root,title:'งานร่วมกัน'},201);
+  await byName.call('PATCH','tasks/'+root+'/board',{action:'place',taskId:child,columnId:'doing'});
+  assert.equal((await owner.state()).tasks.find(task=>task.id===child).status,'doing');
+  assert.ok((await owner.state()).tasks.some(task=>task.id===guestCreated.id && task.parentId===root));
+  await byName.call('GET','tasks/'+unrelated,undefined,404);
+
+  const {code,codeId} = await owner.call('POST',shares,{delivery:'code',role:'view'});
+  assert.match(code,/^MT-[A-F0-9]{32}$/);
+  assert.equal((await owner.call('GET',shares)).codes[0].id,codeId);
+  assert.ok(!JSON.stringify(await owner.call('GET',shares)).includes(code));
+  assert.deepEqual(await byCode.call('POST','join',{token:code.toLowerCase()}),{taskId:root});
+  assert.equal((await byCode.state()).tasks.find(task=>task.id===child).canEdit,false);
+  await byCode.call('PATCH','tasks/'+root+'/board',{action:'add',title:'ไม่มีสิทธิ์'},403);
+  await outsider.call('POST','join',{token:code},400);
+  const revocable = await owner.call('POST',shares,{delivery:'code',role:'edit'});
+  await owner.call('DELETE','tasks/'+root+'/invite-codes/'+revocable.codeId);
+  await outsider.call('POST','join',{token:revocable.code},400);
+
+  await owner.call('POST',shares,{delivery:'account',identifier:'board-invite-other@example.test',role:'view'});
+  assert.equal((await outsider.state()).taskInvites.length,1);
+});
+
 test('task email invite can be accepted after registration and failed delivery can be retried', async t => {
   const received:{email:string;link:string}[] = [];
   let failDelivery = true;
@@ -181,7 +240,7 @@ test('profile updates, password rotation and team membership work across indepen
   await otherDevice.call('POST','login',{email,password:newPassword});
 });
 
-test('nested completion preserves outcomes and reopens all ancestors, with optimistic writes', async t => {
+test('nested completion preserves its outcomes without changing the root board status', async t => {
   const alice = (await fixture(t))();
   await alice.register('alice@example.test');
   const workspaceId = (await alice.state()).workspaces[0].id;
@@ -198,24 +257,26 @@ test('nested completion preserves outcomes and reopens all ancestors, with optim
   const root = await create('งานหลัก',null);
   const middle = await create('งานระหว่างระดับ',root);
   const first = await create('ใบที่หนึ่ง',middle,'done');
-  assert.equal((await task(root)).status,'done');
+  assert.equal((await task(root)).status,'todo');
+  assert.equal((await task(middle)).status,'done');
   const second = await create('ใบที่สอง',middle);
-  assert.ok(['todo','doing'].includes((await task(root)).status));
+  assert.equal((await task(root)).status,'todo');
   await edit(root,'done',409);
+  await edit(root,'doing');
   const stale = (await task(second)).version;
   await edit(second,'cancelled');
   assert.equal((await task(middle)).status,'mixed');
-  assert.equal((await task(root)).status,'mixed');
+  assert.equal((await task(root)).status,'doing');
   await alice.call('PATCH','tasks/' + second,{version:stale,title:'ค่าเก่า'},409);
   await edit(first,'cancelled');
-  assert.equal((await task(root)).status,'cancelled');
+  assert.equal((await task(middle)).status,'cancelled');
   await edit(first,'closed');
-  assert.equal((await task(root)).status,'mixed');
+  assert.equal((await task(middle)).status,'mixed');
   await edit(second,'closed');
-  assert.equal((await task(root)).status,'closed');
+  assert.equal((await task(middle)).status,'closed');
   await edit(second,'review');
-  assert.ok(['todo','doing','review'].includes((await task(root)).status));
-  const {history} = await alice.call('GET','tasks/' + root);
+  assert.equal((await task(root)).status,'doing');
+  const {history} = await alice.call('GET','tasks/' + middle);
   assert.ok(history.some(event => event.authorName === 'ระบบ' && event.body.includes('ผลลัพธ์ผสม')));
 });
 
@@ -243,7 +304,7 @@ test('trash restores only its deletion event with comments, a deadline and an ac
     await client.call('POST','tasks/' + id + '/restore',{version},expected);
   }
   await remove(active);
-  assert.equal((await client.state()).tasks.find(row => row.id === parent).status,'done');
+  assert.equal((await client.state()).tasks.find(row => row.id === parent).status,'doing');
   await remove(parent);
   assert.equal((await client.state()).trash.find(row => row.id === parent).deletedCount,2);
   await client.call('GET','tasks/' + finished,undefined,404);
@@ -279,6 +340,134 @@ test('group invitations are single use, members cannot manage/delete and revocat
   assert.deepEqual((await owner.state()).tasks.find(row => row.id === sub).assigneeIds,[]);
   const {id:org} = await owner.call('POST','workspaces',{name:'องค์กร',type:'organization'},201);
   await owner.call('POST','workspaces/' + org + '/invites',{},403);
+});
+
+test('renaming a task folder preserves links and deleting it leaves tasks in the combined list', async t => {
+  const newClient = await fixture(t);
+  const owner = newClient(), other = newClient();
+  const {id:userId} = await owner.register('task-folder-owner@example.test');
+  await other.register('task-folder-other@example.test');
+  const {id:workspaceId} = (await owner.state()).workspaces[0];
+  const {id:folderId} = await owner.call('POST','task-folders',{name:'แผนงานเดิม'});
+  const {id:taskId} = await owner.call('POST','tasks',{workspaceId,folderId,title:'งานในโฟลเดอร์',assigneeIds:[userId]},201);
+  const path = 'task-folders/' + folderId;
+  await other.call('PATCH',path,{name:'เปลี่ยนโดยบัญชีอื่น'},404);
+  await other.call('DELETE',path,undefined,404);
+
+  await owner.call('PATCH',path,{name:'แผนงานใหม่'});
+  const renamed = await owner.state();
+  assert.deepEqual(renamed.taskFolders,[{id:folderId,name:'แผนงานใหม่'}]);
+  assert.equal(renamed.taskFolderIds[taskId],folderId);
+  await owner.call('DELETE',path);
+  const after = await owner.state();
+  assert.deepEqual(after.taskFolders,[]);
+  assert.deepEqual(after.taskFolderIds,{});
+  assert.deepEqual(after.tasks.find(task=>task.id===taskId),renamed.tasks.find(task=>task.id===taskId));
+  await owner.call('PATCH','tasks/'+taskId+'/folder',{folderId},404);
+});
+
+test('deleting a subtask board column keeps its cards and their workflow status', async t => {
+  const newClient = await fixture(t);
+  const owner = newClient();
+  await owner.register('board-column-owner@example.test');
+  const {id:workspaceId} = (await owner.state()).workspaces[0];
+  const {id:parentId} = await owner.call('POST','tasks',{workspaceId,title:'บอร์ดงานแม่'},201);
+  const path = 'tasks/' + parentId + '/board';
+  const parent = async () => (await owner.state()).tasks.find(task=>task.id===parentId);
+  assert.deepEqual(taskBoardColumnIds((await parent()).board ?? {}),['todo','doing','done']);
+  await owner.call('PATCH',path,{action:'add',title:'คอลัมน์จัดเอง'});
+  const [column] = (await parent()).board.columns;
+  const {id} = await owner.call('POST','tasks',{workspaceId,parentId,title:'งานที่ต้องเก็บ',boardColumn:column.id},201);
+  const {id:existingId} = await owner.call('POST','tasks',{workspaceId,parentId,title:'งานในปลายทาง'},201);
+  await owner.call('PATCH',path,{action:'delete',columnId:column.id},400);
+  await owner.call('PATCH',path,{action:'delete',columnId:column.id,destinationId:column.id},400);
+  await owner.call('PATCH',path,{action:'delete',columnId:column.id,destinationId:'todo'});
+
+  const child = async () => (await owner.state()).tasks.find(task=>task.id===id);
+  assert.deepEqual((await child()).boardPlacement,{column:'todo',rank:1});
+  assert.deepEqual((await owner.state()).tasks.find(task=>task.id===existingId).boardPlacement,{column:'todo',rank:0});
+  assert.equal((await child()).status,'todo');
+  await owner.call('PATCH',path,{action:'delete',columnId:'todo',destinationId:'doing'});
+  const remaining = taskBoardColumnIds((await parent()).board);
+  assert.deepEqual(remaining,['doing','done']);
+  assert.equal(taskBoardColumn(await child(),remaining),'doing');
+  await owner.call('PATCH',path,{action:'place',columnId:'doing',taskId:id});
+  assert.equal((await child()).status,'todo');
+  await owner.call('PATCH',path,{action:'delete',columnId:'done'});
+  await owner.call('PATCH',path,{action:'delete',columnId:'doing'},400);
+});
+
+test('main board moves bypass workflow steps without modifying subtasks', async t => {
+  const owner = (await fixture(t))();
+  const {id:userId} = await owner.register('main-board-owner@example.test');
+  const {id:workspaceId} = (await owner.state()).workspaces[0];
+  const {id:rootId} = await owner.call('POST','tasks',{workspaceId,title:'หัวข้องานหลัก'},201);
+  const {id:childId} = await owner.call('POST','tasks',{workspaceId,parentId:rootId,title:'งานย่อยที่ต้องคงเดิม'},201);
+  const read = async (id:string) => (await owner.state()).tasks.find(task=>task.id===id);
+  const child = await read(childId);
+  const path = 'tasks/'+rootId+'/board-status';
+  await owner.call('PATCH','tasks/'+childId+'/board-status',{version:child.version,status:'done'},404);
+  await owner.call('PATCH','tasks/'+rootId,{version:(await read(rootId)).version,status:'done'},409);
+  for (const status of ['done','review','rework','todo']) {
+    await owner.call('PATCH',path,{version:(await read(rootId)).version,status});
+    const root = await read(rootId);
+    assert.equal(root.status,status);
+    assert.deepEqual(root.assigneeIds,[userId]);
+    assert.deepEqual(await read(childId),child);
+  }
+});
+
+test('subtasks can move directly to any board column without a workflow decision', async t => {
+  const newClient = await fixture(t);
+  const owner = newClient();
+  const {id:userId} = await owner.register('direct-board-owner@example.test');
+  const {id:workspaceId} = (await owner.state()).workspaces[0];
+  const {id:parentId} = await owner.call('POST','tasks',{workspaceId,title:'บอร์ดอิสระ'},201);
+  const {id} = await owner.call('POST','tasks',{workspaceId,parentId,title:'ลองย้ายข้ามขั้น'},201);
+  const path = 'tasks/' + parentId + '/board';
+  const read = async () => (await owner.state()).tasks.find(task=>task.id===id);
+  await owner.call('PATCH','tasks/'+id,{version:1,status:'done'},409);
+  await owner.call('PATCH',path,{action:'place',taskId:id,sourceColumnId:'todo',columnId:'done'});
+  let card = await read();
+  assert.equal(card.status,'done');
+  assert.deepEqual(card.boardPlacement,{column:'done',rank:0});
+  assert.deepEqual(card.assigneeIds,[userId]);
+  await owner.call('PATCH',path,{action:'add',title:'เก็บไว้อ่าน'});
+  const parent = (await owner.state()).tasks.find(task=>task.id===parentId);
+  const [custom] = parent.board.columns;
+  await owner.call('PATCH',path,{action:'place',taskId:id,sourceColumnId:'done',columnId:custom.id});
+  card = await read();
+  assert.equal(card.status,'done');
+  assert.equal(card.boardPlacement.column,custom.id);
+  await owner.call('PATCH',path,{action:'place',taskId:id,sourceColumnId:custom.id,columnId:'doing'});
+  card = await read();
+  assert.equal(card.status,'doing');
+  assert.deepEqual(card.boardPlacement,{column:'doing',rank:0});
+  assert.deepEqual(card.assigneeIds,[userId]);
+});
+
+test('board moves add the signed-in mover once and preserve existing assignees', async t => {
+  const newClient = await fixture(t);
+  const owner = newClient(), member = newClient();
+  const {id:ownerId} = await owner.register('board-owner@example.test');
+  const {id:memberId} = await member.register('board-member@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{name:'ทีมบอร์ด',type:'group'},201);
+  const {token} = await owner.call('POST','workspaces/' + workspaceId + '/invites');
+  await member.call('POST','join',{token});
+  const {id} = await owner.call('POST','tasks',{workspaceId,title:'งานบนบอร์ด',workflow:'easy',assigneeIds:[ownerId]},201);
+  const path = 'tasks/' + id;
+  const read = async () => (await owner.state()).tasks.find(task => task.id === id);
+
+  await member.call('PATCH',path,{status:'done',version:1,boardMove:true},409);
+  await member.call('PATCH',path,{status:'todo',version:1,boardMove:true});
+  assert.deepEqual((await read()).assigneeIds,[ownerId]);
+
+  await member.call('PATCH',path,{status:'doing',version:1,boardMove:true});
+  const moved = await read();
+  assert.equal(moved.status,'doing');
+  assert.deepEqual([...moved.assigneeIds].sort(),[ownerId,memberId].sort());
+  await member.call('PATCH',path,{status:'done',version:moved.version,boardMove:true});
+  assert.deepEqual([...(await read()).assigneeIds].sort(),[ownerId,memberId].sort());
 });
 
 test('demo visitors are isolated and account preferences survive a fresh login', async t => {
@@ -395,17 +584,18 @@ test('a deep subtree propagates mixed results, moves projects, and restores by d
   }));
   await collection.insertMany(chain);
   const root = (deleted = false) => getTask(store,owner,'0',deleted);
+  const nested = () => getTask(store,owner,'1');
   const leafId = String(depth-1);
   for (const [step,status] of ['rework','doing','review','done'].entries()) {
     await atomic(store,s => editTask(s,owner,leafId,{version:step+1,status}));
   }
-  assert.equal((await root()).status,'done');
+  assert.equal((await nested()).status,'done');
   const sibling = await atomic(store,async s => {
     const id = await createTask(s,owner,{workspaceId,parentId:String(depth-2),title:'งานยกเลิก'});
     await editTask(s,owner,id,{version:1,status:'cancelled'});
     return id;
   });
-  assert.equal((await root()).status,'mixed');
+  assert.equal((await nested()).status,'mixed');
   const version = (await root()).version;
   await atomic(store,s => editTask(s,owner,'0',{version,projectId}));
   assert.equal(await collection.countDocuments({projectId}),depth+1);
@@ -418,11 +608,12 @@ test('a deep subtree propagates mixed results, moves projects, and restores by d
   const trashVersion = (await root(true)).version;
   await atomic(store,s => restoreTask(s,owner,'0',trashVersion));
   assert.equal(await collection.countDocuments({deletedBatch:null}),depth);
-  assert.equal((await root()).status,'done');
+  assert.equal((await nested()).status,'done');
   const deletedSibling = await getTask(store,owner,sibling,true);
   await atomic(store,s => restoreTask(s,owner,sibling,deletedSibling.version));
   assert.equal(await collection.countDocuments({deletedBatch:null}),depth+1);
-  assert.equal((await root()).status,'mixed');
+  assert.equal((await nested()).status,'mixed');
+  assert.equal((await root()).status,'todo');
 });
 
 test('project defaults are prospective and a task hierarchy shares one plan', async t => {
@@ -468,7 +659,8 @@ test('project defaults are prospective and a task hierarchy shares one plan', as
   await change(grandchild,{status:'testing'});
   await change(grandchild,{status:'rework',reviewPart:'แบบฟอร์ม',reviewNote:'กรุณาแสดงวันหมดอายุ'});
   await client.advance(grandchild,'done');
-  assert.equal((await find(root)).status,'done');
+  assert.equal((await find(child)).status,'done');
+  assert.equal((await find(root)).status,'todo');
   const easy = await create();
   await change(easy,{status:'review'},409);
   await change(easy,{status:'doing'});

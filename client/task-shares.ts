@@ -1,8 +1,10 @@
-import { api, esc, icon } from './ui';
+import { api, avatar, esc, icon } from './ui';
 import type { Task } from './types';
 
 type ShareRole = 'view' | 'edit';
-type Share = { id: string; email: string; role: ShareRole; status: 'pending' | 'accepted'; expiresAt?: string };
+type Share = { id: string; email: string; recipientLabel?:string; role: ShareRole; status: 'pending' | 'accepted'; expiresAt?: string };
+type InviteCode = {id:string;role:ShareRole;expiresAt:string};
+type RecipientSuggestion = {id:string;name:string;username?:string;emailHint:string;hasImage?:boolean};
 const shareTime = new Intl.DateTimeFormat('th-TH', {dateStyle:'medium', timeStyle:'short', timeZone:'Asia/Bangkok'});
 const roleOptions = (role: ShareRole) => `<option value="view"${role === 'view' ? ' selected' : ''}>ดูได้</option><option value="edit"${role === 'edit' ? ' selected' : ''}>แก้ไขได้</option>`;
 
@@ -21,20 +23,29 @@ function shareStatus(share: Share) {
   return expiration <= Date.now() ? 'คำเชิญหมดอายุ' : `รอรับคำเชิญ · ถึง ${shareTime.format(expiration)}`;
 }
 
-export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message: string) => void): () => void {
+export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message: string) => void, collaboration = false): () => void {
   const dialog = document.createElement('dialog');
   const endpoint = `/api/tasks/${encodeURIComponent(task.id)}/shares`;
   let busy = false;
   let changing = false;
   let lastLinkEmail: string | undefined;
+  let lastCodeId: string | undefined;
   dialog.className = 'app-dialog task-shares-dialog';
   dialog.setAttribute('aria-labelledby', 'task-shares-title');
-  dialog.innerHTML = `<header class="dialog-head"><h2 id="task-shares-title">แชร์งาน</h2><button type="button" class="icon-btn" aria-label="ปิด" data-close-shares>${icon('x',18)}</button></header>
+  dialog.innerHTML = `<header class="dialog-head"><h2 id="task-shares-title">${collaboration ? 'เชิญเพื่อน' : 'แชร์งาน'}</h2><button type="button" class="icon-btn" aria-label="ปิด" data-close-shares>${icon('x',18)}</button></header>
     <div class="dialog-body"><p class="share-task-title">${esc(task.title)}</p>
     <p class="form-help">ผู้รับจะเข้าถึงงานนี้และงานย่อยตามสิทธิ์ที่เลือก</p>
-    <form class="share-invite-form"><label class="field">อีเมลผู้รับเชิญ<input name="email" type="email" autocomplete="email" maxlength="254" required autofocus></label>
-    <label class="field">สิทธิ์<select name="role">${roleOptions('view')}</select></label>
-    <label class="field">วิธีเชิญ<select name="delivery"><option value="link">สร้างลิงก์เพื่อส่งเอง</option><option value="email">ส่งทางอีเมล</option></select></label>
+    <form class="share-invite-form"><div class="share-recipient" data-recipient>
+      <div class="share-selected-recipient" data-selected-recipient role="group" aria-label="บัญชีที่เลือก" hidden></div>
+      <label class="field"><span></span><input name="identifier" maxlength="254" required autofocus></label>
+      <div class="share-suggestions" id="share-recipient-suggestions" role="listbox" aria-label="บัญชี MeTeam ที่ตรงกัน" hidden></div>
+      <p class="form-help" data-recipient-status role="status" hidden></p>
+    </div>
+    <label class="field">สิทธิ์<select name="role">${roleOptions(collaboration ? 'edit' : 'view')}</select></label>
+    <label class="field">วิธีเชิญ<select name="delivery">
+      <option value="account"${collaboration ? ' selected' : ''}>เชิญบัญชี MeTeam</option><option value="code">สร้างรหัสเชิญ</option>
+      <option value="link"${collaboration ? '' : ' selected'}>สร้างลิงก์เพื่อส่งเอง</option><option value="email">ส่งทางอีเมล</option>
+    </select></label>
     <p class="form-help" data-delivery-help></p><button class="primary" type="submit" data-invite-submit></button></form>
     <p class="form-error" data-share-error role="alert" hidden></p>
     <div class="share-created" data-share-created hidden></div>
@@ -43,15 +54,121 @@ export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message
   const form = dialog.querySelector<HTMLFormElement>('form');
   const errorBox = dialog.querySelector<HTMLElement>('[data-share-error]');
   const delivery = form.querySelector<HTMLSelectElement>('[name="delivery"]');
+  const identifier = form.querySelector<HTMLInputElement>('[name="identifier"]');
+  const recipient = form.querySelector<HTMLElement>('[data-recipient]');
+  const suggestions = form.querySelector<HTMLElement>('.share-suggestions');
+  const recipientStatus = form.querySelector<HTMLElement>('[data-recipient-status]');
+  const recipientPreview = form.querySelector<HTMLElement>('[data-selected-recipient]');
   const submit = form.querySelector<HTMLButtonElement>('[data-invite-submit]');
   const created = dialog.querySelector<HTMLElement>('[data-share-created]');
-  const close = () => { if (dialog.open) dialog.close(); dialog.remove(); };
+  const selectedRecipients = new Map<string, HTMLButtonElement>();
+  let matches: RecipientSuggestion[] = [];
+  let highlighted = -1;
+  let searchGeneration = 0;
+  let searchTimer: ReturnType<typeof setTimeout>;
+  const close = () => { clearSuggestions(); if (dialog.open) dialog.close(); dialog.remove(); };
+  function setRecipientStatus(message: string) {
+    recipientStatus.textContent = message;
+    recipientStatus.hidden = !message;
+  }
+  function clearSuggestions() {
+    clearTimeout(searchTimer);
+    searchGeneration++;
+    matches = [];
+    highlighted = -1;
+    suggestions.hidden = true;
+    suggestions.replaceChildren();
+    identifier.removeAttribute('aria-activedescendant');
+    if (delivery.value === 'account') identifier.setAttribute('aria-expanded','false');
+    setRecipientStatus('');
+  }
+  function updateRecipientSelection() {
+    const hasSelection = delivery.value === 'account' && selectedRecipients.size > 0;
+    recipientPreview.hidden = !hasSelection;
+    identifier.required = delivery.value !== 'code' && !hasSelection;
+  }
+  function removeSelectedRecipient(id:string) {
+    selectedRecipients.get(id)?.remove();
+    selectedRecipients.delete(id);
+    updateRecipientSelection();
+  }
+  function addSelectedRecipient(match:RecipientSuggestion) {
+    const name = match.name || match.username || match.emailHint;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.dataset.removeRecipient = match.id;
+    button.setAttribute('aria-label',`นำ ${name} ออกจากรายชื่อผู้รับ`);
+    button.title = `นำ ${name} ออกจากรายชื่อผู้รับ`;
+    button.innerHTML = avatar({id:match.id,name}) + icon('x',12);
+    recipientPreview.append(button);
+    selectedRecipients.set(match.id,button);
+    updateRecipientSelection();
+    if (match.hasImage) {
+      const badge = button.querySelector<HTMLElement>('.avatar');
+      const photo = new Image();
+      photo.alt = '';
+      photo.addEventListener('load',()=>badge.replaceChildren(photo),{once:true});
+      photo.src = `/api/tasks/${encodeURIComponent(task.id)}/invite-recipients/${encodeURIComponent(match.id)}/image`;
+    }
+  }
+  function chooseRecipient(index:number) {
+    const matching = matches[index];
+    if (!matching || busy || selectedRecipients.has(matching.id)) return;
+    identifier.value = '';
+    clearSuggestions();
+    showError('');
+    addSelectedRecipient(matching);
+    identifier.focus();
+  }
+  function suggestRecipients() {
+    clearSuggestions();
+    const query = identifier.value.trim();
+    if (delivery.value !== 'account' || !query || query === '@') return;
+    const generation = searchGeneration;
+    searchTimer = setTimeout(async()=>{
+      setRecipientStatus('กำลังค้นหาบัญชี…');
+      try {
+        const {recipients} = await api<{recipients:RecipientSuggestion[]}>(`/api/tasks/${encodeURIComponent(task.id)}/invite-recipients?q=${encodeURIComponent(query)}`);
+        if (generation !== searchGeneration || !dialog.open) return;
+        matches = recipients.filter(match=>!selectedRecipients.has(match.id));
+        suggestions.innerHTML = matches.map((match,index)=>`<button type="button" id="share-recipient-${index}" tabindex="-1"
+          role="option" aria-selected="false" data-recipient-index="${index}" class="share-suggestion">
+          <strong>${esc(match.name || match.username || match.emailHint)}</strong>
+          <small>${esc([match.username ? '@'+match.username : '',match.emailHint].filter(Boolean).join(' · '))}</small>
+        </button>`).join('');
+        suggestions.hidden = !matches.length;
+        identifier.setAttribute('aria-expanded',String(matches.length>0));
+        setRecipientStatus(matches.length ? '' : 'ไม่พบบัญชีที่ตรงกัน');
+      } catch {
+        if (generation === searchGeneration && dialog.open) setRecipientStatus('ค้นหาบัญชีไม่สำเร็จ ลองพิมพ์อีเมลหรือชื่อผู้ใช้เต็ม');
+      }
+    },250);
+  }
   function showDelivery() {
-    const byEmail = delivery.value === 'email';
-    form.querySelector<HTMLElement>('[data-delivery-help]').textContent = byEmail
-      ? 'ผู้รับใช้ลิงก์จากอีเมลเพื่อรับคำเชิญหลังเข้าสู่ระบบหรือสมัครสมาชิก'
-      : 'ผู้รับต้องมีบัญชี MeTeam ที่ใช้อีเมลนี้อยู่แล้ว';
-    submit.innerHTML = byEmail ? `${icon('mail',16)}ส่งคำเชิญ` : `${icon('link',16)}สร้างลิงก์`;
+    const mode = delivery.value;
+    recipient.hidden = mode === 'code';
+    identifier.disabled = busy || mode === 'code';
+    identifier.type = mode === 'account' ? 'text' : 'email';
+    identifier.autocomplete = mode === 'account' ? 'off' : 'email';
+    if (mode === 'account') {
+      identifier.setAttribute('role','combobox');
+      identifier.setAttribute('aria-autocomplete','list');
+      identifier.setAttribute('aria-controls',suggestions.id);
+      identifier.setAttribute('aria-expanded','false');
+    } else {
+      for (const attribute of ['role','aria-autocomplete','aria-controls','aria-expanded']) identifier.removeAttribute(attribute);
+    }
+    recipient.querySelector('.field span').textContent = mode === 'account' ? 'อีเมลหรือชื่อผู้ใช้' : 'อีเมลผู้รับเชิญ';
+    updateRecipientSelection();
+    const help = {
+      account:'พิมพ์ตัวแรกของอีเมลหรือชื่อผู้ใช้ ผู้รับจะเห็นคำเชิญในเมนู งานที่แชร์กับฉัน',
+      code:'ให้เพื่อนกรอกรหัสในเมนู ใช้รหัสเชิญ รหัสใช้ได้ครั้งเดียวภายใน 7 วัน',
+      link:'ผู้รับต้องมีบัญชี MeTeam ที่ใช้อีเมลนี้อยู่แล้ว',
+      email:'ผู้รับใช้ลิงก์จากอีเมลเพื่อรับคำเชิญหลังเข้าสู่ระบบหรือสมัครสมาชิก',
+    };
+    form.querySelector<HTMLElement>('[data-delivery-help]').textContent = help[mode];
+    submit.innerHTML = mode === 'code' ? `${icon('key-round',16)}สร้างรหัสเชิญ`
+      : mode === 'link' ? `${icon('link',16)}สร้างลิงก์` : `${icon(mode === 'account' ? 'user-plus' : 'mail',16)}ส่งคำเชิญ`;
   }
   function showLink(link: string, email: string) {
     const url = new URL(link, location.origin);
@@ -60,20 +177,24 @@ export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message
       throw new Error('ลิงก์คำเชิญที่ได้รับไม่ถูกต้อง');
     }
     lastLinkEmail = email.toLowerCase();
+    lastCodeId = undefined;
+    showCreated('ลิงก์สำหรับ '+email,url.href,'ลิงก์','คัดลอกก่อนปิดหน้าต่าง แล้วส่งให้ผู้รับที่ระบุ');
+  }
+  function showCreated(label:string, value:string, kind:string, message:string) {
     created.hidden = false;
-    created.innerHTML = `<label class="field">ลิงก์สำหรับ ${esc(email)}<input aria-describedby="share-link-help" value="${esc(url.href)}" readonly></label>
-      <button type="button" class="secondary">${icon('copy',16)}คัดลอกลิงก์</button>
-      <p class="form-help" id="share-link-help" role="status">คัดลอกก่อนปิดหน้าต่าง แล้วส่งให้ผู้รับที่ระบุ</p>`;
+    created.innerHTML = `<label class="field">${esc(label)}<input aria-describedby="share-link-help" value="${esc(value)}" readonly></label>
+      <button type="button" class="secondary">${icon('copy',16)}คัดลอก${kind}</button>
+      <p class="form-help" id="share-link-help" role="status">${message}</p>`;
     const field = created.querySelector('input');
     created.querySelector('button').onclick = async () => {
       const help = created.querySelector<HTMLElement>('[role="status"]');
       try {
-        await navigator.clipboard.writeText(url.href);
-        help.textContent = 'คัดลอกลิงก์แล้ว';
+        await navigator.clipboard.writeText(value);
+        help.textContent = `คัดลอก${kind}แล้ว`;
       } catch {
         field.focus();
         field.select();
-        help.textContent = 'เลือกลิงก์ไว้แล้ว ใช้คำสั่งคัดลอกของอุปกรณ์';
+        help.textContent = `เลือก${kind}ไว้แล้ว ใช้คำสั่งคัดลอกของอุปกรณ์`;
       }
     };
   }
@@ -87,9 +208,10 @@ export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message
     for (const control of dialog.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>('input, select, button')) {
       control.disabled = value && !control.hasAttribute('data-close-shares');
     }
+    identifier.disabled = value || delivery.value==='code';
   }
   async function load() {
-    const {shares, emailAvailable} = await api<{shares: Share[]; emailAvailable?: boolean}>(endpoint);
+    const {shares, codes = [], emailAvailable} = await api<{shares: Share[]; codes?: InviteCode[]; emailAvailable?: boolean}>(endpoint);
     if (!dialog.open) return;
     const emailOption = delivery.querySelector<HTMLOptionElement>('option[value="email"]');
     emailOption.disabled = emailAvailable === false;
@@ -99,10 +221,14 @@ export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message
       showDelivery();
     }
     list.innerHTML = shares.length ? `<ul class="share-people">${shares.map(share =>
-      `<li><div class="row-text"><b>${esc(share.email)}</b><small>${esc(shareStatus(share))}</small></div>
+      `<li><div class="row-text"><b>${esc(share.recipientLabel ?? share.email)}</b><small>${esc(shareStatus(share))}</small></div>
       <select data-share-role data-share-id="${esc(share.id)}" data-current-role="${share.role}" aria-label="สิทธิ์ของ ${esc(share.email)}">${roleOptions(share.role)}</select>
       <button type="button" class="text-btn danger" data-remove-share data-share-id="${esc(share.id)}" data-share-email="${esc(share.email)}" aria-label="ถอนสิทธิ์ของ ${esc(share.email)}">ถอนสิทธิ์</button></li>`
     ).join('')}</ul>` : '<p class="form-help">ยังไม่มีผู้รับเชิญ</p>';
+    if (codes.length) list.insertAdjacentHTML('beforeend',`<h3>รหัสเชิญที่ยังใช้ได้</h3><ul class="share-people">${codes.map(code=>
+      `<li><div class="row-text"><b>${code.role==='edit'?'แก้ไขได้':'ดูได้'}</b><small>หมดอายุ ${shareTime.format(new Date(code.expiresAt))}</small></div>
+      <button type="button" class="text-btn danger" data-revoke-code="${esc(code.id)}">ยกเลิกรหัส</button></li>`
+    ).join('')}</ul>`);
   }
   async function perform(change?: () => Promise<void>) {
     if (busy) return;
@@ -130,17 +256,87 @@ export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message
   dialog.addEventListener('close', close, {once:true});
   dialog.addEventListener('cancel', event => { if (changing) event.preventDefault(); });
   dialog.querySelector('[data-close-shares]').addEventListener('click', () => { if (!changing) close(); });
-  delivery.addEventListener('change', showDelivery);
+  delivery.addEventListener('change', () => {
+    clearSuggestions();
+    showDelivery();
+  });
+  recipientPreview.addEventListener('click',event=>{
+    const button = (event.target as Element).closest<HTMLButtonElement>('[data-remove-recipient]');
+    if (!button || busy) return;
+    removeSelectedRecipient(button.dataset.removeRecipient);
+    suggestRecipients();
+    identifier.focus();
+  });
+  identifier.addEventListener('input', suggestRecipients);
+  suggestions.addEventListener('click',event=>{
+    const option = (event.target as Element).closest<HTMLButtonElement>('[data-recipient-index]');
+    if (option) chooseRecipient(Number(option.dataset.recipientIndex));
+  });
+  identifier.addEventListener('keydown',event=>{
+    if (event.key === 'Enter' && delivery.value === 'account' && selectedRecipients.size && identifier.value.trim()) {
+      event.preventDefault();
+      if (highlighted >= 0) chooseRecipient(highlighted);
+      return;
+    }
+    if (suggestions.hidden) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      clearSuggestions();
+    } else if (event.key === 'Enter' && highlighted >= 0) {
+      event.preventDefault();
+      chooseRecipient(highlighted);
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      highlighted = event.key==='ArrowDown' ? (highlighted+1)%matches.length
+        : (highlighted<=0 ? matches.length-1 : highlighted-1);
+      const options = [...suggestions.querySelectorAll('[role="option"]')];
+      options.forEach((option,index)=>option.setAttribute('aria-selected',String(index===highlighted)));
+      identifier.setAttribute('aria-activedescendant',options[highlighted].id);
+      options[highlighted].scrollIntoView({block:'nearest'});
+    }
+  });
   form.addEventListener('submit', event => {
     event.preventDefault();
     const data = new FormData(form);
+    const recipient = String(data.get('identifier') ?? '').trim();
+    const mode = data.get('delivery');
+    const role = data.get('role');
+    const recipientIds = mode === 'account' ? [...selectedRecipients.keys()] : [];
+    if (recipientIds.length && recipient) {
+      showError('เลือกบัญชีจากผลค้นหาหรือล้างช่องค้นหาก่อนส่งคำเชิญ');
+      identifier.focus();
+      return;
+    }
+    clearSuggestions();
     void perform(async () => {
-      const email = String(data.get('email') ?? '').trim();
-      const {link} = await api<{ok: boolean; link?: string}>(endpoint, 'POST', {email, role:data.get('role'), delivery:data.get('delivery')});
-      form.querySelector('input').value = '';
+      if (recipientIds.length) {
+        let sent = 0;
+        let firstError = '';
+        for (const recipientId of recipientIds) {
+          try {
+            await api(endpoint,'POST',{recipientId,role,delivery:mode});
+            removeSelectedRecipient(recipientId);
+            sent++;
+          } catch (error) {
+            firstError ||= error.message;
+          }
+        }
+        if (sent) toast(`ส่งคำเชิญแล้ว ${sent} คน`);
+        const failed = recipientIds.length - sent;
+        if (failed) showError(`ส่งคำเชิญไม่สำเร็จ ${failed} คน · ${firstError}`);
+        return;
+      }
+      const {link,code,codeId} = await api<{ok:boolean;link?:string;code?:string;codeId?:string}>(endpoint,'POST',
+        {identifier:recipient,role,delivery:mode});
+      identifier.value = '';
       if (link) {
-        showLink(link,email);
+        showLink(link,recipient);
         toast('สร้างลิงก์คำเชิญแล้ว');
+      } else if (code) {
+        lastLinkEmail = undefined;
+        lastCodeId = codeId;
+        showCreated('รหัสเชิญ',code,'รหัส','ส่งรหัสให้เพื่อนเพื่อกรอกในเมนู ใช้รหัสเชิญ');
+        toast('สร้างรหัสเชิญแล้ว');
       } else toast('ส่งคำเชิญแล้ว');
     });
   });
@@ -162,6 +358,19 @@ export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message
   list.addEventListener('click', event => {
     const button = (event.target as Element).closest<HTMLButtonElement>('button');
     if (button?.hasAttribute('data-retry-shares')) void perform();
+    if (button?.dataset.revokeCode) {
+      const id = button.dataset.revokeCode;
+      void perform(async () => {
+        await api(`/api/tasks/${encodeURIComponent(task.id)}/invite-codes/${encodeURIComponent(id)}`,'DELETE');
+        if (id === lastCodeId) {
+          created.hidden = true;
+          created.replaceChildren();
+          lastCodeId = undefined;
+        }
+        toast('ยกเลิกรหัสเชิญแล้ว');
+      });
+      return;
+    }
     if (!button?.hasAttribute('data-remove-share')) return;
     void perform(async () => {
       await api(`${endpoint}/${encodeURIComponent(button.dataset.shareId)}`, 'DELETE');

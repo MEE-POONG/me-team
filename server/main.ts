@@ -1,7 +1,8 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { atomic, rows, type Store } from './mongo.ts';
 import { currentUser, startSession, signOut, authenticate, createAccount, registrationCredentials, invite, joinGroup, removeMember, leaveTeam, editProfile, changePassword } from './accounts.ts';
-import { createWorkspace, editTeam, createProject, editProject, createTask, editTask, deleteTask, restoreTask, addComment, taskDetails, undoField } from './tasks.ts';
+import { createWorkspace, editTeam, createProject, editProject, createTask, editTask, editTaskBoard, deleteTask, restoreTask, addComment, taskDetails, undoField, getTask } from './tasks.ts';
+import { createTaskFolder, deleteTaskFolder, renameTaskFolder, setTaskFolder } from './task-folders.ts';
 import { ApiError, choice } from './tasks.ts';
 import { getState } from './state.ts';
 import { createDemo } from './seed.ts';
@@ -15,9 +16,10 @@ import { verificationMail } from './recovery-mail.ts';
 import { beginEmailVerification, confirmEmailVerification, resendEmailVerification } from './email-verification.ts';
 import { googleAuthOptions, handleGoogleAuth } from './google-auth.ts';
 import { googleSetupPath } from '../shared/account.ts';
-import { acceptTaskInvite, inviteToTask, listTaskShares, revokeTaskShare, taskShareMail, updateTaskShare } from './task-invitations.ts';
+import { acceptTaskInvite, findTaskInviteRecipients, inviteToTask, listTaskShares, redeemTaskInviteCode, revokeTaskInviteCode, revokeTaskShare, taskShareMail, updateTaskShare } from './task-invitations.ts';
 
 const taskSharePath = /^\/api\/tasks\/([\w-]+)\/shares(?:\/([\w-]+))?$/;
+const inviteRecipientPath = /^\/api\/tasks\/([\w-]+)\/invite-recipients$/;
 
 function json(res:ServerResponse,status:number,data:unknown) {
   res.writeHead(status, {'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store'});
@@ -26,12 +28,12 @@ function json(res:ServerResponse,status:number,data:unknown) {
 
 function rateLimiter() {
   const requests = new Map<string,{count:number,until:number}>();
-  return (req:IncomingMessage, action:string) => {
+  return (req:IncomingMessage, action:string, limit=action==='/api/login' ? 60 : 30) => {
     const now = Date.now();
     const key = req.socket.remoteAddress + '/' + action;
     const entry = requests.get(key) ?? {count:0,until:now + 600000};
     if (entry.until <= now) { entry.count = 0; entry.until = now + 600000; }
-    if (++entry.count > (action === '/api/login' ? 60 : 30)) throw new ApiError(429,'กรุณารอสักครู่แล้วลองใหม่อีกครั้ง');
+    if (++entry.count > limit) throw new ApiError(429,'กรุณารอสักครู่แล้วลองใหม่อีกครั้ง');
     requests.set(key,entry);
     if (requests.size > 1024) for (const [ip,item] of requests) if (item.until <= now) requests.delete(ip);
   };
@@ -85,14 +87,34 @@ async function route(store:Store,req:IncomingMessage,res:ServerResponse,path:str
     await editProject(store,user.id,project[1],body);
     return {ok:true};
   }
-  if (method === 'POST' && path === '/api/join') return joinGroup(store,user,body);
+  if (method === 'POST' && path === '/api/join') {
+    const code = typeof body.token==='string' ? body.token.trim() : '';
+    return /^MT-/i.test(code) && code.length===35 ? redeemTaskInviteCode(store,user,code.toUpperCase()) : joinGroup(store,user,body);
+  }
   const group = /^\/api\/workspaces\/([\w-]+)\/(invites|remove-member|leave)$/.exec(path);
   if (method === 'POST' && group) {
     if (group[2] === 'leave') return leaveTeam(store,user,group[1]);
     return group[2] === 'invites' ? invite(store,user,group[1]) : removeMember(store,user,group[1],body);
   }
   if (method === 'POST' && path === '/api/tasks') return {id:await createTask(store,user.id,body)};
-  if (method === 'POST' && path === '/api/task-shares/accept') return acceptTaskInvite(store,user,body.token);
+  if (method === 'POST' && path === '/api/task-folders') return createTaskFolder(store,user.id,body.name);
+  const folder = /^\/api\/task-folders\/([\w-]+)$/.exec(path);
+  if (folder && method === 'PATCH') {
+    await renameTaskFolder(store,user.id,folder[1],body.name);
+    return {ok:true};
+  }
+  if (folder && method === 'DELETE') {
+    await deleteTaskFolder(store,user.id,folder[1]);
+    return {ok:true};
+  }
+  if (method === 'POST' && path === '/api/task-shares/accept') return acceptTaskInvite(store,user,body.token,body.inviteId);
+  const inviteRecipients = inviteRecipientPath.exec(path);
+  if (method === 'GET' && inviteRecipients) {
+    const query = new URL(req.url,'http://localhost').searchParams.get('q');
+    return findTaskInviteRecipients(store,user,inviteRecipients[1],query);
+  }
+  const inviteCode = /^\/api\/tasks\/([\w-]+)\/invite-codes\/([\w-]+)$/.exec(path);
+  if (method === 'DELETE' && inviteCode) return revokeTaskInviteCode(store,user,inviteCode[1],inviteCode[2]);
   const share = taskSharePath.exec(path);
   if (share) {
     const [,taskId,shareId] = share;
@@ -100,13 +122,22 @@ async function route(store:Store,req:IncomingMessage,res:ServerResponse,path:str
     if (method === 'PATCH' && shareId) return updateTaskShare(store,user,taskId,shareId,body);
     if (method === 'DELETE' && shareId) return revokeTaskShare(store,user,taskId,shareId);
   }
-  const task = /^\/api\/tasks\/([\w-]+)(?:\/(comments|restore|undo))?$/.exec(path);
+  const task = /^\/api\/tasks\/([\w-]+)(?:\/(comments|restore|undo|board|board-status|folder))?$/.exec(path);
   if (task) {
     const [,id,action] = task;
     if (method === 'GET' && !action) return taskDetails(store,user.id,id);
     if (method === 'POST' && action === 'comments') return {id:await addComment(store,user.id,id,body)};
     if (method === 'POST' && action === 'restore') { await restoreTask(store,user.id,id,body.version); return {ok:true}; }
     if (method === 'POST' && action === 'undo') { await undoField(store,user.id,id,body); return {ok:true}; }
+    if (method === 'PATCH' && action === 'board') { await editTaskBoard(store,user.id,id,body); return {ok:true}; }
+    if (method === 'PATCH' && action === 'board-status') {
+      await editTask(store,user.id,id,{status:body.status,version:body.version,boardMove:true},null,true);
+      return {ok:true};
+    }
+    if (method === 'PATCH' && action === 'folder') {
+      await getTask(store,user.id,id);
+      return {folderId:await setTaskFolder(store,user.id,id,body.folderId)};
+    }
     if (method === 'PATCH' && !action) { await editTask(store,user.id,id,body); return {ok:true}; }
     if (method === 'DELETE' && !action) { await deleteTask(store,user.id,id,body.version); return {ok:true}; }
   }
@@ -128,8 +159,9 @@ export function makeApiHandler(store:Store,service:ImageService=resource,getShar
         return json(res,200,{ok:true});
       }
       if (method !== 'GET') checkOrigin(req);
+      if (method === 'GET' && inviteRecipientPath.test(path)) throttle(req,'/api/tasks/invite-recipients',150);
       if (method === 'POST' && ['/api/login','/api/demo','/api/register','/api/password/forgot','/api/password/reset',
-        '/api/email/verify','/api/email/resend','/api/profile/password','/api/profile/recovery-codes','/api/task-shares/accept',googleSetupPath].includes(path)) throttle(req,path);
+        '/api/email/verify','/api/email/resend','/api/profile/password','/api/profile/recovery-codes','/api/join','/api/task-shares/accept',googleSetupPath].includes(path)) throttle(req,path);
       if (method === 'GET' && path === '/api/auth/options') return json(res,200,googleAuthOptions(req));
       if (await handleGoogleAuth(store,req,res,path)) return;
       if (await handleRecovery(store,req,res,path)) return;

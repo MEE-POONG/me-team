@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { isDecisionStage, nextStatus, statusLabel, workflowNames } from '../shared/workflow.ts';
+import { isDecisionStage, nextStatus, statusLabel, statusOrder, workflowNames } from '../shared/workflow.ts';
+import { taskBoardColumn, taskBoardColumnIds, type BoardPlacement, type TaskBoard } from '../shared/task-board.ts';
 import type { Plan, Status } from '../shared/workflow.ts';
 import { ApiError, choice, stringField, resolvePlan, idField, noAccess, noDelete, checkVersion, canDelete,
   derivedStatus, terminal, validateFields, validateRange, fieldLabels, reversibleFields, fieldValue } from './task-validation.ts';
 import { rows, nextSeq as seq } from './mongo.ts';
 import type { Store } from './mongo.ts';
 import { taskShareAccess } from './task-shares.ts';
+import { setTaskFolder } from './task-folders.ts';
 
 export { ApiError, choice, stringField } from './task-validation.ts';
 export { statusLabel as statusNames } from '../shared/workflow.ts';
@@ -91,6 +93,13 @@ async function setAssignees(s:Store, taskId:string, ids:string[]) {
   })),opt(s));
 }
 
+async function addAssignee(s:Store, taskId:string, userId:string) {
+  const result = await rows(s,'assignments').updateOne({_id:composite(taskId,userId)},{
+    $setOnInsert:{taskId,userId,seq:seq()}
+  },{...opt(s),upsert:true});
+  return result.upsertedCount > 0;
+}
+
 type TaskAccess = 'read' | 'edit' | 'write';
 
 export async function getTask(s:Store, actorId:string, id:unknown, deleted = false, access:TaskAccess = 'read') {
@@ -149,6 +158,10 @@ async function recalculateAncestors(s:Store, workspaceId:string, id:string | nul
   while (id) {
     const task = byId.get(id);
     if (!task) break;
+    if (!task.parentId) {
+      if (structureChanged) updates.push({updateOne:{filter:{_id:id},update:{$inc:{version:1}}}});
+      break;
+    }
     const activeChildren = children.get(id) ?? [];
     const manual = activeChildren.length && terminal.has(task.manualStatus) ? 'doing' : task.manualStatus;
     const status = derivedStatus(activeChildren,manual);
@@ -187,12 +200,18 @@ export async function createTask(s:Store, actorId:string, input:Input, options:{
   if (!options.demoSeed && fields.status !== 'todo') throw new ApiError(400,'งานใหม่ต้องเริ่มที่รอดำเนินการ');
   validateRange(fields);
   const ids = parent?.shared ? [] : await checkedAssignees(s,workspaceId,input.assigneeIds ?? []);
+  const boardColumn = input.boardColumn;
+  if (boardColumn !== undefined && !parent?.board?.columns?.some(column => column.id === boardColumn)) {
+    throw new ApiError(400,'ไม่พบคอลัมน์ของงานแม่');
+  }
   const id = randomUUID();
   await rows(s,'tasks').insertOne({_id:id,id,seq:seq(),workspaceId,projectId,parentId:parent?.id ?? null,creatorId:actorId,...fields,
     manualStatus:fields.status,workflow:plan.workflow,requiresTest:Number(plan.requiresTest),version:1,
-    deletedBatch:null,deletedRoot:null,deletedAt:null,expiresAt:null},opt(s));
+    deletedBatch:null,deletedRoot:null,deletedAt:null,expiresAt:null,
+    ...(boardColumn === undefined ? {} : {boardPlacement:{column:boardColumn}})},opt(s));
   await setAssignees(s,id,ids);
   await recordEvent(s,id,actorId,'สร้างงาน');
+  if (input.folderId !== undefined && input.folderId !== null) await setTaskFolder(s,actorId,id,input.folderId);
   await recalculateAncestors(s,workspaceId,parent?.id,true);
   return id;
 }
@@ -234,7 +253,9 @@ async function transitionDecision(s:Store, task:Task, plan:Plan, target:Status |
   const rejection = target === 'rework' && isDecisionStage(task.status);
   if (!rejection && ('reviewPart' in input || 'reviewNote' in input)) throw new ApiError(400,'รายละเอียดการส่งกลับใช้เฉพาะเมื่อส่งงานกลับไปแก้ไข');
   if (!target || target === task.status) return null;
-  if (await rows(s,'tasks').findOne({parentId:task.id,deletedBatch:null},opt(s))) throw new ApiError(409,'สถานะงานแม่อัปเดตจากงานย่อย กรุณาเปลี่ยนสถานะที่งานย่อย');
+  if (task.parentId && await rows(s,'tasks').findOne({parentId:task.id,deletedBatch:null},opt(s))) {
+    throw new ApiError(409,'สถานะงานย่อยที่มีงานแตกออกไปอัปเดตตามงานด้านใน');
+  }
   if (terminal.has(task.status)) {
     if (target === 'todo') return null;
     throw new ApiError(409,'กรุณาเปิดงานกลับไปที่รอดำเนินการก่อน');
@@ -254,9 +275,10 @@ async function propagate(s:Store, task:Task, actorId:string, fields:Input, messa
   await rows(s,'history').insertMany(ids.map(id => eventDocument(id,actorId,message)),opt(s));
 }
 
-export async function editTask(s:Store, actorId:string, id:string, input:Input, undoOf:string | null = null) {
+export async function editTask(s:Store, actorId:string, id:string, input:Input, undoOf:string | null = null, fromMainBoard = false) {
   const task = await getTask(s,actorId,id,false,'write');
   checkVersion(task,input.version);
+  if (fromMainBoard && (task.parentId || task.shared)) throw noAccess();
   if (task.shared) {
     checkGuestFields(input);
     if (input.parentId != null) throw new ApiError(403,'ผู้รับเชิญไม่มีสิทธิ์เปลี่ยนงานแม่');
@@ -266,7 +288,7 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
   const fields = validateFields(input);
   validateRange({...task,...fields});
   const plan = await planChange(s,actorId,task,input);
-  const decision = await transitionDecision(s,task,plan ?? resolvePlan({},task),fields.status,input);
+  const decision = fromMainBoard ? null : await transitionDecision(s,task,plan ?? resolvePlan({},task),fields.status,input);
   if (!task.shared && 'projectId' in input) {
     const project = await checkedProject(s,task.workspaceId,input.projectId);
     fields.projectId = project?.id ?? null;
@@ -301,9 +323,13 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
     }
   }
   if (!labels.length) return;
-  const mutation = Object.keys(updates).length ? {$set:updates,$inc:{version:1}} : {$inc:{version:1}};
+  const mutation = Object.keys(updates).length ? {$set:updates,$inc:{version:1},
+    ...(fields.status && fields.status !== task.status ? {$unset:{boardPlacement:''}} : {})} : {$inc:{version:1}};
   const result = await rows(s,'tasks').updateOne({_id:id,version:task.version},mutation,opt(s));
   if (!result.matchedCount) throw new ApiError(409,'งานมีการเปลี่ยนแปลง กรุณาโหลดข้อมูลล่าสุดก่อนลองอีกครั้ง');
+  if (input.boardMove === true && !task.shared && fields.status && fields.status !== task.status) {
+    if (await addAssignee(s,id,actorId) && !labels.includes('ผู้รับผิดชอบ')) labels.push('ผู้รับผิดชอบ');
+  }
   const eventId = await recordEvent(s,id,actorId,(undoOf ? 'ย้อนคืน' : 'แก้ไข') + labels.join(', '));
   const revisions = changes.filter(([key]) => reversibleFields.has(key)).map(([field,value]) => ({
     _id:composite(eventId,field),eventId,field,beforeValue:JSON.stringify(fieldValue(field,task[field])),
@@ -313,6 +339,84 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
   if (fields.status && fields.status !== task.status) {
     await recordTransition(s,eventId,task.status,fields.status,decision);
     await recalculateAncestors(s,task.workspaceId,task.parentId);
+  }
+}
+
+export async function editTaskBoard(s:Store, actorId:string, parentId:string, input:Input) {
+  const parent = await getTask(s,actorId,parentId,false,'write');
+  const board:TaskBoard = parent.board ?? {};
+  const columns = board.columns ?? [];
+  const collection = rows(s,'tasks');
+  const columnId = input.columnId;
+  const statusColumn = statusOrder.find(status => status === columnId);
+  const customColumn = columns.find(column => column.id === columnId);
+  const visible = taskBoardColumnIds(board);
+  const activeCards = () => collection.find<{id:string;status:Status;boardPlacement?:BoardPlacement}>(
+    {parentId:parent.id,deletedBatch:null},opt(s)).sort({seq:1,_id:1}).toArray();
+  const inColumn = (cards:Awaited<ReturnType<typeof activeCards>>,id:string) => cards
+    .filter(card=>taskBoardColumn(card,visible)===id)
+    .sort((a,b)=>(a.boardPlacement?.rank ?? Infinity)-(b.boardPlacement?.rank ?? Infinity));
+  const saveOrder = async (cards:Awaited<ReturnType<typeof activeCards>>,column:string) => {
+    await collection.bulkWrite(cards.map((card,rank)=>({updateOne:{filter:{_id:card.id},
+      update:{$set:{boardPlacement:{column,rank}}}}})),opt(s));
+  };
+  if (input.action === 'delete') {
+    if (typeof columnId !== 'string' || !visible.includes(columnId)) throw new ApiError(404,'ไม่พบคอลัมน์');
+    if (visible.length <= 1) throw new ApiError(400,'บอร์ดต้องมีอย่างน้อยหนึ่งคอลัมน์');
+    const cards = await activeCards();
+    const source = inColumn(cards,columnId);
+    const destination = visible.find(id=>id===input.destinationId && id!==columnId);
+    if (source.length && !destination) throw new ApiError(400,'กรุณาเลือกคอลัมน์ปลายทางสำหรับการ์ด');
+    if (statusColumn) board.hiddenStatuses = [...(board.hiddenStatuses ?? []),statusColumn];
+    else board.columns = columns.filter(column=>column.id!==columnId);
+    await collection.updateOne({_id:parent.id},{$set:{board}},opt(s));
+    if (source.length && destination) await saveOrder([...inColumn(cards,destination),...source],destination);
+    await collection.updateMany({parentId:parent.id,'boardPlacement.column':columnId},{$unset:{boardPlacement:''}},opt(s));
+    return;
+  }
+  if (input.action === 'add' || input.action === 'rename') {
+    const title = stringField(input.title,'ชื่อคอลัมน์',80,true);
+    if (input.action === 'add') {
+      if (columns.length >= 30) throw new ApiError(400,'เพิ่มได้สูงสุด 30 คอลัมน์');
+      board.columns = [...columns,{id:randomUUID(),title}];
+    } else if (statusColumn) {
+      board.names = {...board.names,[statusColumn]:title};
+    } else if (customColumn) {
+      board.columns = columns.map(column => column.id === customColumn.id ? {...column,title} : column);
+    } else throw new ApiError(404,'ไม่พบคอลัมน์');
+    await collection.updateOne({_id:parent.id},{$set:{board}},opt(s));
+    return;
+  }
+  if (input.action !== 'place' || typeof columnId !== 'string' || !visible.includes(columnId)) throw new ApiError(400,'ตำแหน่งการ์ดไม่ถูกต้อง');
+  const taskId = idField(input.taskId);
+  const siblings = await activeCards();
+  const task = siblings.find(item => item.id === taskId);
+  if (!task) throw noAccess();
+  const fromColumn = taskBoardColumn(task,visible);
+  if (input.sourceColumnId !== undefined && input.sourceColumnId !== fromColumn) {
+    throw new ApiError(409,'การ์ดย้ายไปแล้ว กรุณาลองอีกครั้ง');
+  }
+  const lane = inColumn(siblings,columnId).filter(item=>item.id!==taskId);
+  const target = lane.findIndex(item => item.id === input.anchorId);
+  if (input.anchorId != null && target < 0) throw new ApiError(409,'ตำแหน่งการ์ดเปลี่ยนแล้ว กรุณาลองอีกครั้ง');
+  lane.splice(target < 0 ? lane.length : target + Number(input.after === true),0,task);
+  await collection.updateOne({_id:parent.id},{$inc:{boardRevision:1}},opt(s));
+  await saveOrder(lane,columnId);
+  if (fromColumn === columnId) return;
+
+  const moved = await getTask(s,actorId,taskId,false,'write');
+  const hasChildren = statusColumn && await collection.findOne({parentId:taskId,deletedBatch:null},opt(s));
+  // Placement drives this board. A standard lane also updates a leaf task's status in the rest of MeTeam.
+  const statusChanged = Boolean(statusColumn && statusColumn !== task.status && !hasChildren);
+  await collection.updateOne({_id:taskId},{
+    ...(statusChanged ? {$set:{status:statusColumn,manualStatus:statusColumn}} : {}),$inc:{version:1}
+  },opt(s));
+  const assigned = !moved.shared && await addAssignee(s,taskId,actorId);
+  const title = board.names?.[columnId] ?? customColumn?.title ?? statusLabel[statusColumn];
+  const eventId = await recordEvent(s,taskId,actorId,`ย้ายไปคอลัมน์ “${title}”${assigned ? ' และเพิ่มผู้รับผิดชอบ' : ''}`);
+  if (statusChanged && statusColumn) {
+    await recordTransition(s,eventId,task.status,statusColumn,null);
+    await recalculateAncestors(s,parent.workspaceId,parent.id);
   }
 }
 

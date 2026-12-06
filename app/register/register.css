@@ -6,7 +6,7 @@ html:root:has(.register-page) {
   display: flex;
   flex-direction: column;
   min-height: 100dvh;
-  background: #f2f8f3;
+  background: var(--rail);
   color: var(--text);
 }
 
@@ -78,7 +78,7 @@ html:root:has(.register-page) {
   padding: clamp(20px, 5vw, 36px);
   border: none;
   border-radius: 16px;
-  box-shadow: 0 5px 26px #1e4e3620;
+  box-shadow: var(--shadow);
 }
 
 .register-page .auth-card > .brand {
@@ -106,7 +106,7 @@ html:root:has(.register-page) {
 }
 
 .register-page .auth-google:not([hidden]):hover {
-  background: #f3f8f5;
+  background: var(--surface-2);
 }
 
 .register-page .auth-divider:not([hidden]) {
@@ -114,7 +114,7 @@ html:root:has(.register-page) {
   align-items: center;
   gap: 12px;
   margin: 16px 0;
-  color: #52695e;
+  color: var(--muted);
   font-size: 13px;
   text-align: center;
 }
@@ -145,14 +145,14 @@ html:root:has(.register-page) {
 .register-page .field input,
 .register-page .field textarea {
   min-height: 44px;
-  border-color: #84998d;
+  border-color: var(--login-control-border);
   border-radius: 8px;
   caret-color: var(--accent-strong);
   font-size: 16px;
 }
 
 .register-page .field input::placeholder {
-  color: #597066;
+  color: var(--muted);
   opacity: 1;
 }
 

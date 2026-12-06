@@ -14,6 +14,11 @@
   overflow: hidden;
 }
 .td-dialog[open] { display: flex; flex-direction: column; }
+@media (min-width: 601px) {
+  .td-dialog[data-subtask] { width: min(535px, calc(100vw - 40px)); }
+}
+.td-dialog[data-subtask][data-mode="detail"] .td-scroll { padding-top: 17px; }
+.td-dialog[data-subtask] .td-meta { gap: 8px 14px; padding: 10px 13px; }
 .td-dialog *, .td-dialog *::before, .td-dialog *::after { box-sizing: border-box; }
 .td-dialog::backdrop { background: rgba(16, 32, 26, .4); }
 .td-dialog :is(input, textarea, select, button) { font: inherit; }
@@ -75,9 +80,6 @@
 .td-step-list .td-step-done i { background: var(--accent); border-color: var(--accent); }
 .td-step-list li[aria-current="step"] { font-weight: 650; color: var(--accent-strong); }
 .td-step-list li[aria-current="step"] i { border: 2px solid var(--accent); }
-.td-step-actions, .td-rework-form > div { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 12px; }
-.td-rework-form { margin-top: 10px; padding: 12px; display: grid; gap: 10px; border: 1px solid var(--line); border-radius: 8px; }
-.td-rework-form > div { margin-top: 0; justify-content: flex-end; }
 .td-feedback { border-inline-start: 3px solid #c98255; margin: 9px 0; padding: 8px 10px; background: color-mix(in srgb, #ca8254 8%, var(--surface)); }
 .td-feedback h4 { font-size: 12px; margin: 0; }
 .td-feedback dl { margin: 5px 0; }

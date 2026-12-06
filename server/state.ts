@@ -2,6 +2,7 @@ import type { Document } from 'mongodb';
 import { rows, type Store } from './mongo.ts';
 import { imageUrlFor } from './image-url.ts';
 import { shareWorkspaceTypes, taskShareRoles } from './task-shares.ts';
+import { listAccountTaskInvites } from './task-invitations.ts';
 
 function groupUsers(links: Document[], key: 'taskId' | 'workspaceId') {
   const groups = new Map<string, string[]>();
@@ -43,6 +44,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
       _id: 0, id: 1, workspaceId: 1, projectId: 1, parentId: 1, creatorId: 1, title: 1,
       description: 1, status: 1, blocked: 1, priority: 1, startDate: 1, dueDate: 1, version: 1,
       expiresAt: 1, deletedRoot: 1, deletedBatch: 1, workflow: 1, requiresTest: 1, imageUrl:imageUrlFor('tasks'),
+      board: 1, boardPlacement: 1,
     },
   }).sort(byCreation).toArray();
   const inTasks = { taskId: { $in: data.map(row => row.id) } };
@@ -86,12 +88,18 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     const memberTask = {
       ...item, canEdit: true, canDelete: manages, canApprove: manages,
       canEditWorkflow: !row.parentId && row.status === 'todo' && !startedParents.has(row.id) && (role === 'owner' || row.creatorId === user.id),
-      canShare: !deletedBatch && !user.demo && manages && Boolean(row.projectId) && shareWorkspaces.has(row.workspaceId),
+      canShare: !deletedBatch && !user.demo && manages && shareWorkspaces.has(row.workspaceId),
       assigneeIds: assignments.get(row.id) ?? [],
     };
     if (!deletedBatch) tasks.push(memberTask);
     else if (manages && row.id === deletedRoot) trash.push({ ...memberTask, expiresAt, deletedCount: deletedCounts.get(deletedBatch) });
   }
   trash.sort((a, b) => b.expiresAt.localeCompare(a.expiresAt));
-  return { user, workspaces, projects, people, tasks, trash };
+  const taskFolders = await rows(store,'task_folders').find({userId:user.id},{
+    ...options,projection:{_id:0,id:1,name:1},
+  }).sort({seq:-1}).toArray();
+  const folderLinks = await rows(store,'task_folder_links').find({userId:user.id,taskId:{$in:tasks.map(task=>task.id)}},options).toArray();
+  const taskFolderIds = Object.fromEntries(folderLinks.map(link=>[link.taskId,link.folderId]));
+  const taskInvites = user.demo ? [] : await listAccountTaskInvites(store,user.id);
+  return { user, workspaces, projects, people, tasks, trash, taskFolders, taskFolderIds, taskInvites };
 }

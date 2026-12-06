@@ -3,6 +3,7 @@ import { planFields, handlePlanFieldChange } from './plan-fields';
 import { entityImageSrc, imageEditor, saveEntityImage, validateImageSelection, type ImageEntity } from './entity-image';
 import type { Project, Workspace } from './types';
 import { usernameHint, usernamePattern } from '../shared/account';
+import { taskBoardColumn, taskBoardColumnIds } from '../shared/task-board';
 
 let context;
 let modal: HTMLDialogElement | null;
@@ -22,7 +23,7 @@ type EditValues = Record<string,string | boolean>;
 const savedValues = new WeakMap<HTMLFormElement,EditValues>();
 function editValues(form: HTMLFormElement): EditValues {
   const data=new FormData(form);
-  if(form.dataset.form==='project-plan')return {workflow:String(data.get('workflow')),requiresTest:data.has('requiresTest')};
+  if(form.dataset.form==='project-plan')return {workflow:String(data.get('workflow')),requiresTest:data.get('requiresTest')==='true'};
   if(form.dataset.form==='profile'){
     const username=String(data.get('username') ?? '').trim();
     return {name:String(data.get('name') ?? '').trim(),bio:String(data.get('bio') ?? '').trim(),...(username?{username}:{})};
@@ -91,7 +92,7 @@ async function createWithImage(form: HTMLFormElement, data: Record<string,FormDa
   const noun = project ? 'โปรเจกต์' : form.dataset.form==='team' ? 'ทีม' : 'พื้นที่ทำงาน';
   const kind = project ? 'projects' : 'workspaces';
   if (!form.dataset.createdId) {
-    const payload = project ? { workspaceId:context.workspace().id,...data,requiresTest:data.requiresTest==='on' } :
+    const payload = project ? { workspaceId:context.workspace().id,...data,requiresTest:data.requiresTest==='true' } :
       form.dataset.form==='team' ? { ...data,type:'group' } : data;
     const {id}=await api('/api/'+kind,'POST',payload);
     form.dataset.createdId=id;
@@ -175,17 +176,51 @@ function panel(type) {
     if(!project)return;
     return content('ตั้งค่าโปรเจกต์',`<form data-form="project-plan" data-id="${esc(project.id)}"><p class="form-help plan-note">แผนเริ่มต้นสำหรับงานที่สร้างใหม่ใน ${esc(project.name)} ผู้สร้างงานเลือกแผนเฉพาะงานได้</p>${planFields(project.workflow,project.requiresTest)}${imageEditor('ภาพปกโปรเจกต์',entityImageSrc('projects',project.id,project.imageUrl))}${footer('บันทึกโปรเจกต์')}</form>`);
   }
-  if(type==='join')return content('เข้าร่วมกลุ่ม',`<form data-form="join">${input('รหัสเชิญจากเจ้าของกลุ่ม','token','required maxlength="128" spellcheck="false" autocomplete="off" autofocus')}${footer('เข้าร่วมกลุ่ม')}</form>`);
+  if(type==='join')return content('ใช้รหัสเชิญ',`<form data-form="join">${input('รหัสเชิญ','token','required maxlength="128" spellcheck="false" autocomplete="off" autofocus')}${footer('เข้าร่วม')}</form>`);
   if(type==='filters')return content('ตัวกรองงาน',`<form data-form="filters"><label class="field">สถานะ<select name="status">${options({'':'ทุกสถานะ',...statusLabel},ui.status)}</select></label><label class="field">ความสำคัญ<select name="priority">${options({'':'ทุกระดับ',...priorityLabel},ui.priority)}</select></label><div class="form-footer"><button type="button" class="secondary" data-clear>ล้างตัวกรอง</button><button class="primary" type="submit">แสดงงาน</button></div></form>`);
 }
-export function showDialog(type) {
-  if(!['account','settings','workspaces','workspace','team','team-settings','profile','project','project-plan','join','filters','members'].includes(type))return;
+export function showDialog(type, itemId?: string) {
+  if(!['account','settings','workspaces','workspace','team','team-settings','profile','project','project-plan','join','filters','members','task-folder-create','task-folder-move','task-folder-manage','task-board-column-delete'].includes(type))return;
+  const task = type==='task-folder-move' ? context.state().tasks.find(item=>item.id===itemId) : null;
+  const folder = type==='task-folder-manage' ? context.state().taskFolders?.find(item=>item.id===itemId) : null;
+  const boardParent = type==='task-board-column-delete' ? context.boardTask() : null;
+  const columnName = boardParent ? boardParent.board?.names?.[itemId] ?? boardParent.board?.columns?.find(column=>column.id===itemId)?.title ?? statusLabel[itemId] : null;
+  if(type==='task-folder-move' && !task) return;
+  if(type==='task-folder-manage' && !folder) return;
+  if(type==='task-board-column-delete' && !columnName) return;
   closeDialog();
   const el=document.createElement('dialog');
   modal=el;
   el.className='app-dialog';
   document.body.append(el);
-  panel(type);
+  if(columnName){
+    const board = boardParent.board ?? {};
+    const ids = taskBoardColumnIds(board);
+    const count = context.state().tasks.filter(task=>task.parentId===boardParent.id && taskBoardColumn(task,ids)===itemId).length;
+    const destinations = ids.filter(id=>id!==itemId).map(id=>{
+      const name = board.names?.[id] ?? board.columns?.find(column=>column.id===id)?.title ?? statusLabel[id];
+      return `<option value="${esc(id)}">${esc(name)}</option>`;
+    }).join('');
+    content('ลบคอลัมน์',`<p>ลบคอลัมน์ <strong>${esc(columnName)}</strong> หรือไม่?</p>
+      <form data-form="task-board-column-delete" data-id="${esc(boardParent.id)}" data-column-id="${esc(itemId)}">
+        ${count ? `<p class="form-help">การ์ด ${count} ใบจะย้ายไปคอลัมน์ที่เลือกและคงสถานะเดิม</p>
+          <label class="field">ย้ายการ์ดไปที่<select name="destinationId" required autofocus><option value="">เลือกคอลัมน์ปลายทาง</option>${destinations}</select></label>` : ''}
+        ${footer(count ? 'ย้ายการ์ดและลบคอลัมน์' : 'ลบคอลัมน์')}</form>`);
+  } else if(type==='task-folder-create'){
+    content('สร้างโฟลเดอร์',`<form data-form="task-folder-create">${input('ชื่อโฟลเดอร์','name','required maxlength="80" autofocus')}${footer('สร้างโฟลเดอร์')}</form>`);
+  } else if(folder){
+    content('จัดการโฟลเดอร์',`<form data-form="task-folder-rename" data-id="${esc(folder.id)}">
+      ${input('ชื่อโฟลเดอร์','name',`required maxlength="80" autofocus value="${esc(folder.name)}"`)}
+      ${footer('บันทึกชื่อ')}</form>
+      <div class="dialog-actions"><button type="button" class="text-btn danger" data-confirm-folder-delete>${icon('trash-2',16)}ลบโฟลเดอร์</button></div>`);
+  } else if(task){
+    const state=context.state();
+    const selected=state.taskFolderIds?.[task.id] ?? '';
+    const destinations=Object.fromEntries([['','ไม่มีโฟลเดอร์'],...(state.taskFolders ?? []).map(folder=>[folder.id,folder.name])]);
+    content('ย้ายงานเข้าโฟลเดอร์',`<p class="form-help">${esc(task.title)}</p><form data-form="task-folder-move" data-id="${esc(task.id)}">
+      <label class="field">โฟลเดอร์<select name="folderId" autofocus>${options(destinations,selected)}</select></label>${footer('บันทึก')}
+    </form>`);
+  } else panel(type);
   el.setAttribute('aria-label',el.querySelector('h2').textContent);
   el.showModal();
   el.addEventListener('change',handlePlanFieldChange);
@@ -200,6 +235,12 @@ export function showDialog(type) {
     if(b.form && b.type==='submit')return;
     try {
       if('close' in d){el.close();return;}
+      if('confirmFolderDelete' in d && folder){
+        content('ลบโฟลเดอร์',`<p>ลบโฟลเดอร์ <strong>${esc(folder.name)}</strong> หรือไม่? งานในโฟลเดอร์จะกลับไปอยู่ในรายการรวม</p>
+          <form data-form="task-folder-delete" data-id="${esc(folder.id)}">${footer('ลบโฟลเดอร์')}</form>`);
+        el.querySelector<HTMLElement>('[data-close]')?.focus();
+        return;
+      }
       if('openCreated' in d){await openCreated(b.form);return;}
       if(d.person){
         const person=context.state().people.find(p=>p.id===d.person);
@@ -254,11 +295,44 @@ export function showDialog(type) {
     try{
       await validateImageSelection(f);
       switch(f.dataset.form){
+        case 'task-folder-create': {
+          if (!f.dataset.createdId) {
+            const result=await api<{id:string}>('/api/task-folders','POST',data);
+            f.dataset.createdId=result.id;
+          }
+          await context.refresh();
+          if(el.open){el.close();context.selectTaskFolder(f.dataset.createdId);}
+          context.toast('สร้างโฟลเดอร์แล้ว');
+          break;
+        }
+        case 'task-folder-move':
+          await api('/api/tasks/'+encodeURIComponent(f.dataset.id)+'/folder','PATCH',{folderId:data.folderId || null});
+          await context.refresh();el.close();context.toast(data.folderId?'ย้ายงานเข้าโฟลเดอร์แล้ว':'นำงานออกจากโฟลเดอร์แล้ว');break;
+        case 'task-folder-rename':
+          await api('/api/task-folders/'+encodeURIComponent(f.dataset.id),'PATCH',{name:data.name});
+          await context.refresh();el.close();context.toast('เปลี่ยนชื่อโฟลเดอร์แล้ว');break;
+        case 'task-folder-delete':
+          if (!f.dataset.deleted) {
+            await api('/api/task-folders/'+encodeURIComponent(f.dataset.id),'DELETE');
+            f.dataset.deleted='1';
+          }
+          await context.refresh();el.close();context.toast('ลบโฟลเดอร์แล้ว งานกลับไปอยู่ในรายการรวม');break;
+        case 'task-board-column-delete':
+          if (!f.dataset.deleted) {
+            await api('/api/tasks/'+encodeURIComponent(f.dataset.id)+'/board','PATCH',{action:'delete',columnId:f.dataset.columnId,destinationId:data.destinationId});
+            f.dataset.deleted='1';
+          }
+          await context.refresh();el.close();context.toast('ลบคอลัมน์แล้ว');break;
         case 'filters':
           Object.assign(context.ui,{status:data.status,priority:data.priority,metric:''});el.close();context.render();break;
         case 'join': {
           const result=await api('/api/join','POST',data);
-          await context.refresh();context.switchWorkspace(result.id);break;
+          await context.refresh();
+          if(result.taskId){
+            context.openSharedBoard(result.taskId);
+            context.toast('เข้าร่วมงานแล้ว');
+          } else context.switchWorkspace(result.id);
+          break;
         }
         case 'workspace':
         case 'team':

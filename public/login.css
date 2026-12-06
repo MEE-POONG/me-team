@@ -1,13 +1,16 @@
-.login-page {
+.login-page,.register-page {
   --surface: #fff;
-  --text: #111619;
-  --muted: #505958;
-  --line: #ccd4d0;
-  --accent: #087444;
-  --accent-soft: #d9f2e2;
-  --accent-strong: #00643a;
-  --primary: #00683e;
-  --login-control-border: #84908a;
+  --text: #172741;
+  --muted: #53657f;
+  --line: #dae4f2;
+  --accent: #2155d6;
+  --accent-soft: #e4edff;
+  --accent-strong: #1744b0;
+  --primary: #2155d6;
+  --login-control-border: #8294b0;
+}
+
+.login-page {
   color-scheme: light;
   position: relative;
   display: grid;
@@ -23,7 +26,15 @@
 }
 
 .login-visual {
-  background: #05452f url('/login-folds.webp') center / cover no-repeat;
+  background: #103376;
+}
+
+.login-visual::before {
+  content: "";
+  display: block;
+  height: 100%;
+  background: url('/login-folds.webp') center / cover no-repeat;
+  filter: hue-rotate(75deg) saturate(1.2);
 }
 
 .login-page .login-brand {
@@ -89,7 +100,7 @@
 }
 
 .login-page .field input::placeholder {
-  color: #5e6866;
+  color: var(--muted);
   opacity: 1;
 }
 
@@ -145,7 +156,7 @@
 
 .login-password-toggle:hover,
 .login-password-toggle[aria-pressed="true"] {
-  background: #eef5f0;
+  background: var(--accent-soft);
   color: var(--accent-strong);
 }
 
@@ -213,7 +224,7 @@
 }
 
 .login-page .auth-google:not([hidden]):hover {
-  background: #f1f7f3;
+  background: #f3f7fe;
 }
 
 .login-page .auth-google img {
