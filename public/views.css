@@ -201,8 +201,7 @@
 
 .mt-board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(235px, 27%); align-items: start; gap: 12px; overflow-x: auto; padding: 1px 1px 12px; scrollbar-width: thin; }
 .mt-column { min-height: 160px; background: color-mix(in srgb, var(--status-color) 4%, var(--surface-2)); border: 1px solid var(--line); border-radius: 11px; padding: 11px; }
-.mt-board-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
-.mt-board-toolbar h2 { margin: 0; font-size: 17px; font-weight: 650; }
+.mt-board-toolbar { display: flex; justify-content: flex-end; margin-bottom: 12px; }
 .mt-board-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .mt-board-tools .mt-column-editor summary { gap: 6px; padding: 5px 9px; min-height: 34px; font-size: 12px; }
 .mt-board-tools .mt-column-editor summary { border: 1px solid var(--line); border-radius: 7px; background: var(--surface); }

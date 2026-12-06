@@ -250,11 +250,8 @@ function board(env: ViewEnv) {
   const visible = env.taskBoard ? env.visibleBoardIds.map(id=>({
     id,title:env.taskBoard?.names?.[id] ?? statusLabel[id] ?? custom.find(column=>column.id===id)?.title ?? id,
   })) : columns;
-  const tools = env.taskBoard ? `<div class="mt-board-toolbar">
-    <h2>บอร์ดงานย่อย</h2>
-    <div class="mt-board-tools">
-      ${env.onBoardChange ? columnEditor() : ''}
-    </div>
+  const tools = env.taskBoard && env.onBoardChange ? `<div class="mt-board-toolbar">
+    <div class="mt-board-tools">${columnEditor()}</div>
   </div>` : '';
   return `${tools}<div class="mt-board${env.taskBoard ? ' mt-subtask-board' : ''}"${env.taskBoard ? ' id="task-board-columns"' : ''} aria-label="บอร์ดงาน">${visible.map(column => {
     const {id,title} = column;
@@ -330,7 +327,9 @@ function calendar(env: ViewEnv) {
   const cells = Array.from({ length: cellCount }, (_, i) => {
     const date = new Date(year, month, i + 1 - offset), key = dateKey(date);
     const tasks = events.get(key) || [];
-    return `<div class="mt-day${date.getMonth() !== month ? ' mt-off-month' : ''}${key === today ? ' mt-today' : ''}"><button type="button" class="mt-day-number" data-action="create" data-date="${key}" aria-label="เพิ่มงาน ${esc(longDay.format(date))}">${date.getDate()}</button>${tasks.slice(0, 3).map(t => taskEvent(t, env)).join('')}${tasks.length > 3 ? `<details><summary>อีก ${tasks.length - 3} งาน</summary>${tasks.slice(3).map(t => taskEvent(t, env)).join('')}</details>` : ''}</div>`;
+    const dayNumber = env.canCreate === false ? `<span class="mt-day-number">${date.getDate()}</span>`
+      : `<button type="button" class="mt-day-number" data-action="create" data-date="${key}" aria-label="เพิ่มงาน ${esc(longDay.format(date))}">${date.getDate()}</button>`;
+    return `<div class="mt-day${date.getMonth() !== month ? ' mt-off-month' : ''}${key === today ? ' mt-today' : ''}">${dayNumber}${tasks.slice(0, 3).map(t => taskEvent(t, env)).join('')}${tasks.length > 3 ? `<details><summary>อีก ${tasks.length - 3} งาน</summary>${tasks.slice(3).map(t => taskEvent(t, env)).join('')}</details>` : ''}</div>`;
   }).join('');
   return `<section class="mt-calendar"><header class="mt-view-head"><h3>${esc(monthLabel.format(calendarMonth))}</h3><div class="mt-month-nav">${actionIcon('prev-month', 'เดือนก่อนหน้า', 'chevron-left')}<button type="button" class="mt-today-btn" data-action="this-month">วันนี้</button>${actionIcon('next-month', 'เดือนถัดไป', 'chevron-right')}</div></header><div class="mt-cal-scroll"><div class="mt-cal-grid">${weekDays.map(day => `<span class="mt-week-day">${day}</span>`).join('')}${cells}</div></div></section>${unscheduled(undated, env)}`;
 }
