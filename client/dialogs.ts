@@ -174,7 +174,36 @@ function panel(type) {
   if(type==='project-plan'){
     const project:Project = context.state().projects.find(p=>p.id===ui.projectId);
     if(!project)return;
-    return content('ตั้งค่าโปรเจกต์',`<form data-form="project-plan" data-id="${esc(project.id)}"><p class="form-help plan-note">แผนเริ่มต้นสำหรับงานที่สร้างใหม่ใน ${esc(project.name)} ผู้สร้างงานเลือกแผนเฉพาะงานได้</p>${planFields(project.workflow,project.requiresTest)}${imageEditor('ภาพปกโปรเจกต์',entityImageSrc('projects',project.id,project.imageUrl))}${footer('บันทึกโปรเจกต์')}</form>`);
+    return content('ตั้งค่าโปรเจกต์',`<form data-form="project-plan" data-id="${esc(project.id)}"><p class="form-help plan-note">แผนเริ่มต้นสำหรับงานที่สร้างใหม่ใน ${esc(project.name)} ผู้สร้างงานเลือกแผนเฉพาะงานได้</p>${planFields(project.workflow,project.requiresTest)}${imageEditor('ภาพปกโปรเจกต์',entityImageSrc('projects',project.id,project.imageUrl))}${footer('บันทึกโปรเจกต์')}</form>
+      <div class="dialog-actions"><button type="button" class="secondary" data-panel="project-members">${icon('users',16)}สมาชิกโปรเจกต์</button>
+      ${user.demo?'':`<button type="button" class="secondary" data-panel="project-move">${icon('arrow-right',16)}ย้ายโปรเจกต์</button>`}</div>`);
+  }
+  if(type==='project-members'){
+    const state=context.state(), ws:Workspace=context.workspace();
+    const project:Project = state.projects.find(p=>p.id===ui.projectId && p.workspaceId===ws.id);
+    if (!project || ws.role!=='owner') return;
+    const people = state.people.filter(p=>ws.memberIds.includes(p.id));
+    const members = people.filter(p=>project.memberIds.includes(p.id));
+    const available = people.filter(p=>!project.memberIds.includes(p.id));
+    return content('สมาชิกโปรเจกต์',`<p class="form-help">เลือกผู้รับผิดชอบการ์ดได้จากสมาชิกโปรเจกต์ เมื่อนำสมาชิกออก ระบบจะนำชื่อออกจากงานที่มอบหมายในโปรเจกต์นี้ด้วย</p>
+      <div class="picker-list">${members.map(person=>`<div class="pick-row">${avatar(person)}<span class="row-text">${esc(person.name)}</span>
+        <form data-form="project-member" data-id="${esc(project.id)}"><input type="hidden" name="action" value="remove"><input type="hidden" name="userId" value="${esc(person.id)}">
+          <button type="submit" class="text-btn danger" aria-label="นำ ${esc(person.name)} ออกจากโปรเจกต์">นำออก</button></form></div>`).join('') || '<p class="form-help">ยังไม่มีสมาชิกโปรเจกต์</p>'}</div>
+      ${available.length ? `<form data-form="project-member" data-id="${esc(project.id)}"><input type="hidden" name="action" value="add">
+        <label class="field">เพิ่มสมาชิกจากพื้นที่ทำงาน<select name="userId" required><option value="">เลือกสมาชิก</option>
+        ${available.map(person=>`<option value="${esc(person.id)}">${esc(person.name)}</option>`).join('')}</select></label><button class="primary" type="submit">เพิ่มสมาชิก</button></form>` : ''}
+      <p class="form-error" data-error role="alert"></p>`);
+  }
+  if(type==='project-move'){
+    const project:Project = context.state().projects.find(p=>p.id===ui.projectId);
+    const source:Workspace = context.workspace();
+    if (!project || source.role!=='owner' || user.demo) return;
+    const destinations = context.state().workspaces.filter((w:Workspace)=>w.role==='owner' && w.id!==source.id && (w.type==='organization' || source.type==='organization'));
+    return content('ย้ายโปรเจกต์',destinations.length ? `<form data-form="project-move-preview" data-id="${esc(project.id)}">
+      <p class="form-help">ย้าย ${esc(project.name)} จาก ${esc(source.name)} พร้อมงาน งานย่อย และเช็กลิสต์</p>
+      <label class="field">พื้นที่ปลายทาง<select name="destinationId" required autofocus><option value="">เลือกพื้นที่</option>
+      ${destinations.map((w:Workspace)=>`<option value="${esc(w.id)}">${esc(w.name)} · ${wsLabel[w.type]}</option>`).join('')}</select></label>
+      ${footer('ตรวจสอบก่อนย้าย')}</form>` : '<p>ยังไม่มีพื้นที่ปลายทางที่ย้ายได้ คุณต้องเป็นเจ้าของทั้งสองพื้นที่ และอย่างน้อยหนึ่งพื้นที่ต้องเป็นพื้นที่บริษัท</p>');
   }
   if(type==='join')return content('ใช้รหัสเชิญ',`<form data-form="join">${input('รหัสเชิญ','token','required maxlength="128" spellcheck="false" autocomplete="off" autofocus')}${footer('เข้าร่วม')}</form>`);
   if(type==='filters')return content('ตัวกรองงาน',`<form data-form="filters"><label class="field">สถานะ<select name="status">${options({'':'ทุกสถานะ',...statusLabel},ui.status)}</select></label><label class="field">ความสำคัญ<select name="priority">${options({'':'ทุกระดับ',...priorityLabel},ui.priority)}</select></label><div class="form-footer"><button type="button" class="secondary" data-clear>ล้างตัวกรอง</button><button class="primary" type="submit">แสดงงาน</button></div></form>`);
@@ -295,6 +324,39 @@ export function showDialog(type, itemId?: string) {
     try{
       await validateImageSelection(f);
       switch(f.dataset.form){
+        case 'project-member':
+          if(data.action==='remove' && !window.confirm('นำสมาชิกออกจากโปรเจกต์และจากงานที่มอบหมายให้คนนี้หรือไม่?')) break;
+          await api('/api/projects/'+encodeURIComponent(f.dataset.id)+'/members','PATCH',data);
+          await context.refresh();
+          if(el.open)panel('project-members');
+          context.toast(data.action==='add'?'เพิ่มสมาชิกโปรเจกต์แล้ว':'นำสมาชิกออกจากโปรเจกต์แล้ว');
+          break;
+        case 'project-move-preview': {
+          const destination:Workspace = context.state().workspaces.find(w=>w.id===data.destinationId);
+          const {review,tasks,subtasks,removedAssignees,removedAssignments,revokedShares} = await api<{
+            review:string;tasks:number;subtasks:number;removedAssignees:string[];removedAssignments:number;revokedShares:number
+          }>('/api/projects/'+encodeURIComponent(f.dataset.id)+'/move','POST',data);
+          if (!el.open) return;
+          content('ยืนยันย้ายโปรเจกต์',`<form data-form="project-move-confirm" data-id="${esc(f.dataset.id)}">
+            <input type="hidden" name="destinationId" value="${esc(destination.id)}"><input type="hidden" name="review" value="${esc(review)}">
+            <p>ย้ายไป <strong>${esc(destination.name)}</strong> พร้อมงานหลัก ${tasks} งาน งานย่อย ${subtasks} งาน และเช็กลิสต์ทั้งหมด</p>
+            <p class="form-help">สมาชิกพื้นที่ปลายทางจะเข้าถึงโปรเจกต์นี้ตามสิทธิ์ของพื้นที่</p>
+            ${removedAssignments ? `<p class="form-help">นำผู้รับผิดชอบที่อยู่นอกพื้นที่ปลายทางออกจากงาน ${removedAssignments} การมอบหมาย${removedAssignees.length ? ` (${esc(removedAssignees.join(', '))})` : ''}</p>` : ''}
+            ${revokedShares ? `<p class="form-help">ยกเลิกสิทธิ์แชร์และคำเชิญเดิมรวม ${revokedShares} รายการ</p>` : ''}
+            ${footer('ยืนยันการย้าย')}<button type="button" class="text-btn" data-panel="project-move">เลือกพื้นที่อีกครั้ง</button></form>`);
+          el.setAttribute('aria-label','ยืนยันย้ายโปรเจกต์');
+          el.querySelector<HTMLElement>('[data-close]')?.focus();
+          break;
+        }
+        case 'project-move-confirm': {
+          const projectId=f.dataset.id;
+          await api('/api/projects/'+encodeURIComponent(projectId)+'/move','POST',data);
+          await context.refresh();
+          context.switchWorkspace(data.destinationId);
+          context.navigate('project',projectId);
+          context.toast('ย้ายโปรเจกต์แล้ว');
+          break;
+        }
         case 'task-folder-create': {
           if (!f.dataset.createdId) {
             const result=await api<{id:string}>('/api/task-folders','POST',data);

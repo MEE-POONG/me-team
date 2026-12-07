@@ -166,6 +166,17 @@ function folderAction(task: Task, env: ViewEnv) {
   const label = esc('ย้ายงานเข้าโฟลเดอร์ · '+task.title);
   return `<button type="button" class="mt-icon-button mt-folder-action" data-action="move-to-folder" data-id="${esc(task.id)}" aria-label="${label}" title="${label}">${icon('folder',16)}</button>`;
 }
+function checklistProgress(task:Task) {
+  const progress = task.checklistProgress;
+  if (!progress?.total) return '';
+  const {done,total} = progress;
+  const percent = Math.floor(100*done/total);
+  return `<span class="mt-checklist-progress">
+    <span class="mt-checklist-progress-label"><span>เช็กลิสต์ · ${done}/${total}</span><strong>${percent}%</strong></span>
+    <progress aria-label="เช็กลิสต์ที่ทำเสร็จ" value="${done}" max="${total}"></progress>
+  </span>`;
+}
+
 function taskCard(task: Task, env: ViewEnv, progress?: {total:number,done:number}) {
   const project = env.showProject && task.projectId ? projectTag(task, env) : '';
   const folder = env.folderNames?.get(env.taskFolderIds?.[task.id]);
@@ -183,6 +194,7 @@ function taskCard(task: Task, env: ViewEnv, progress?: {total:number,done:number
       <div><span>งานย่อยเสร็จแล้ว</span><span>${progress.done}/${progress.total}</span></div>
       <progress aria-label="งานย่อยเสร็จแล้ว" value="${progress.done}" max="${progress.total}"></progress>
     </div>` : ''}
+    ${checklistProgress(task)}
     <div class="mt-list-card-foot">
       <div class="mt-list-card-meta">${task.dueDate ? `<span class="mt-list-card-due">${icon('calendar', 13)}${due(task, env)}</span>` : ''}${priority(task)}</div>
       ${avatars(task, env)}
@@ -296,6 +308,7 @@ function boardCard(task: Task, env: ViewEnv) {
     <button type="button" class="mt-board-open"${canPlace ? ` draggable="true" data-drag="${id}"` : ''} data-action="open" data-id="${id}">
       ${taskCover(task,'mt-card-cover')}<span class="mt-card-tags">${env.showProject && task.projectId ? projectTag(task, env) : ''}${priority(task)}</span>
       <span><strong>${title}${task.blocked ? ' <span class="mt-blocked" title="ติดปัญหา">!</span>' : ''}</strong>${workspaceRef(task, env)}</span>
+      ${checklistProgress(task)}
       <span class="mt-card-foot">${avatars(task, env)}${task.dueDate ? `<span>${icon('calendar', 13)}${due(task, env)}</span>` : ''}</span>
     </button>
     ${canPlace && env.taskBoard ? `<span class="mt-touch-grip" data-touch-drag="${id}" title="ลากเพื่อย้ายงาน">${icon('grip-vertical',19)}</span>` : ''}

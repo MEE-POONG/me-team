@@ -11,6 +11,7 @@ export interface Workspace {
 }
 export interface Project extends Plan {
   id: string; workspaceId: string; name: string; color: string; imageUrl?: string;
+  memberIds: string[];
 }
 export interface Task extends Plan {
   id: string; workspaceId: string; projectId: string | null; parentId: string | null;
@@ -22,6 +23,7 @@ export interface Task extends Plan {
   canEditWorkflow: boolean; commentCount: number; imageUrl?: string;
   board?: import('../shared/task-board').TaskBoard;
   boardPlacement?: import('../shared/task-board').BoardPlacement;
+  checklistProgress?: {total:number;done:number};
 }
 export interface TrashedTask extends Task {expiresAt:string; deletedCount:number}
 export interface TaskFolder {id:string; name:string}

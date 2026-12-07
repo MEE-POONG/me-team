@@ -170,6 +170,9 @@ test('personal task boards support account and single-use code invitations scope
   assert.equal(item.done,false);
   await owner.call('PATCH',checklist,{action:'toggle',itemId:item.id,done:true});
   assert.deepEqual((await byCode.call('GET','tasks/'+child)).checklist,[{...item,done:true}]);
+  const sharedCard = (await byCode.state()).tasks.find(task=>task.id===child);
+  assert.deepEqual(sharedCard.checklistProgress,{total:1,done:1});
+  assert.equal(sharedCard.checklist,undefined);
   await byName.call('PATCH',checklist,{action:'remove',itemId:item.id});
   assert.deepEqual((await owner.call('GET','tasks/'+child)).checklist,[]);
   await outsider.call('POST','join',{token:code},400);
@@ -211,6 +214,83 @@ test('task email invite can be accepted after registration and failed delivery c
   await guest.register(email);
   assert.deepEqual(await guest.call('POST','task-shares/accept',{token}),{taskId});
   assert.equal((await guest.state()).tasks[0].canEdit,true);
+});
+
+test('project members are eligible for assignments and confirm before taking a card', async t => {
+  const createClient = await fixture(t);
+  const owner = createClient(), member = createClient();
+  await owner.register('project-card-owner@example.test');
+  const {id:userId} = await member.register('project-card-member@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีม'},201);
+  const {token} = await owner.call('POST','workspaces/'+workspaceId+'/invites');
+  await member.call('POST','join',{token});
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์'},201);
+  const members = 'projects/'+projectId+'/members';
+  const {id:parentId} = await owner.call('POST','tasks',{workspaceId,projectId,title:'งานหลัก'},201);
+  const child = {workspaceId,parentId,title:'งานย่อย'};
+  await owner.call('POST','tasks',{...child,assigneeIds:[userId]},400);
+  const {id} = await owner.call('POST','tasks',child,201);
+  const board = 'tasks/'+parentId+'/board';
+  const move = {action:'place',taskId:id,sourceColumnId:'todo',columnId:'doing'};
+  await member.call('PATCH',board,{...move,confirmResponsibility:true},403);
+  await member.call('PATCH',members,{action:'add',userId},403);
+  await owner.call('PATCH',members,{action:'add',userId});
+  const read = async () => (await owner.state()).tasks.find(task=>task.id===id);
+  await member.call('PATCH',board,move,409);
+  assert.equal((await read()).status,'todo');
+  assert.deepEqual((await read()).assigneeIds,[]);
+  await member.call('PATCH',board,{...move,confirmResponsibility:true});
+  assert.equal((await read()).status,'doing');
+  assert.deepEqual((await read()).assigneeIds,[userId]);
+  await member.call('PATCH',board,{...move,sourceColumnId:'doing',columnId:'done'});
+  await owner.call('PATCH',members,{action:'remove',userId});
+  assert.equal((await read()).status,'done');
+  assert.deepEqual((await read()).assigneeIds,[]);
+  assert.ok(!(await owner.state()).projects.find(project=>project.id===projectId).memberIds.includes(userId));
+});
+
+test('project moves into and out of an organization preserve nested work and checklists', async t => {
+  const createClient = await fixture(t);
+  const owner = createClient(), member = createClient();
+  const {id:ownerId} = await owner.register('project-move-owner@example.test');
+  const {id:memberId} = await member.register('project-move-member@example.test');
+  const {id:group} = await owner.call('POST','workspaces',{type:'group',name:'ทีม'},201);
+  const {id:company} = await owner.call('POST','workspaces',{type:'organization',name:'บริษัท'},201);
+  const {token} = await owner.call('POST','workspaces/'+group+'/invites');
+  await member.call('POST','join',{token});
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId:group,name:'โปรเจกต์'},201);
+  await owner.call('PATCH','projects/'+projectId+'/members',{action:'add',userId:memberId});
+  const {id:root} = await owner.call('POST','tasks',{workspaceId:group,projectId,title:'งานหลัก',assigneeIds:[ownerId,memberId]},201);
+  const {id:child} = await owner.call('POST','tasks',{workspaceId:group,parentId:root,title:'งานย่อย'},201);
+  const {id:grandchild} = await owner.call('POST','tasks',{workspaceId:group,parentId:child,title:'งานย่อยชั้นสอง'},201);
+  const {checklist:[item]} = await owner.call('PATCH','tasks/'+grandchild+'/checklist',{action:'add',title:'ตรวจเอกสาร'});
+  await owner.call('PATCH','tasks/'+grandchild+'/checklist',{action:'toggle',itemId:item.id,done:true});
+  const move = 'projects/'+projectId+'/move';
+  await member.call('POST',move,{destinationId:company},404);
+  const {review:stale} = await owner.call('POST',move,{destinationId:company});
+  const {code} = await owner.call('POST','tasks/'+root+'/shares',{role:'view',delivery:'code'});
+  await owner.call('POST',move,{destinationId:company,review:stale},409);
+  const preview = await owner.call('POST',move,{destinationId:company});
+  assert.equal(preview.tasks,1);
+  assert.equal(preview.subtasks,2);
+  assert.equal(preview.removedAssignments,1);
+  assert.equal(preview.revokedShares,1);
+  await owner.call('POST',move,{destinationId:company,review:preview.review});
+  const verify = async destination => {
+    const state = await owner.state();
+    assert.equal(state.projects.find(project=>project.id===projectId).workspaceId,destination);
+    const moved = [root,child,grandchild].map(id=>state.tasks.find(task=>task.id===id));
+    assert.ok(moved.every(task=>task.workspaceId===destination && task.projectId===projectId));
+    assert.deepEqual(moved.map(task=>task.parentId),[null,root,child]);
+    assert.deepEqual(moved[0].assigneeIds,[ownerId]);
+    assert.deepEqual((await owner.call('GET','tasks/'+grandchild)).checklist,[{...item,done:true}]);
+  };
+  await verify(company);
+  await member.call('GET','tasks/'+root,undefined,404);
+  const back = await owner.call('POST',move,{destinationId:group});
+  await owner.call('POST',move,{destinationId:group,review:back.review});
+  await verify(group);
+  await member.call('POST','join',{token:code},400);
 });
 
 test('profile updates, password rotation and team membership work across independent sessions', async t => {
@@ -402,7 +482,7 @@ test('deleting a subtask board column keeps its cards and their workflow status'
   const remaining = taskBoardColumnIds((await parent()).board);
   assert.deepEqual(remaining,['doing','done']);
   assert.equal(taskBoardColumn(await child(),remaining),'doing');
-  await owner.call('PATCH',path,{action:'place',columnId:'doing',taskId:id});
+  await owner.call('PATCH',path,{action:'place',columnId:'doing',taskId:id,confirmResponsibility:true});
   assert.equal((await child()).status,'todo');
   await owner.call('PATCH',path,{action:'delete',columnId:'done'});
   await owner.call('PATCH',path,{action:'delete',columnId:'doing'},400);
@@ -420,7 +500,7 @@ test('main board moves bypass workflow steps without modifying subtasks', async 
   await owner.call('PATCH','tasks/'+childId+'/board-status',{version:child.version,status:'done'},404);
   await owner.call('PATCH','tasks/'+rootId,{version:(await read(rootId)).version,status:'done'},409);
   for (const status of ['done','review','rework','todo']) {
-    await owner.call('PATCH',path,{version:(await read(rootId)).version,status});
+    await owner.call('PATCH',path,{version:(await read(rootId)).version,status,confirmResponsibility:true});
     const root = await read(rootId);
     assert.equal(root.status,status);
     assert.deepEqual(root.assigneeIds,[userId]);
@@ -438,7 +518,11 @@ test('subtasks can move directly to any board column without a workflow decision
   const path = 'tasks/' + parentId + '/board';
   const read = async () => (await owner.state()).tasks.find(task=>task.id===id);
   await owner.call('PATCH','tasks/'+id,{version:1,status:'done'},409);
-  await owner.call('PATCH',path,{action:'place',taskId:id,sourceColumnId:'todo',columnId:'done'});
+  const move = {action:'place',taskId:id,sourceColumnId:'todo',columnId:'done'};
+  await owner.call('PATCH',path,move,409);
+  assert.equal((await read()).status,'todo');
+  assert.deepEqual((await read()).assigneeIds,[]);
+  await owner.call('PATCH',path,{...move,confirmResponsibility:true});
   let card = await read();
   assert.equal(card.status,'done');
   assert.deepEqual(card.boardPlacement,{column:'done',rank:0});
@@ -473,7 +557,7 @@ test('board moves add the signed-in mover once and preserve existing assignees',
   await member.call('PATCH',path,{status:'todo',version:1,boardMove:true});
   assert.deepEqual((await read()).assigneeIds,[ownerId]);
 
-  await member.call('PATCH',path,{status:'doing',version:1,boardMove:true});
+  await member.call('PATCH',path,{status:'doing',version:1,boardMove:true,confirmResponsibility:true});
   const moved = await read();
   assert.equal(moved.status,'doing');
   assert.deepEqual([...moved.assigneeIds].sort(),[ownerId,memberId].sort());
@@ -687,6 +771,7 @@ test('hard workflow protects testing and approval, retains precise review histor
   const {token} = await owner.call('POST','workspaces/'+workspaceId+'/invites');
   await editor.call('POST','join',{token});
   await editor.call('PATCH','projects/'+projectId,{workflow:'easy'},403);
+  await owner.call('PATCH','projects/'+projectId+'/members',{action:'add',userId:editorId});
   const {id} = await owner.call('POST','tasks',{workspaceId,projectId,title:'ตรวจงาน',assigneeIds:[editorId],dueDate:'2020-01-01'},201);
   const path = 'tasks/'+id;
   const find = async c => (await c.state()).tasks.find(task => task.id===id);

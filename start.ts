@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { MongoServerSelectionError } from 'mongodb';
 import { resolve } from 'node:path';
 import next from 'next';
 import { openMongo } from './server/mongo.ts';
@@ -12,10 +13,20 @@ if (existsSync(environmentFile)) process.loadEnvFile(environmentFile);
 const hostname = process.env.HOST || '127.0.0.1';
 const port = Number(process.env.PORT || 3010);
 const dev = process.argv.includes('--dev') || !existsSync(resolve(root,'.next/BUILD_ID'));
+const store = await openMongo(process.env.DATABASE_URL).catch(error => {
+  console.error(error instanceof MongoServerSelectionError
+    ? 'เปิด MeTeam ไม่สำเร็จ: ติดต่อ MongoDB ไม่ได้ กรุณาตรวจการเชื่อมต่อฐานข้อมูล'
+    : error.message);
+  process.exit(1);
+});
 const app = next({dir:root, dev, hostname, port});
 const render = app.getRequestHandler();
-await app.prepare();
-const store = await openMongo(process.env.DATABASE_URL);
+try {
+  await app.prepare();
+} catch (error) {
+  await store.client.close();
+  throw error;
+}
 const api = makeApiHandler(store);
 const server = createServer((req,res) => {
   if (req.url?.startsWith('/api/')) return void api(req,res);

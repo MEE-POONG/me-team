@@ -60,6 +60,18 @@ export async function openMongo(uri:string) {
     await db.collection('tasks').updateMany({
       parentId:null,manualStatus:{$type:'string'},$expr:{$ne:['$status','$manualStatus']},
     },[{$set:{status:'$manualStatus',version:{$add:['$version',1]}}}]);
+    const projects = db.collection('projects');
+    for await (const project of projects.find({memberIds:{$exists:false}})) {
+      await atomic({db},async store=>{
+        const options = {session:store.session};
+        const workspaceId = project.workspaceId;
+        await rows(store,'workspaces').updateOne({_id:workspaceId},{$inc:{mutationVersion:1}},options);
+        const taskIds = await rows(store,'tasks').distinct('_id',{workspaceId,projectId:project._id},options);
+        const assigned = await rows(store,'assignments').distinct('userId',{taskId:{$in:taskIds}},options);
+        const members = await rows(store,'members').distinct('userId',{workspaceId,$or:[{role:'owner'},{userId:{$in:assigned}}]},options);
+        await rows(store,'projects').updateOne({_id:project._id,workspaceId,memberIds:{$exists:false}},{$set:{memberIds:members}},options);
+      });
+    }
     return {db,client};
   } catch (error) {
     await client.close();

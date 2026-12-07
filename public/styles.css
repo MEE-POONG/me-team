@@ -116,6 +116,9 @@ h1,h2,h3,h4,p{margin:0}
 .project-symbol img{width:100%;height:100%;object-fit:cover}
 .project-heading h1{font-size:1.9rem;font-weight:700;line-height:1.42;letter-spacing:-.025em;overflow-wrap:anywhere}
 .project-heading p{color:var(--muted);font-size:13px;margin-top:2px}
+.project-completion{display:flex;align-items:center;flex-wrap:wrap;gap:5px 10px;color:var(--muted);font-size:12px}
+.project-completion strong{color:var(--accent-strong);font-size:14px;font-variant-numeric:tabular-nums}
+.project-completion progress{width:min(100%,110px);height:8px;accent-color:var(--accent)}
 .project-heading .heading-actions{flex:none}
 .task-board-back{gap:6px;margin-bottom:12px}
 .task-board-heading{background:linear-gradient(115deg,var(--accent-soft),var(--surface) 72%)}

@@ -229,6 +229,8 @@ async function detachMember(store:Store,workspaceId:string,userId:string,actorId
   await rows(store,'workspaces').updateOne({_id:workspaceId}, {$inc:{mutationVersion:1}}, options);
   const removed = await rows(store,'members').deleteOne({_id:JSON.stringify([workspaceId,userId]), role:{$in:['member','manager']}}, options);
   if (!removed.deletedCount) throw new ApiError(404,'ไม่พบสมาชิกในกลุ่มนี้');
+  await store.db.collection<{workspaceId:string;memberIds:string[]}>('projects')
+    .updateMany({workspaceId,memberIds:userId},{$pull:{memberIds:userId}},options);
   const assignments = rows(store,'assignments');
   const assigned = await assignments.find({userId}, {...options, projection:{taskId:1}}).toArray();
   const tasks = rows(store,'tasks');

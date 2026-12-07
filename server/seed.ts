@@ -55,7 +55,7 @@ export async function createDemo(store:Store) {
   }));
   members.push({_id:JSON.stringify([personal.id,owner]), workspaceId:personal.id, userId:owner, seq:nextSeq(), role:'owner'});
   const projects = demoProjects.map(([name,color,workflow]) => ({
-    ...newRow(), workspaceId, name, color, workflow, requiresTest:Number(workflow === 'hard'),
+    ...newRow(), workspaceId, name, color, workflow, requiresTest:Number(workflow === 'hard'),memberIds:users.map(user=>user.id),
   }));
   const assignments = [];
   const tasks = demoTasks.map(([title,projectIndex,status,priority,start,due,indices], index) => {

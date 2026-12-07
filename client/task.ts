@@ -369,6 +369,8 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       if (input) input.value = draft;
       const checkbox = change.action==='toggle' && $<HTMLInputElement>(`[data-checklist-item="${CSS.escape(change.itemId)}"]`);
       (checkbox || input)?.focus({preventScroll:true});
+      try { await ctx.refresh(); }
+      catch { ctx.toast('บันทึกเช็กลิสต์แล้ว แต่โหลดความคืบหน้าล่าสุดบนการ์ดไม่ได้'); }
     } catch (error) {
       if (change.action==='toggle') {
         const checkbox = $<HTMLInputElement>(`[data-checklist-item="${CSS.escape(change.itemId)}"]`);
@@ -459,9 +461,15 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     error.hidden = !text;
   }
 
-  function editBody(state: AppState) {
+  function assigneeOptions(state:AppState, projectId:string | null, selected:string[]) {
     const space = state.workspaces.find(item => item.id === task.workspaceId);
-    const people = state.people.filter(person => space?.memberIds?.includes(person.id));
+    const ids = projectId ? state.projects.find(item=>item.id===projectId)?.memberIds ?? [] : space?.memberIds ?? [];
+    const people = state.people.filter(person=>ids.includes(person.id));
+    return people.length ? people.map(person=>`<label><input type="checkbox" name="assigneeId" value="${esc(person.id)}"${selected.includes(person.id)?' checked':''}>${avatar(person)}<span>${esc(person.name)}</span></label>`).join('')
+      : '<p class="form-help">ยังไม่มีสมาชิกให้เลือก เพิ่มสมาชิกในการตั้งค่าโปรเจกต์ก่อน</p>';
+  }
+
+  function editBody(state: AppState) {
     const projects = state.projects.filter(project => project.workspaceId === task.workspaceId);
     const title = mode === 'edit' ? 'แก้ไขงาน' : (task.parentId ? 'สร้างงานย่อย' : 'สร้างงาน');
     return `<h2 id="td-title" tabindex="-1">${title}</h2><form id="td-edit-form" data-form="edit" class="td-edit">
@@ -474,7 +482,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       <label class="td-field"><span>กำหนดส่ง</span><input type="date" name="dueDate" value="${esc(task.dueDate || '')}"></label>
       <label class="td-field"><span>ความสำคัญ</span><select name="priority">${options(priorities, priorityLabel, task.priority)}</select></label>
       <label class="td-check td-flag"><input type="checkbox" name="blocked"${task.blocked ? ' checked' : ''}>${icon('flag', 15)} ติดปัญหา</label>
-      ${task.shared ? '' : `<fieldset class="td-people td-wide"><legend>ผู้รับผิดชอบ</legend><div>${people.map(person => `<label><input type="checkbox" name="assigneeId" value="${esc(person.id)}"${task.assigneeIds.includes(person.id) ? ' checked' : ''}>${avatar(person)}<span>${esc(person.name)}</span></label>`).join('')}</div></fieldset>`}
+      ${task.shared ? '' : `<fieldset class="td-people td-wide"><legend>ผู้รับผิดชอบ</legend><div data-assignee-options>${assigneeOptions(state,task.projectId,task.assigneeIds)}</div></fieldset>`}
       </form>`;
   }
 
@@ -581,8 +589,13 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     }
     handlePlanFieldChange(event);
     const input = event.target as HTMLSelectElement;
-    if (mode !== 'create' || input.name !== 'projectId' || task.parentId) return;
-    const project = ctx.getState().projects.find(item => item.id === input.value);
+    if (input.name !== 'projectId' || task.parentId) return;
+    const state = ctx.getState();
+    const selected = [...dialog.querySelectorAll<HTMLInputElement>('input[name="assigneeId"]:checked')].map(input=>input.value);
+    const holder = $('[data-assignee-options]');
+    if (holder) holder.innerHTML = assigneeOptions(state,input.value || null,selected);
+    if (mode !== 'create') return;
+    const project = state.projects.find(item => item.id === input.value);
     const fieldset = $('select[name="workflow"]')?.closest('fieldset');
     if (fieldset) updatePlanFields(fieldset, project?.workflow || 'normal', project?.requiresTest ?? false);
   });

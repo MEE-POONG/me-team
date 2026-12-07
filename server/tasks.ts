@@ -59,7 +59,7 @@ export async function createProject(s:Store, actorId:string, input:Input) {
   const plan = resolvePlan(input);
   const id = randomUUID();
   await rows(s,'projects').insertOne({_id:id,id,workspaceId,name:stringField(input.name,'ชื่อโปรเจกต์',100,true),color,
-    workflow:plan.workflow,requiresTest:Number(plan.requiresTest),seq:seq()},opt(s));
+    workflow:plan.workflow,requiresTest:Number(plan.requiresTest),memberIds:[actorId],seq:seq()},opt(s));
   return id;
 }
 
@@ -78,11 +78,37 @@ async function checkedProject(s:Store, workspaceId:string, id:unknown) {
   return project;
 }
 
-async function checkedAssignees(s:Store, workspaceId:string, ids:unknown):Promise<string[]> {
+export async function editProjectMember(s:Store, actorId:string, projectId:string, input:Input) {
+  const projects = rows(s,'projects');
+  const project = await projects.findOne({_id:projectId},opt(s));
+  if (!project) throw noAccess();
+  if (await workspaceRole(s,actorId,project.workspaceId,true)!=='owner') throw new ApiError(403,'เฉพาะเจ้าของพื้นที่เท่านั้นที่จัดการสมาชิกโปรเจกต์ได้');
+  const userId = idField(input.userId);
+  const action = choice(input.action,['add','remove'] as const);
+  await checkedAssignees(s,project.workspaceId,[userId]);
+  const memberIds:string[] = project.memberIds ?? [];
+  if (action==='add') {
+    await projects.updateOne({_id:projectId},{$set:{memberIds:[...new Set([...memberIds,userId])]}},opt(s));
+    return {ok:true};
+  }
+  await projects.updateOne({_id:projectId},{$set:{memberIds:memberIds.filter(id=>id!==userId)}},opt(s));
+  const tasks = rows(s,'tasks');
+  const projectTasks = await tasks.find({workspaceId:project.workspaceId,projectId},{...opt(s),projection:{_id:1}}).toArray();
+  const assignments = rows(s,'assignments');
+  const assigned = {taskId:{$in:projectTasks.map(task=>task._id)},userId};
+  const affected = await assignments.distinct('taskId',assigned,opt(s));
+  await assignments.deleteMany(assigned,opt(s));
+  await tasks.updateMany({_id:{$in:affected}},{$inc:{version:1}},opt(s));
+  for (const taskId of affected) await recordEvent(s,taskId,actorId,'นำผู้รับผิดชอบออกจากงานเมื่อถอดออกจากสมาชิกโปรเจกต์');
+  return {ok:true};
+}
+
+async function checkedAssignees(s:Store, workspaceId:string, ids:unknown, project?:{memberIds?:string[]} | null):Promise<string[]> {
   if (!Array.isArray(ids) || ids.length > 100) throw new ApiError(400,'รายชื่อผู้รับผิดชอบไม่ถูกต้อง');
   const members = await rows(s,'members').find({workspaceId,userId:{$in:ids}},opt(s)).toArray();
   const allowed = new Set(members.map(member => member.userId));
   if (ids.some(id => !allowed.has(id))) throw new ApiError(400,'เลือกผู้รับผิดชอบจากสมาชิกในพื้นที่นี้');
+  if (project && ids.some(id=>!project.memberIds?.includes(id))) throw new ApiError(400,'เลือกผู้รับผิดชอบจากสมาชิกโปรเจกต์');
   return [...new Set<string>(ids)].sort();
 }
 
@@ -99,6 +125,15 @@ async function addAssignee(s:Store, taskId:string, userId:string) {
     $setOnInsert:{taskId,userId,seq:seq()}
   },{...opt(s),upsert:true});
   return result.upsertedCount > 0;
+}
+
+async function confirmBoardResponsibility(s:Store, actorId:string, task:{id:string;workspaceId:string;projectId?:string;shared:boolean}, confirmed:unknown) {
+  if (task.shared) return false;
+  const project = await checkedProject(s,task.workspaceId,task.projectId);
+  if (project && !project.memberIds?.includes(actorId)) throw new ApiError(403,'ต้องเป็นสมาชิกโปรเจกต์ก่อนย้ายการ์ด');
+  if (await rows(s,'assignments').findOne({_id:composite(task.id,actorId)},opt(s))) return false;
+  if (confirmed !== true) throw new ApiError(409,'กรุณายืนยันการรับผิดชอบก่อนย้ายการ์ด');
+  return true;
 }
 
 type TaskAccess = 'read' | 'edit' | 'write';
@@ -200,7 +235,7 @@ export async function createTask(s:Store, actorId:string, input:Input, options:{
   if (!fields.title) throw new ApiError(400,'กรุณากรอกชื่องาน');
   if (!options.demoSeed && fields.status !== 'todo') throw new ApiError(400,'งานใหม่ต้องเริ่มที่รอดำเนินการ');
   validateRange(fields);
-  const ids = parent?.shared ? [] : await checkedAssignees(s,workspaceId,input.assigneeIds ?? []);
+  const ids = parent?.shared ? [] : await checkedAssignees(s,workspaceId,input.assigneeIds ?? [],project);
   const boardColumn = input.boardColumn;
   if (boardColumn !== undefined && !parent?.board?.columns?.some(column => column.id === boardColumn)) {
     throw new ApiError(400,'ไม่พบคอลัมน์ของงานแม่');
@@ -296,6 +331,8 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
     if (task.parentId && task.projectId !== fields.projectId) throw new ApiError(400,'โปรเจกต์ของงานย่อยอิงตามงานแม่');
   }
   const changes = Object.entries(fields).filter(([key,value]) => task[key] !== value);
+  const assignOnMove = (fromMainBoard || input.boardMove === true) && fields.status && fields.status!==task.status
+    && await confirmBoardResponsibility(s,actorId,{id,workspaceId:task.workspaceId,projectId:task.projectId,shared:task.shared},input.confirmResponsibility);
   const labels:string[] = [];
   const updates:Input = {};
   if (plan) {
@@ -305,9 +342,10 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
     await propagate(s,task,actorId,stored,`เปลี่ยนกระบวนการตามงานแม่เป็น ${label}`);
     labels.push(`กระบวนการเป็น ${label}`);
   }
-  if (!task.shared && input.assigneeIds !== undefined) {
-    const ids = await checkedAssignees(s,task.workspaceId,input.assigneeIds);
+  if (!task.shared && (input.assigneeIds !== undefined || fields.projectId !== undefined && fields.projectId!==task.projectId)) {
     const existing = await rows(s,'assignments').find({taskId:id},opt(s)).sort({userId:1}).toArray();
+    const project = await checkedProject(s,task.workspaceId,fields.projectId===undefined ? task.projectId : fields.projectId);
+    const ids = await checkedAssignees(s,task.workspaceId,input.assigneeIds === undefined ? existing.map(row=>row.userId) : input.assigneeIds,project);
     if (JSON.stringify(ids) !== JSON.stringify(existing.map(row => row.userId))) {
       await setAssignees(s,id,ids);
       labels.push('ผู้รับผิดชอบ');
@@ -319,7 +357,15 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
       updates.manualStatus = value;
       labels.push(`สถานะจาก “${statusLabel[task.status]}” เป็น “${statusLabel[value]}”`);
     } else {
-      if (key === 'projectId') await propagate(s,task,actorId,{projectId:value},'ย้ายโปรเจกต์ตามงานแม่');
+      if (key === 'projectId') {
+        const project = await checkedProject(s,task.workspaceId,value);
+        if (project) {
+          const descendants = await descendantIds(s,task.workspaceId,id);
+          const conflicting = await rows(s,'assignments').findOne({taskId:{$in:descendants},userId:{$nin:project.memberIds ?? []}},opt(s));
+          if (conflicting) throw new ApiError(400,'เพิ่มผู้รับผิดชอบของงานย่อยเป็นสมาชิกโปรเจกต์ปลายทางก่อนย้าย');
+        }
+        await propagate(s,task,actorId,{projectId:value},'ย้ายโปรเจกต์ตามงานแม่');
+      }
       labels.push(fieldLabels[key]);
     }
   }
@@ -328,7 +374,7 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
     ...(fields.status && fields.status !== task.status ? {$unset:{boardPlacement:''}} : {})} : {$inc:{version:1}};
   const result = await rows(s,'tasks').updateOne({_id:id,version:task.version},mutation,opt(s));
   if (!result.matchedCount) throw new ApiError(409,'งานมีการเปลี่ยนแปลง กรุณาโหลดข้อมูลล่าสุดก่อนลองอีกครั้ง');
-  if (input.boardMove === true && !task.shared && fields.status && fields.status !== task.status) {
+  if (assignOnMove) {
     if (await addAssignee(s,id,actorId) && !labels.includes('ผู้รับผิดชอบ')) labels.push('ผู้รับผิดชอบ');
   }
   const eventId = await recordEvent(s,id,actorId,(undoOf ? 'ย้อนคืน' : 'แก้ไข') + labels.join(', '));
@@ -397,6 +443,9 @@ export async function editTaskBoard(s:Store, actorId:string, parentId:string, in
   if (input.sourceColumnId !== undefined && input.sourceColumnId !== fromColumn) {
     throw new ApiError(409,'การ์ดย้ายไปแล้ว กรุณาลองอีกครั้ง');
   }
+  const assignOnMove = fromColumn!==columnId && await confirmBoardResponsibility(s,actorId,{
+    id:taskId,workspaceId:parent.workspaceId,projectId:parent.projectId,shared:parent.shared,
+  },input.confirmResponsibility);
   const lane = inColumn(siblings,columnId).filter(item=>item.id!==taskId);
   const target = lane.findIndex(item => item.id === input.anchorId);
   if (input.anchorId != null && target < 0) throw new ApiError(409,'ตำแหน่งการ์ดเปลี่ยนแล้ว กรุณาลองอีกครั้ง');
@@ -405,14 +454,13 @@ export async function editTaskBoard(s:Store, actorId:string, parentId:string, in
   await saveOrder(lane,columnId);
   if (fromColumn === columnId) return;
 
-  const moved = await getTask(s,actorId,taskId,false,'write');
   const hasChildren = statusColumn && await collection.findOne({parentId:taskId,deletedBatch:null},opt(s));
   // Placement drives this board. A standard lane also updates a leaf task's status in the rest of MeTeam.
   const statusChanged = Boolean(statusColumn && statusColumn !== task.status && !hasChildren);
   await collection.updateOne({_id:taskId},{
     ...(statusChanged ? {$set:{status:statusColumn,manualStatus:statusColumn}} : {}),$inc:{version:1}
   },opt(s));
-  const assigned = !moved.shared && await addAssignee(s,taskId,actorId);
+  const assigned = assignOnMove && await addAssignee(s,taskId,actorId);
   const title = board.names?.[columnId] ?? customColumn?.title ?? statusLabel[statusColumn];
   const eventId = await recordEvent(s,taskId,actorId,`ย้ายไปคอลัมน์ “${title}”${assigned ? ' และเพิ่มผู้รับผิดชอบ' : ''}`);
   if (statusChanged && statusColumn) {

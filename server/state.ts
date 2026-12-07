@@ -32,8 +32,8 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   }));
   const shareWorkspaces = new Set(workspaces.filter(row => shareWorkspaceTypes.includes(row.type)).map(row => row.id));
   const projects = (await rows(store, 'projects').find(inWorkspace, {
-    ...options, projection: { _id: 0, id: 1, workspaceId: 1, name: 1, color: 1, workflow: 1, requiresTest: 1, imageUrl:imageUrlFor('projects') },
-  }).sort(byCreation).toArray()).map(row => ({ ...row, requiresTest: Boolean(row.requiresTest) }));
+    ...options, projection: { _id: 0, id: 1, workspaceId: 1, name: 1, color: 1, workflow: 1, requiresTest: 1, memberIds:1, imageUrl:imageUrlFor('projects') },
+  }).sort(byCreation).toArray()).map(row => ({ ...row, requiresTest: Boolean(row.requiresTest),memberIds:row.memberIds ?? [] }));
   const personIds = [...new Set(members.map(member => member.userId))];
   const people = await rows(store, 'users').find({ _id: { $in: personIds } }, {
     ...options, projection: { _id: 0, id: 1, name: 1, bio:1, imageUrl:imageUrlFor('users') },
@@ -45,6 +45,10 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
       description: 1, status: 1, blocked: 1, priority: 1, startDate: 1, dueDate: 1, version: 1,
       expiresAt: 1, deletedRoot: 1, deletedBatch: 1, workflow: 1, requiresTest: 1, imageUrl:imageUrlFor('tasks'),
       board: 1, boardPlacement: 1,
+      checklistProgress: {$let:{
+        vars:{items:{$ifNull:['$checklist',[]]}},
+        in:{total:{$size:'$$items'},done:{$size:{$filter:{input:'$$items',as:'item',cond:{$eq:['$$item.done',true]}}}}},
+      }},
     },
   }).sort(byCreation).toArray();
   const inTasks = { taskId: { $in: data.map(row => row.id) } };

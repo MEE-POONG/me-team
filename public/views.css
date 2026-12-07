@@ -286,6 +286,10 @@
 .mt-list-card-progress progress::-webkit-progress-value { background: linear-gradient(90deg,var(--status-color),var(--accent)); border-radius: 99px; }
 .mt-list-card-progress progress::-moz-progress-bar { background: var(--status-color); border-radius: 99px; }
 .mt-list-card-progress + .mt-list-card-foot { margin-top: 0; }
+.mt-checklist-progress { display:grid;gap:4px;color:var(--muted);font-size:11px; }
+.mt-checklist-progress-label { display:flex;align-items:center;justify-content:space-between;gap:8px; }
+.mt-checklist-progress-label strong { color:var(--accent-strong);font-variant-numeric:tabular-nums; }
+.mt-checklist-progress progress { width:100%;height:8px;accent-color:var(--accent); }
 .mt-list-card-foot, .mt-list-card-meta, .mt-list-card-due { display: flex; align-items: center; }
 .mt-list-card-foot { margin-top: auto; padding-top: 9px; border-top: 1px solid var(--card-edge); justify-content: space-between; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .mt-list-card-meta { flex-wrap: wrap; gap: 7px; color: var(--muted); font-size: 11px; }

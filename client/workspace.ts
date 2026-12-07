@@ -176,11 +176,16 @@ function taskPage() {
   let sectionTitle = '';
   if (p) {
     const cover = entityImageSrc('projects',p.id,p.imageUrl);
+    const done = tasks.filter(task=>task.status==='done').length;
+    const percent = tasks.length ? Math.floor(100*done/tasks.length) : 0;
     const planControl = ws.role==='owner'
       ? `<button class="secondary project-plan-button" data-action="project-plan" aria-label="ตั้งค่าโปรเจกต์และแผน ${workflowNames[p.workflow] || 'Normal'}">${icon('settings',15)}ตั้งค่าโปรเจกต์</button>` : '';
     header = `<header class="project-heading"><div class="project-identity">
       <span class="project-symbol" style="--project:${projectColor(p.color)}">${cover ? `<img src="${esc(cover)}" alt="">` : icon('folder',22)}</span>
-      <div><h1 id="task-page-title" tabindex="-1">${esc(p.name)}</h1><p>${count} งาน</p></div></div>
+      <div><h1 id="task-page-title" tabindex="-1">${esc(p.name)}</h1>
+      <div class="project-completion"><span>เสร็จ ${done} จาก ${tasks.length} งาน</span><strong>${percent}%</strong>
+        ${tasks.length ? `<progress aria-label="งานในโปรเจกต์ที่เสร็จแล้ว" value="${done}" max="${tasks.length}"></progress>` : ''}
+      </div></div></div>
       <div class="heading-actions">${planControl}${createButton}</div></header>`;
   } else if (ui.page==='mine') {
     const day = new Intl.DateTimeFormat('th-TH',{weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'Asia/Bangkok'}).format(new Date());
@@ -374,6 +379,13 @@ async function quickCreateTask(title: string, boardColumn?: string) {
   }
 }
 async function changeTaskBoard(parentId: string, change: Record<string, unknown>) {
+  if (change.action==='place' && change.sourceColumnId!==change.columnId) {
+    const card = state.tasks.find(task=>task.id===change.taskId);
+    if (!card) return;
+    const confirmed = confirmCardResponsibility(card);
+    if (confirmed===null) return;
+    change = {...change,confirmResponsibility:confirmed};
+  }
   await api('/api/tasks/'+encodeURIComponent(parentId)+'/board','PATCH',change);
   try {
     await refresh();
@@ -387,11 +399,22 @@ async function changeTaskBoard(parentId: string, change: Record<string, unknown>
     toast('บันทึกบอร์ดแล้ว แต่โหลดข้อมูลล่าสุดไม่สำเร็จ');
   }
 }
+function confirmCardResponsibility(task:Task):boolean | null {
+  if (task.shared || task.assigneeIds.includes(state.user.id)) return false;
+  const project = state.projects.find(project=>project.id===task.projectId);
+  if (project && !project.memberIds.includes(state.user.id)) {
+    toast('ต้องเป็นสมาชิกโปรเจกต์ก่อนย้ายการ์ด');
+    return null;
+  }
+  return window.confirm(`ยืนยันรับผิดชอบงาน “${task.title}” และย้ายการ์ดหรือไม่?`) ? true : null;
+}
 async function moveMainCard(id: string, status: Status) {
   const t=state.tasks.find(t=>t.id===id);
   if(!t || t.canEdit === false) return;
+  const confirmed = confirmCardResponsibility(t);
+  if (confirmed===null) return;
   const path = '/api/tasks/'+id+'/board-status';
-  try { await api(path,'PATCH',{status,version:t.version}); await refresh(); toast('ย้ายไป “'+statusLabel[status]+'” แล้ว'); }
+  try { await api(path,'PATCH',{status,version:t.version,confirmResponsibility:confirmed}); await refresh(); toast('ย้ายไป “'+statusLabel[status]+'” แล้ว'); }
   catch(e){toast(e.message); await refresh();}
 }
 function simplePage() {

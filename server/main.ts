@@ -1,8 +1,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { atomic, rows, type Store } from './mongo.ts';
 import { currentUser, startSession, signOut, authenticate, createAccount, registrationCredentials, invite, joinGroup, removeMember, leaveTeam, editProfile, changePassword } from './accounts.ts';
-import { createWorkspace, editTeam, createProject, editProject, createTask, editTask, editTaskBoard, editChecklist, deleteTask, restoreTask, addComment, taskDetails, undoField, getTask } from './tasks.ts';
+import { createWorkspace, editTeam, createProject, editProject, editProjectMember, createTask, editTask, editTaskBoard, editChecklist, deleteTask, restoreTask, addComment, taskDetails, undoField, getTask } from './tasks.ts';
 import { createTaskFolder, deleteTaskFolder, renameTaskFolder, setTaskFolder } from './task-folders.ts';
+import { moveProject } from './project-move.ts';
 import { ApiError, choice } from './tasks.ts';
 import { getState } from './state.ts';
 import { createDemo } from './seed.ts';
@@ -82,6 +83,13 @@ async function route(store:Store,req:IncomingMessage,res:ServerResponse,path:str
     return editTeam(store,user.id,team[1],body);
   }
   if (method === 'POST' && path === '/api/projects') return {id:await createProject(store,user.id,body)};
+  const projectMembers = /^\/api\/projects\/([\w-]+)\/members$/.exec(path);
+  if (projectMembers && method==='PATCH') return editProjectMember(store,user.id,projectMembers[1],body);
+  const projectMove = /^\/api\/projects\/([\w-]+)\/move$/.exec(path);
+  if (projectMove && method === 'POST') {
+    if (user.demo) throw new ApiError(403,'กรุณาเข้าสู่ระบบด้วยบัญชีจริง');
+    return moveProject(store,user.id,projectMove[1],body.destinationId,body.review);
+  }
   const project = /^\/api\/projects\/([\w-]+)$/.exec(path);
   if (method === 'PATCH' && project) {
     await editProject(store,user.id,project[1],body);
@@ -132,7 +140,7 @@ async function route(store:Store,req:IncomingMessage,res:ServerResponse,path:str
     if (method === 'PATCH' && action === 'board') { await editTaskBoard(store,user.id,id,body); return {ok:true}; }
     if (method === 'PATCH' && action === 'checklist') return editChecklist(store,user.id,id,body);
     if (method === 'PATCH' && action === 'board-status') {
-      await editTask(store,user.id,id,{status:body.status,version:body.version,boardMove:true},null,true);
+      await editTask(store,user.id,id,{status:body.status,version:body.version,confirmResponsibility:body.confirmResponsibility},null,true);
       return {ok:true};
     }
     if (method === 'PATCH' && action === 'folder') {
