@@ -6,9 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { nextStatus } from '../shared/workflow.ts';
 import { taskBoardColumn, taskBoardColumnIds } from '../shared/task-board.ts';
+import { parseWorkspaceRoute, workspaceRoutePath } from '../shared/routes.ts';
 import { openDatabase } from './database.ts';
 import { atomic, rows } from './mongo.ts';
-import { makeServer } from './main.ts';
+import { createServer } from 'node:http';
+import { makeApiHandler, makeServer, redirectSignedInHome } from './main.ts';
 import { testStore } from './test-mongo.ts';
 import { createWorkspace, createProject, createTask, deleteTask, editTask, getTask, restoreTask } from './tasks.ts';
 import type { TaskShareMail } from './task-invitations.ts';
@@ -291,6 +293,148 @@ test('project moves into and out of an organization preserve nested work and che
   await owner.call('POST',move,{destinationId:group,review:back.review});
   await verify(group);
   await member.call('POST','join',{token:code},400);
+});
+
+test('workspace route helpers map each section and project to its own path', () => {
+  assert.equal(workspaceRoutePath('overview'),'/workspace/overview');
+  assert.equal(workspaceRoutePath('tasks'),'/workspace/tasks');
+  assert.equal(workspaceRoutePath('mine'),'/workspace/mine');
+  assert.equal(workspaceRoutePath('shared'),'/workspace/shared');
+  assert.equal(workspaceRoutePath('inbox'),'/workspace/inbox');
+  assert.equal(workspaceRoutePath('trash'),'/workspace/trash');
+  assert.equal(workspaceRoutePath('project','proj-123'),'/workspace/projects/proj-123');
+  assert.deepEqual(parseWorkspaceRoute('/workspace'),{page:'overview',projectId:null});
+  assert.deepEqual(parseWorkspaceRoute('/workspace/overview'),{page:'overview',projectId:null});
+  assert.deepEqual(parseWorkspaceRoute('/workspace/tasks'),{page:'tasks',projectId:null});
+  assert.deepEqual(parseWorkspaceRoute('/workspace/mine/'),{page:'mine',projectId:null});
+  assert.deepEqual(parseWorkspaceRoute('/workspace/shared'),{page:'shared',projectId:null});
+  assert.deepEqual(parseWorkspaceRoute('/workspace/inbox'),{page:'inbox',projectId:null});
+  assert.deepEqual(parseWorkspaceRoute('/workspace/trash'),{page:'trash',projectId:null});
+  assert.deepEqual(parseWorkspaceRoute('/workspace/projects/proj-123'),{page:'project',projectId:'proj-123'});
+  assert.equal(parseWorkspaceRoute('/workspace/unknown'),null);
+  assert.equal(parseWorkspaceRoute('/workspace/projects/'),null);
+});
+
+test('signed-in real accounts redirect from / and /register to /workspace while guests and demo visitors stay', async t => {
+  const store = await testStore(t);
+  const api = makeApiHandler(store);
+  const server = createServer((req,res) => {
+    if (req.url?.startsWith('/api/')) return void api(req,res);
+    void redirectSignedInHome(store,req,res).then(redirected => {
+      if (redirected) return;
+      res.writeHead(200,{'Content-Type':'text/plain'});
+      res.end('landing:' + req.url);
+    });
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(() => new Promise<void>(finish => server.close(() => finish())));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const origin = 'http://127.0.0.1:' + address.port;
+
+  // Anonymous visitor stays on landing page.
+  const anon = await fetch(origin + '/',{redirect:'manual'});
+  assert.equal(anon.status,200);
+  assert.equal(await anon.text(),'landing:/');
+
+  // Signed-in real user redirects from / to /workspace (preserving query string), while /register is untouched.
+  const register = await fetch(origin + '/api/register',{
+    method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({name:'เจ้าของ',email:'home-redirect@example.test',password:'test-pass-1234'}),
+  });
+  assert.equal(register.status,200);
+  const userCookie = register.headers.get('set-cookie').split(';')[0];
+
+  const home = await fetch(origin + '/',{headers:{Cookie:userCookie},redirect:'manual'});
+  assert.equal(home.status,302);
+  assert.equal(home.headers.get('location'),'/workspace');
+  assert.equal(home.headers.get('cache-control'),'no-store');
+
+  const homeQuery = await fetch(origin + '/?auth=google-success',{headers:{Cookie:userCookie},redirect:'manual'});
+  assert.equal(homeQuery.status,302);
+  assert.equal(homeQuery.headers.get('location'),'/workspace?auth=google-success');
+
+  const registerPage = await fetch(origin + '/register',{headers:{Cookie:userCookie},redirect:'manual'});
+  assert.equal(registerPage.status,302);
+  assert.equal(registerPage.headers.get('location'),'/workspace');
+  assert.equal(registerPage.headers.get('cache-control'),'no-store');
+
+  // After logout, / and /register are accessible again.
+  const logout = await fetch(origin + '/api/logout',{method:'POST',headers:{Cookie:userCookie}});
+  assert.equal(logout.status,200);
+  const afterLogout = await fetch(origin + '/',{headers:{Cookie:userCookie},redirect:'manual'});
+  assert.equal(afterLogout.status,200);
+  const registerAfterLogout = await fetch(origin + '/register',{headers:{Cookie:userCookie},redirect:'manual'});
+  assert.equal(registerAfterLogout.status,200);
+
+  // Demo session can still view / and /register to sign up for a real account.
+  const demo = await fetch(origin + '/api/demo',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+  assert.equal(demo.status,200);
+  const demoCookie = demo.headers.get('set-cookie').split(';')[0];
+  const demoHome = await fetch(origin + '/',{headers:{Cookie:demoCookie},redirect:'manual'});
+  assert.equal(demoHome.status,200);
+  const demoRegister = await fetch(origin + '/register',{headers:{Cookie:demoCookie},redirect:'manual'});
+  assert.equal(demoRegister.status,200);
+});
+
+test('deleting a project requires ownership, unlinks active and trashed tasks, preserves shares, and works in demo', async t => {
+  const createClient = await fixture(t,()=>null);
+  const owner = createClient(), member = createClient(), guest = createClient(), stranger = createClient(), anon = createClient(), demo = createClient();
+  const {id:ownerId} = await owner.register('project-delete-owner@example.test');
+  const {id:memberId} = await member.register('project-delete-member@example.test');
+  await guest.register('project-delete-guest@example.test');
+  await stranger.register('project-delete-stranger@example.test');
+  const {id:groupId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมลบโปรเจกต์'},201);
+  const {token} = await owner.call('POST','workspaces/'+groupId+'/invites');
+  await member.call('POST','join',{token});
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId:groupId,name:'โปรเจกต์ชั่วคราว'},201);
+  await owner.call('PATCH','projects/'+projectId+'/members',{action:'add',userId:memberId});
+  const {id:root} = await owner.call('POST','tasks',{workspaceId:groupId,projectId,title:'งานหลัก',assigneeIds:[ownerId,memberId]},201);
+  const {id:child} = await owner.call('POST','tasks',{workspaceId:groupId,parentId:root,title:'งานย่อย'},201);
+  const {id:trashed} = await owner.call('POST','tasks',{workspaceId:groupId,projectId,title:'งานในถังขยะ'},201);
+  await owner.call('DELETE','tasks/'+trashed,{version:1});
+  const {link} = await owner.call('POST','tasks/'+root+'/shares',{email:'project-delete-guest@example.test',role:'edit',delivery:'link'});
+  await guest.call('POST','task-shares/accept',{token:link.split('=')[1]});
+
+  await anon.call('DELETE','projects/'+projectId,undefined,401);
+  await stranger.call('DELETE','projects/'+projectId,undefined,404);
+  await member.call('DELETE','projects/'+projectId,undefined,403);
+  const beforeRootVersion = (await owner.state()).tasks.find(task=>task.id===root).version;
+
+  assert.deepEqual(await owner.call('DELETE','projects/'+projectId),{ok:true});
+  await owner.call('DELETE','projects/'+projectId,undefined,404);
+
+  const after = await owner.state();
+  assert.ok(!after.projects.some(project=>project.id===projectId));
+  const afterRoot = after.tasks.find(task=>task.id===root);
+  const afterChild = after.tasks.find(task=>task.id===child);
+  const afterTrashed = after.trash.find(task=>task.id===trashed);
+  assert.equal(afterRoot.projectId,null);
+  assert.equal(afterChild.projectId,null);
+  assert.equal(afterTrashed.projectId,null);
+  assert.equal(afterRoot.version,beforeRootVersion+1);
+  assert.deepEqual(afterRoot.assigneeIds,[ownerId,memberId].sort());
+  const details = await owner.call('GET','tasks/'+root);
+  assert.ok(details.history.some(event=>event.body.includes('โปรเจกต์ชั่วคราว')));
+
+  // Tasks remain fully usable after their project is deleted: restore, edit, subtask, board move, and guest share.
+  await owner.call('POST','tasks/'+trashed+'/restore',{version:afterTrashed.version});
+  assert.equal((await owner.state()).tasks.find(task=>task.id===trashed).projectId,null);
+  await owner.call('PATCH','tasks/'+root,{version:afterRoot.version,title:'งานหลักหลังลบโปรเจกต์'});
+  const {id:newSubtask} = await owner.call('POST','tasks',{workspaceId:groupId,parentId:root,title:'งานย่อยใหม่'},201);
+  assert.equal((await owner.state()).tasks.find(task=>task.id===newSubtask).projectId,null);
+  await member.call('PATCH','tasks/'+root+'/board',{action:'place',taskId:child,sourceColumnId:'todo',columnId:'doing',confirmResponsibility:true});
+  assert.equal((await owner.state()).tasks.find(task=>task.id===child).status,'doing');
+  assert.deepEqual((await guest.state()).tasks.map(task=>task.id).sort(),[root,child,newSubtask].sort());
+
+  // Demo users can also add and delete a project.
+  await demo.call('POST','demo',{});
+  const demoWsId = (await demo.state()).workspaces[0].id;
+  const {id:demoProjectId} = await demo.call('POST','projects',{workspaceId:demoWsId,name:'โปรเจกต์ทดลอง'},201);
+  assert.ok((await demo.state()).projects.some(project=>project.id===demoProjectId));
+  assert.deepEqual(await demo.call('DELETE','projects/'+demoProjectId),{ok:true});
+  assert.ok(!(await demo.state()).projects.some(project=>project.id===demoProjectId));
 });
 
 test('profile updates, password rotation and team membership work across independent sessions', async t => {

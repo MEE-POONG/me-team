@@ -1,1 +1,31 @@
 export const workspacePath = '/workspace';
+
+export type WorkspacePage = 'overview' | 'tasks' | 'mine' | 'shared' | 'inbox' | 'trash' | 'project';
+export type WorkspaceRoute = { page: WorkspacePage; projectId: string | null };
+
+const pagePaths: Record<Exclude<WorkspacePage, 'project'>, string> = {
+  overview: `${workspacePath}/overview`,
+  tasks: `${workspacePath}/tasks`,
+  mine: `${workspacePath}/mine`,
+  shared: `${workspacePath}/shared`,
+  inbox: `${workspacePath}/inbox`,
+  trash: `${workspacePath}/trash`,
+};
+
+export function workspaceRoutePath(page: WorkspacePage, projectId: string | null = null): string {
+  if (page === 'project' && projectId) return `${workspacePath}/projects/${encodeURIComponent(projectId)}`;
+  return pagePaths[page === 'project' ? 'overview' : page] ?? pagePaths.overview;
+}
+
+export function parseWorkspaceRoute(pathname: string): WorkspaceRoute | null {
+  const trimmed = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+  if (trimmed === workspacePath || trimmed === pagePaths.overview) return { page: 'overview', projectId: null };
+  if (trimmed === pagePaths.tasks) return { page: 'tasks', projectId: null };
+  if (trimmed === pagePaths.mine) return { page: 'mine', projectId: null };
+  if (trimmed === pagePaths.shared) return { page: 'shared', projectId: null };
+  if (trimmed === pagePaths.inbox) return { page: 'inbox', projectId: null };
+  if (trimmed === pagePaths.trash) return { page: 'trash', projectId: null };
+  const project = /^\/workspace\/projects\/([\w-]+)$/.exec(trimmed);
+  if (project) return { page: 'project', projectId: project[1] };
+  return null;
+}

@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { atomic, rows, type Store } from './mongo.ts';
 import { currentUser, startSession, signOut, authenticate, createAccount, registrationCredentials, checkRegistrationAvailability, invite, joinGroup, removeMember, leaveTeam, editProfile, changePassword } from './accounts.ts';
-import { createWorkspace, editTeam, createProject, editProject, editProjectMember, createTask, editTask, editTaskBoard, editChecklist, deleteTask, restoreTask, addComment, taskDetails, undoField, getTask } from './tasks.ts';
+import { createWorkspace, editTeam, createProject, editProject, editProjectMember, createTask, editTask, editTaskBoard, editChecklist, deleteTask, restoreTask, addComment, taskDetails, undoField, getTask, deleteProject } from './tasks.ts';
 import { createTaskFolder, deleteTaskFolder, renameTaskFolder, setTaskFolder } from './task-folders.ts';
 import { moveProject } from './project-move.ts';
 import { ApiError, choice } from './tasks.ts';
@@ -11,215 +11,245 @@ import { getReminders, updateReminders } from './reminders.ts';
 import { checkOrigin, readJson } from './request.ts';
 import { attachImage, loadCommentImage, type ImageService } from './comment-files.ts';
 import * as resource from './resource.ts';
-import { handleEntityImage } from './entity-images.ts';
+import { cleanupAfterCommit, handleEntityImage } from './entity-images.ts';
 import { handleRecovery, issueRecoveryCodes } from './recovery.ts';
 import { verificationMail } from './recovery-mail.ts';
 import { beginEmailVerification, confirmEmailVerification, resendEmailVerification } from './email-verification.ts';
 import { googleAuthOptions, handleGoogleAuth } from './google-auth.ts';
 import { googleSetupPath } from '../shared/account.ts';
+import { workspacePath } from '../shared/routes.ts';
 import { acceptTaskInvite, findTaskInviteRecipients, inviteToTask, listTaskShares, redeemTaskInviteCode, revokeTaskInviteCode, revokeTaskShare, taskShareMail, updateTaskShare } from './task-invitations.ts';
 
 const taskSharePath = /^\/api\/tasks\/([\w-]+)\/shares(?:\/([\w-]+))?$/;
 const inviteRecipientPath = /^\/api\/tasks\/([\w-]+)\/invite-recipients$/;
 
-function json(res:ServerResponse,status:number,data:unknown) {
-  res.writeHead(status, {'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store'});
+function json(res: ServerResponse, status: number, data: unknown) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(data));
 }
 
 function rateLimiter() {
-  const requests = new Map<string,{count:number,until:number}>();
-  return (req:IncomingMessage, action:string, limit=action==='/api/login' ? 60 : 30) => {
+  const requests = new Map<string, { count: number, until: number }>();
+  return (req: IncomingMessage, action: string, limit = action === '/api/login' ? 60 : 30) => {
     const now = Date.now();
     const key = req.socket.remoteAddress + '/' + action;
-    const entry = requests.get(key) ?? {count:0,until:now + 600000};
+    const entry = requests.get(key) ?? { count: 0, until: now + 600000 };
     if (entry.until <= now) { entry.count = 0; entry.until = now + 600000; }
-    if (++entry.count > limit) throw new ApiError(429,'กรุณารอสักครู่แล้วลองใหม่อีกครั้ง');
-    requests.set(key,entry);
-    if (requests.size > 1024) for (const [ip,item] of requests) if (item.until <= now) requests.delete(ip);
+    if (++entry.count > limit) throw new ApiError(429, 'กรุณารอสักครู่แล้วลองใหม่อีกครั้ง');
+    requests.set(key, entry);
+    if (requests.size > 1024) for (const [ip, item] of requests) if (item.until <= now) requests.delete(ip);
   };
 }
 
-async function completeRegistration(store:Store,req:IncomingMessage,res:ServerResponse,credentials:Awaited<ReturnType<typeof registrationCredentials>>,verified:boolean) {
-  const id = await createAccount(store,{...credentials,...(verified ? {emailVerifiedAt:Date.now()} : {})});
-  await startSession(store,req,res,id);
-  return {id};
+async function completeRegistration(store: Store, req: IncomingMessage, res: ServerResponse, credentials: Awaited<ReturnType<typeof registrationCredentials>>, verified: boolean) {
+  const id = await createAccount(store, { ...credentials, ...(verified ? { emailVerifiedAt: Date.now() } : {}) });
+  await startSession(store, req, res, id);
+  return { id };
 }
 
-async function route(store:Store,req:IncomingMessage,res:ServerResponse,path:string,body:Record<string,any>,getShareMail:typeof taskShareMail) {
+async function route(store: Store, req: IncomingMessage, res: ServerResponse, path: string, body: Record<string, any>, getShareMail: typeof taskShareMail) {
   const method = req.method;
-  const user = await currentUser(store,req);
-  if (method === 'POST' && ['/api/demo','/api/login'].includes(path)) {
-    if (path === '/api/demo' && user?.demo) return {id:user.id};
-    const id = path === '/api/demo' ? await createDemo(store) : await authenticate(store,body);
-    await startSession(store,req,res,id);
-    return {id};
+  const user = await currentUser(store, req);
+  if (method === 'POST' && ['/api/demo', '/api/login'].includes(path)) {
+    if (path === '/api/demo' && user?.demo) return { id: user.id };
+    const id = path === '/api/demo' ? await createDemo(store) : await authenticate(store, body);
+    await startSession(store, req, res, id);
+    return { id };
   }
-  if (method === 'POST' && path === '/api/logout') { await signOut(store,req,res); return {ok:true}; }
-  if (!user) throw new ApiError(401,'กรุณาเข้าสู่ระบบ');
-  if (method === 'PATCH' && path === '/api/profile') return editProfile(store,user,body);
+  if (method === 'POST' && path === '/api/logout') { await signOut(store, req, res); return { ok: true }; }
+  if (!user) throw new ApiError(401, 'กรุณาเข้าสู่ระบบ');
+  if (method === 'PATCH' && path === '/api/profile') return editProfile(store, user, body);
   if (method === 'POST' && path === '/api/profile/password') {
-    await changePassword(store,user,body);
-    await startSession(store,req,res,user.id);
-    return {ok:true,recoveryCodes:await issueRecoveryCodes(store,user.id)};
+    await changePassword(store, user, body);
+    await startSession(store, req, res, user.id);
+    return { ok: true, recoveryCodes: await issueRecoveryCodes(store, user.id) };
   }
-  if (method === 'GET' && path === '/api/state') return getState(store,user);
-  if (method === 'GET' && path === '/api/reminders') return getReminders(store,user.id);
-  if (method === 'PATCH' && path === '/api/reminders') return updateReminders(store,user.id,body);
+  if (method === 'GET' && path === '/api/state') return getState(store, user);
+  if (method === 'GET' && path === '/api/reminders') return getReminders(store, user.id);
+  if (method === 'PATCH' && path === '/api/reminders') return updateReminders(store, user.id, body);
   if (method === 'PATCH' && path === '/api/settings') {
-    const accent = choice(body.accent ?? user.accent,['green','blue']);
-    const mode = choice(body.mode ?? user.mode,['light','dark','system']);
-    await rows(store,'users').updateOne({_id:user.id},{$set:{accent,mode}},{session:store.session});
-    return {ok:true};
+    const accent = choice(body.accent ?? user.accent, ['green', 'blue']);
+    const mode = choice(body.mode ?? user.mode, ['light', 'dark', 'system']);
+    await rows(store, 'users').updateOne({ _id: user.id }, { $set: { accent, mode } }, { session: store.session });
+    return { ok: true };
   }
   if (method === 'POST' && path === '/api/workspaces') {
-    if (user.demo && body.type === 'group') throw new ApiError(403,'กรุณาสมัครสมาชิกหรือเข้าสู่ระบบก่อนสร้างทีม');
-    return {id:await createWorkspace(store,user.id,body)};
+    if (user.demo && body.type === 'group') throw new ApiError(403, 'กรุณาสมัครสมาชิกหรือเข้าสู่ระบบก่อนสร้างทีม');
+    return { id: await createWorkspace(store, user.id, body) };
   }
   const team = /^\/api\/workspaces\/([\w-]+)$/.exec(path);
   if (method === 'PATCH' && team) {
-    if (user.demo) throw new ApiError(403,'กรุณาเข้าสู่ระบบด้วยบัญชีจริง');
-    return editTeam(store,user.id,team[1],body);
+    if (user.demo) throw new ApiError(403, 'กรุณาเข้าสู่ระบบด้วยบัญชีจริง');
+    return editTeam(store, user.id, team[1], body);
   }
-  if (method === 'POST' && path === '/api/projects') return {id:await createProject(store,user.id,body)};
+  if (method === 'POST' && path === '/api/projects') return { id: await createProject(store, user.id, body) };
   const projectMembers = /^\/api\/projects\/([\w-]+)\/members$/.exec(path);
-  if (projectMembers && method==='PATCH') return editProjectMember(store,user.id,projectMembers[1],body);
+  if (projectMembers && method === 'PATCH') return editProjectMember(store, user.id, projectMembers[1], body);
   const projectMove = /^\/api\/projects\/([\w-]+)\/move$/.exec(path);
   if (projectMove && method === 'POST') {
-    if (user.demo) throw new ApiError(403,'กรุณาเข้าสู่ระบบด้วยบัญชีจริง');
-    return moveProject(store,user.id,projectMove[1],body.destinationId,body.review);
+    if (user.demo) throw new ApiError(403, 'กรุณาเข้าสู่ระบบด้วยบัญชีจริง');
+    return moveProject(store, user.id, projectMove[1], body.destinationId, body.review);
   }
   const project = /^\/api\/projects\/([\w-]+)$/.exec(path);
   if (method === 'PATCH' && project) {
-    await editProject(store,user.id,project[1],body);
-    return {ok:true};
+    await editProject(store, user.id, project[1], body);
+    return { ok: true };
   }
   if (method === 'POST' && path === '/api/join') {
-    const code = typeof body.token==='string' ? body.token.trim() : '';
-    return /^MT-/i.test(code) && code.length===35 ? redeemTaskInviteCode(store,user,code.toUpperCase()) : joinGroup(store,user,body);
+    const code = typeof body.token === 'string' ? body.token.trim() : '';
+    return /^MT-/i.test(code) && code.length === 35 ? redeemTaskInviteCode(store, user, code.toUpperCase()) : joinGroup(store, user, body);
   }
   const group = /^\/api\/workspaces\/([\w-]+)\/(invites|remove-member|leave)$/.exec(path);
   if (method === 'POST' && group) {
-    if (group[2] === 'leave') return leaveTeam(store,user,group[1]);
-    return group[2] === 'invites' ? invite(store,user,group[1]) : removeMember(store,user,group[1],body);
+    if (group[2] === 'leave') return leaveTeam(store, user, group[1]);
+    return group[2] === 'invites' ? invite(store, user, group[1]) : removeMember(store, user, group[1], body);
   }
-  if (method === 'POST' && path === '/api/tasks') return {id:await createTask(store,user.id,body)};
-  if (method === 'POST' && path === '/api/task-folders') return createTaskFolder(store,user.id,body.name);
+  if (method === 'POST' && path === '/api/tasks') return { id: await createTask(store, user.id, body) };
+  if (method === 'POST' && path === '/api/task-folders') return createTaskFolder(store, user.id, body.name);
   const folder = /^\/api\/task-folders\/([\w-]+)$/.exec(path);
   if (folder && method === 'PATCH') {
-    await renameTaskFolder(store,user.id,folder[1],body.name);
-    return {ok:true};
+    await renameTaskFolder(store, user.id, folder[1], body.name);
+    return { ok: true };
   }
   if (folder && method === 'DELETE') {
-    await deleteTaskFolder(store,user.id,folder[1]);
-    return {ok:true};
+    await deleteTaskFolder(store, user.id, folder[1]);
+    return { ok: true };
   }
-  if (method === 'POST' && path === '/api/task-shares/accept') return acceptTaskInvite(store,user,body.token,body.inviteId);
+  if (method === 'POST' && path === '/api/task-shares/accept') return acceptTaskInvite(store, user, body.token, body.inviteId);
   const inviteRecipients = inviteRecipientPath.exec(path);
   if (method === 'GET' && inviteRecipients) {
-    const query = new URL(req.url,'http://localhost').searchParams.get('q');
-    return findTaskInviteRecipients(store,user,inviteRecipients[1],query);
+    const query = new URL(req.url, 'http://localhost').searchParams.get('q');
+    return findTaskInviteRecipients(store, user, inviteRecipients[1], query);
   }
   const inviteCode = /^\/api\/tasks\/([\w-]+)\/invite-codes\/([\w-]+)$/.exec(path);
-  if (method === 'DELETE' && inviteCode) return revokeTaskInviteCode(store,user,inviteCode[1],inviteCode[2]);
+  if (method === 'DELETE' && inviteCode) return revokeTaskInviteCode(store, user, inviteCode[1], inviteCode[2]);
   const share = taskSharePath.exec(path);
   if (share) {
-    const [,taskId,shareId] = share;
-    if (method === 'GET' && !shareId) return {...await listTaskShares(store,user,taskId),emailAvailable:Boolean(getShareMail())};
-    if (method === 'PATCH' && shareId) return updateTaskShare(store,user,taskId,shareId,body);
-    if (method === 'DELETE' && shareId) return revokeTaskShare(store,user,taskId,shareId);
+    const [, taskId, shareId] = share;
+    if (method === 'GET' && !shareId) return { ...await listTaskShares(store, user, taskId), emailAvailable: Boolean(getShareMail()) };
+    if (method === 'PATCH' && shareId) return updateTaskShare(store, user, taskId, shareId, body);
+    if (method === 'DELETE' && shareId) return revokeTaskShare(store, user, taskId, shareId);
   }
   const task = /^\/api\/tasks\/([\w-]+)(?:\/(comments|restore|undo|board|board-status|folder|checklist))?$/.exec(path);
   if (task) {
-    const [,id,action] = task;
-    if (method === 'GET' && !action) return taskDetails(store,user.id,id);
-    if (method === 'POST' && action === 'comments') return {id:await addComment(store,user.id,id,body)};
-    if (method === 'POST' && action === 'restore') { await restoreTask(store,user.id,id,body.version); return {ok:true}; }
-    if (method === 'POST' && action === 'undo') { await undoField(store,user.id,id,body); return {ok:true}; }
-    if (method === 'PATCH' && action === 'board') { await editTaskBoard(store,user.id,id,body); return {ok:true}; }
-    if (method === 'PATCH' && action === 'checklist') return editChecklist(store,user.id,id,body);
+    const [, id, action] = task;
+    if (method === 'GET' && !action) return taskDetails(store, user.id, id);
+    if (method === 'POST' && action === 'comments') return { id: await addComment(store, user.id, id, body) };
+    if (method === 'POST' && action === 'restore') { await restoreTask(store, user.id, id, body.version); return { ok: true }; }
+    if (method === 'POST' && action === 'undo') { await undoField(store, user.id, id, body); return { ok: true }; }
+    if (method === 'PATCH' && action === 'board') { await editTaskBoard(store, user.id, id, body); return { ok: true }; }
+    if (method === 'PATCH' && action === 'checklist') return editChecklist(store, user.id, id, body);
     if (method === 'PATCH' && action === 'board-status') {
-      await editTask(store,user.id,id,{status:body.status,version:body.version,confirmResponsibility:body.confirmResponsibility},null,true);
-      return {ok:true};
+      await editTask(store, user.id, id, { status: body.status, version: body.version, confirmResponsibility: body.confirmResponsibility }, null, true);
+      return { ok: true };
     }
     if (method === 'PATCH' && action === 'folder') {
-      await getTask(store,user.id,id);
-      return {folderId:await setTaskFolder(store,user.id,id,body.folderId)};
+      await getTask(store, user.id, id);
+      return { folderId: await setTaskFolder(store, user.id, id, body.folderId) };
     }
-    if (method === 'PATCH' && !action) { await editTask(store,user.id,id,body); return {ok:true}; }
-    if (method === 'DELETE' && !action) { await deleteTask(store,user.id,id,body.version); return {ok:true}; }
+    if (method === 'PATCH' && !action) { await editTask(store, user.id, id, body); return { ok: true }; }
+    if (method === 'DELETE' && !action) { await deleteTask(store, user.id, id, body.version); return { ok: true }; }
   }
-  throw new ApiError(404,'ไม่พบ API ที่เรียกใช้');
+  throw new ApiError(404, 'ไม่พบ API ที่เรียกใช้');
 }
 
-export function makeApiHandler(store:Store,service:ImageService=resource,getShareMail=taskShareMail) {
+export function makeApiHandler(store: Store, service: ImageService = resource, getShareMail = taskShareMail) {
   const throttle = rateLimiter();
-  return async (req:IncomingMessage,res:ServerResponse) => {
-    res.setHeader('X-Content-Type-Options','nosniff');
-    res.setHeader('Referrer-Policy','same-origin');
+  return async (req: IncomingMessage, res: ServerResponse) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'same-origin');
     try {
-      const path = new URL(req.url,'http://localhost').pathname;
+      const path = new URL(req.url, 'http://localhost').pathname;
       const method = req.method;
-      if (!path.startsWith('/api/')) throw new ApiError(404,'ไม่พบ API ที่เรียกใช้');
+      if (!path.startsWith('/api/')) throw new ApiError(404, 'ไม่พบ API ที่เรียกใช้');
       if (path === '/api/health/ready' && (method === 'GET' || method === 'HEAD')) {
-        try { await store.db.command({ping:1},{signal:AbortSignal.timeout(2000)}); }
-        catch { return json(res,503,{ok:false}); }
-        return json(res,200,{ok:true});
+        try { await store.db.command({ ping: 1 }, { signal: AbortSignal.timeout(2000) }); }
+        catch { return json(res, 503, { ok: false }); }
+        return json(res, 200, { ok: true });
       }
       if (method !== 'GET') checkOrigin(req);
-      if (method === 'GET' && inviteRecipientPath.test(path)) throttle(req,'/api/tasks/invite-recipients',150);
-      if (method === 'POST' && ['/api/login','/api/demo','/api/register','/api/password/forgot','/api/password/reset',
-        '/api/email/verify','/api/email/resend','/api/profile/password','/api/profile/recovery-codes','/api/join','/api/task-shares/accept',googleSetupPath].includes(path)) throttle(req,path);
-      if (method === 'GET' && path === '/api/auth/options') return json(res,200,googleAuthOptions(req));
-      if (await handleGoogleAuth(store,req,res,path)) return;
-      if (await handleRecovery(store,req,res,path)) return;
-      if (await handleEntityImage(store,req,res,path,service)) return;
+      if (method === 'GET' && inviteRecipientPath.test(path)) throttle(req, '/api/tasks/invite-recipients', 150);
+      if (method === 'POST' && ['/api/login', '/api/demo', '/api/register', '/api/password/forgot', '/api/password/reset',
+        '/api/email/verify', '/api/email/resend', '/api/profile/password', '/api/profile/recovery-codes', '/api/join', '/api/task-shares/accept', googleSetupPath].includes(path)) throttle(req, path);
+      if (method === 'GET' && path === '/api/auth/options') return json(res, 200, googleAuthOptions(req));
+      if (await handleGoogleAuth(store, req, res, path)) return;
+      if (await handleRecovery(store, req, res, path)) return;
+      if (await handleEntityImage(store, req, res, path, service)) return;
       const imageRoute = /^\/api\/tasks\/([\w-]+)\/comments\/([\w-]+)\/image$/.exec(path);
       if (method === 'GET' && imageRoute) {
-        const result = await loadCommentImage(store,req,imageRoute[1],imageRoute[2],service);
-        res.writeHead(200,{'Content-Type':result.mimeType,'Content-Length':result.bytes.length,'Cache-Control':'private, no-store'});
+        const result = await loadCommentImage(store, req, imageRoute[1], imageRoute[2], service);
+        res.writeHead(200, { 'Content-Type': result.mimeType, 'Content-Length': result.bytes.length, 'Cache-Control': 'private, no-store' });
         res.end(result.bytes);
         return;
       }
       const comments = /^\/api\/tasks\/([\w-]+)\/comments$/.exec(path);
       if (method === 'POST' && comments && /^multipart\/form-data\b/i.test(req.headers['content-type'] ?? '')) {
-        return json(res,201,await attachImage(store,req,comments[1],service));
+        return json(res, 201, await attachImage(store, req, comments[1], service));
       }
       const body = method === 'GET' ? {} : await readJson(req);
       if (method === 'POST' && path === '/api/register') {
         const credentials = await registrationCredentials(body);
-        await checkRegistrationAvailability(store,credentials);
+        await checkRegistrationAvailability(store, credentials);
         const mail = verificationMail();
-        if (mail) return json(res,200,await beginEmailVerification(store,credentials,mail));
-        return json(res,200,await atomic(store,tx => completeRegistration(tx,req,res,credentials,false)));
+        if (mail) return json(res, 200, await beginEmailVerification(store, credentials, mail));
+        return json(res, 200, await atomic(store, tx => completeRegistration(tx, req, res, credentials, false)));
       }
       if (method === 'POST' && path === '/api/email/verify') {
-        const result = await confirmEmailVerification(store,body.challengeId,body.code,
-          (tx,credentials) => completeRegistration(tx,req,res,credentials,true));
-        return json(res,200,result);
+        const result = await confirmEmailVerification(store, body.challengeId, body.code,
+          (tx, credentials) => completeRegistration(tx, req, res, credentials, true));
+        return json(res, 200, result);
       }
       if (method === 'POST' && path === '/api/email/resend') {
         const mail = verificationMail();
-        if (!mail) throw new ApiError(503,'ระบบส่งอีเมลยืนยันยังไม่พร้อมใช้งาน');
-        return json(res,200,await resendEmailVerification(store,body.challengeId,mail));
+        if (!mail) throw new ApiError(503, 'ระบบส่งอีเมลยืนยันยังไม่พร้อมใช้งาน');
+        return json(res, 200, await resendEmailVerification(store, body.challengeId, mail));
       }
       const share = taskSharePath.exec(path);
       if (method === 'POST' && share && !share[2]) {
-        throttle(req,'/api/tasks/shares');
-        return json(res,200,await inviteToTask(store,req,share[1],body,getShareMail));
+        throttle(req, '/api/tasks/shares');
+        return json(res, 200, await inviteToTask(store, req, share[1], body, getShareMail));
       }
-      const result = await atomic(store,tx => route(tx,req,res,path,body,getShareMail));
-      const created = method === 'POST' && (comments || ['/api/workspaces','/api/projects','/api/tasks'].includes(path));
-      json(res,created ? 201 : 200,result);
+      const projectDelete = method === 'DELETE' ? /^\/api\/projects\/([\w-]+)$/.exec(path) : null;
+      if (projectDelete) {
+        const deletedImage = await atomic(store, async tx => {
+          const user = await currentUser(tx, req);
+          if (!user) throw new ApiError(401, 'กรุณาเข้าสู่ระบบ');
+          return deleteProject(tx, user.id, projectDelete[1]);
+        });
+        if (deletedImage) await cleanupAfterCommit(store, service, deletedImage);
+        return json(res, 200, { ok: true });
+      }
+      const result = await atomic(store, tx => route(tx, req, res, path, body, getShareMail));
+      const created = method === 'POST' && (comments || ['/api/workspaces', '/api/projects', '/api/tasks'].includes(path));
+      json(res, created ? 201 : 200, result);
     } catch (error) {
       res.removeHeader('Set-Cookie');
-      if (error instanceof ApiError) return json(res,error.status,{error:error.message});
-      console.error('MeTeam API error',error.name,error.code);
-      json(res,500,{error:'เกิดข้อผิดพลาดภายในระบบ'});
+      if (error instanceof ApiError) return json(res, error.status, { error: error.message });
+      console.error('MeTeam API error', error.name, error.code);
+      json(res, 500, { error: 'เกิดข้อผิดพลาดภายในระบบ' });
     }
   };
 }
 
-export function makeServer(store:Store,service:ImageService=resource,getShareMail=taskShareMail) {
-  return createServer({requestTimeout:30000,headersTimeout:15000},makeApiHandler(store,service,getShareMail));
+export async function redirectSignedInHome(store: Store, req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  const url = new URL(req.url ?? '/', 'http://localhost');
+  if (url.pathname !== '/' && url.pathname !== '/register' && url.pathname !== '/register/') return false;
+  let user;
+  try { user = await currentUser(store, req); }
+  catch { return false; }
+  if (!user || user.demo) return false;
+  res.writeHead(302, {
+    Location: workspacePath + (url.pathname === '/' ? url.search : ''),
+    'Cache-Control': 'no-store',
+    Vary: 'Cookie',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'same-origin',
+  });
+  res.end();
+  return true;
+}
+
+export function makeServer(store: Store, service: ImageService = resource, getShareMail = taskShareMail) {
+  return createServer({ requestTimeout: 30000, headersTimeout: 15000 }, makeApiHandler(store, service, getShareMail));
 }
