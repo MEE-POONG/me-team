@@ -219,7 +219,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     if (!entry?.canShare) closeShares?.();
     if (mode === 'detail' && entry && task
         && (entry.canEdit !== task.canEdit || entry.canShare !== task.canShare || entry.canDelete !== task.canDelete
-          || entry.canApprove !== task.canApprove || entry.shared !== task.shared || entry.parentId !== task.parentId)) render();
+          || entry.canApprove !== task.canApprove || entry.shared !== task.shared || entry.parentId !== task.parentId || entry.projectId !== task.projectId)) render();
   };
 
   function accessDenied(error) {

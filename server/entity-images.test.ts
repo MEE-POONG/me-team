@@ -121,4 +121,15 @@ test('entity images follow membership and ownership, handle racing replacements 
   assert.equal((await send('owner','tasks/child')).status,404);
   await rows(store,'tasks').updateOne({_id:'child'},{$set:{deletedBatch:null}});
   assert.equal(await (await send('owner','tasks/child')).text(),'winner');
+
+  // Deleting a project cleans up its uploaded cover image.
+  const projectCover = (await rows(store,'projects').findOne({_id:'project'})).image.resourceId;
+  assert.equal(objects.has(projectCover),true);
+  const removed = await fetch('http://127.0.0.1:' + address.port + '/api/projects/project',{
+    method:'DELETE',headers:{cookie:'meteam_session=' + tokens.owner},
+  });
+  assert.equal(removed.status,200);
+  assert.equal(objects.has(projectCover),false);
+  assert.equal(await rows(store,'image_cleanup').countDocuments(),0);
+  assert.equal((await send('owner','projects/project')).status,404);
 });

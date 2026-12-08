@@ -6,6 +6,7 @@ import { ApiError, choice, stringField, resolvePlan, idField, noAccess, noDelete
   derivedStatus, terminal, validateFields, validateRange, fieldLabels, reversibleFields, fieldValue } from './task-validation.ts';
 import { rows, nextSeq as seq } from './mongo.ts';
 import type { Store } from './mongo.ts';
+import type { UploadedImage } from './resource.ts';
 import { taskShareAccess } from './task-shares.ts';
 import { setTaskFolder } from './task-folders.ts';
 
@@ -69,6 +70,37 @@ export async function editProject(s:Store, actorId:string, id:string, input:Inpu
   if (await workspaceRole(s,actorId,project.workspaceId,true) !== 'owner') throw new ApiError(403,'เฉพาะเจ้าของพื้นที่เท่านั้นที่แก้ไขกระบวนการของโปรเจกต์ได้');
   const plan = resolvePlan(input,{workflow:project.workflow,requiresTest:project.requiresTest});
   await rows(s,'projects').updateOne({_id:id},{$set:{workflow:plan.workflow,requiresTest:Number(plan.requiresTest)}},opt(s));
+}
+
+export async function deleteProject(s:Store, actorId:string, id:string):Promise<UploadedImage | undefined> {
+  const projectId = idField(id);
+  const projects = rows(s,'projects');
+  const project = await projects.findOne({_id:projectId},opt(s));
+  if (!project) throw noAccess();
+  if (await workspaceRole(s,actorId,project.workspaceId,true) !== 'owner') throw new ApiError(403,'เฉพาะเจ้าของพื้นที่เท่านั้นที่ลบโปรเจกต์ได้');
+  const removed = await projects.deleteOne({_id:projectId,workspaceId:project.workspaceId},opt(s));
+  if (!removed.deletedCount) throw noAccess();
+  const tasks = rows(s,'tasks');
+  const affected = await tasks.find(
+    {workspaceId:project.workspaceId,projectId},
+    {...opt(s),projection:{_id:1}},
+  ).toArray();
+  if (affected.length) {
+    const ids = affected.map(task => task._id);
+    await tasks.updateMany({_id:{$in:ids}},{$set:{projectId:null},$inc:{version:1}},opt(s));
+    await rows(s,'history').insertMany(
+      ids.map(taskId => eventDocument(taskId,actorId,`นำออกจากโปรเจกต์ “${project.name}” ที่ถูกลบ`)),
+      opt(s),
+    );
+  }
+  if (project.image?.resourceId) {
+    await rows(s,'image_cleanup').updateOne(
+      {_id:project.image.resourceId},
+      {$set:{queuedAt:new Date()}},
+      {...opt(s),upsert:true},
+    );
+    return project.image as UploadedImage;
+  }
 }
 
 async function checkedProject(s:Store, workspaceId:string, id:unknown) {

@@ -21,6 +21,8 @@ export interface ViewContext {
   taskBoard?: TaskBoard;
   onDeleteBoardColumn?: (id: string) => void;
   onMoveToFolder?: (id: string) => void;
+  onMoveToProject?: (id: string) => void;
+  onDeleteTask?: (id: string) => void;
   folderNames?: Map<string,string>;
   taskFolderIds?: Record<string,string | undefined>;
   onBoardChange?: (change: Record<string, unknown>) => Promise<void>;
@@ -157,14 +159,25 @@ function listRow(task: Task, env: ViewEnv) {
   const id = esc(task.id);
   const projectLabel = env.showProject ? projectTag(task, env) : '';
   return `<tr class="mt-task-row" data-row="${id}">
-    <td class="mt-task-cell"><div class="mt-task-name">${taskCover(task,'mt-list-cover')}${taskName(task,env)}${folderAction(task,env)}</div></td>
+    <td class="mt-task-cell"><div class="mt-task-name">${taskCover(task,'mt-list-cover')}${taskName(task,env)}${taskActions(task,env)}</div></td>
     ${projectLabel ? `<td class="mt-project-col">${projectLabel}</td>` : ''}<td class="mt-people-col">${avatars(task, env)}</td><td class="mt-due-col">${due(task, env)}</td><td class="mt-priority-col">${priority(task)}</td>
   </tr>`;
 }
-function folderAction(task: Task, env: ViewEnv) {
-  if (!env.onMoveToFolder) return '';
-  const label = esc('ย้ายงานเข้าโฟลเดอร์ · '+task.title);
-  return `<button type="button" class="mt-icon-button mt-folder-action" data-action="move-to-folder" data-id="${esc(task.id)}" aria-label="${label}" title="${label}">${icon('folder',16)}</button>`;
+function taskActions(task: Task, env: ViewEnv) {
+  const buttons: string[] = [];
+  if (env.onMoveToProject && !task.parentId && !task.shared && task.canEdit !== false) {
+    const label = esc('ย้ายงานเข้าโปรเจกต์ · '+task.title);
+    buttons.push(`<button type="button" class="mt-icon-button mt-folder-action" data-action="move-to-project" data-id="${esc(task.id)}" aria-label="${label}" title="${label}">${icon('layers',15)}</button>`);
+  }
+  if (env.onMoveToFolder) {
+    const label = esc('ย้ายงานเข้าโฟลเดอร์ · '+task.title);
+    buttons.push(`<button type="button" class="mt-icon-button mt-folder-action" data-action="move-to-folder" data-id="${esc(task.id)}" aria-label="${label}" title="${label}">${icon('folder',15)}</button>`);
+  }
+  if (env.onDeleteTask && task.canDelete) {
+    const label = esc('ย้ายงานเข้าถังขยะ · '+task.title);
+    buttons.push(`<button type="button" class="mt-icon-button mt-folder-action mt-delete-action" data-action="delete-task" data-id="${esc(task.id)}" aria-label="${label}" title="${label}">${icon('trash-2',15)}</button>`);
+  }
+  return buttons.length ? `<div class="mt-card-actions">${buttons.join('')}</div>` : '';
 }
 function checklistProgress(task:Task) {
   const progress = task.checklistProgress;
@@ -187,7 +200,7 @@ function taskCard(task: Task, env: ViewEnv, progress?: {total:number,done:number
         ${taskName(task,env)}
         <div class="mt-list-card-project">${statusPill(task.status)}${project}${folder ? `<span class="mt-task-folder-tag">${icon('folder',12)}${esc(folder)}</span>` : ''}</div>
       </div>
-      ${folderAction(task,env)}
+      ${taskActions(task,env)}
     </div>
     ${task.description?.trim() ? `<p class="mt-list-card-description">${esc(task.description)}</p>` : ''}
     ${progress ? `<div class="mt-list-card-progress">
@@ -425,6 +438,8 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
     switch (action) {
       case 'open': ctx.onOpen(id); return;
       case 'move-to-folder': ctx.onMoveToFolder?.(id); return;
+      case 'move-to-project': ctx.onMoveToProject?.(id); return;
+      case 'delete-task': ctx.onDeleteTask?.(id); return;
       case 'delete-board-column': ctx.onDeleteBoardColumn?.(id); return;
       case 'create': ctx.onCreate(date ? { dueDate: date } : {}); return;
       case 'group':

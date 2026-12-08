@@ -266,9 +266,12 @@
 }
 .mt-list-card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .mt-list-card-title { min-width: 0; }
+.mt-card-actions { display: inline-flex; align-items: center; gap: 4px; flex: none; }
 .mt-view .mt-list-card .mt-folder-action { width: 31px; height: 31px; border-radius: 9px; color: var(--card-ink); background: var(--card-tint); }
 .mt-view .mt-list-card .mt-folder-action:hover { background: var(--card-edge); }
-.mt-task-name .mt-folder-action { margin-inline-start: auto; }
+.mt-view .mt-list-card .mt-delete-action:hover,
+.mt-view .mt-icon-button.mt-delete-action:hover { color: light-dark(#ae4140, #ec9893); background: color-mix(in srgb, #d14a47 14%, var(--surface)); }
+.mt-task-name .mt-card-actions { margin-inline-start: auto; }
 .mt-task-folder-tag { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 6px; border-radius: 6px; background: var(--surface-2); color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .mt-list-card .mt-title-line { flex-wrap: wrap; }
 .mt-list-card .mt-title-button { padding-block: 1px; white-space: normal; overflow-wrap: anywhere; font-size: 15px; font-weight: 700; }

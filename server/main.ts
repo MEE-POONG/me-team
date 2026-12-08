@@ -1,7 +1,7 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { atomic, rows, type Store } from './mongo.ts';
 import { currentUser, startSession, signOut, authenticate, createAccount, registrationCredentials, invite, joinGroup, removeMember, leaveTeam, editProfile, changePassword } from './accounts.ts';
-import { createWorkspace, editTeam, createProject, editProject, editProjectMember, createTask, editTask, editTaskBoard, editChecklist, deleteTask, restoreTask, addComment, taskDetails, undoField, getTask } from './tasks.ts';
+import { createWorkspace, editTeam, createProject, editProject, deleteProject, editProjectMember, createTask, editTask, editTaskBoard, editChecklist, deleteTask, restoreTask, addComment, taskDetails, undoField, getTask } from './tasks.ts';
 import { createTaskFolder, deleteTaskFolder, renameTaskFolder, setTaskFolder } from './task-folders.ts';
 import { moveProject } from './project-move.ts';
 import { ApiError, choice } from './tasks.ts';
@@ -11,12 +11,13 @@ import { getReminders, updateReminders } from './reminders.ts';
 import { checkOrigin, readJson } from './request.ts';
 import { attachImage, loadCommentImage, type ImageService } from './comment-files.ts';
 import * as resource from './resource.ts';
-import { handleEntityImage } from './entity-images.ts';
+import { cleanupAfterCommit, handleEntityImage } from './entity-images.ts';
 import { handleRecovery, issueRecoveryCodes } from './recovery.ts';
 import { verificationMail } from './recovery-mail.ts';
 import { beginEmailVerification, confirmEmailVerification, resendEmailVerification } from './email-verification.ts';
 import { googleAuthOptions, handleGoogleAuth } from './google-auth.ts';
 import { googleSetupPath } from '../shared/account.ts';
+import { workspacePath } from '../shared/routes.ts';
 import { acceptTaskInvite, findTaskInviteRecipients, inviteToTask, listTaskShares, redeemTaskInviteCode, revokeTaskInviteCode, revokeTaskShare, taskShareMail, updateTaskShare } from './task-invitations.ts';
 
 const taskSharePath = /^\/api\/tasks\/([\w-]+)\/shares(?:\/([\w-]+))?$/;
@@ -211,6 +212,16 @@ export function makeApiHandler(store:Store,service:ImageService=resource,getShar
         throttle(req,'/api/tasks/shares');
         return json(res,200,await inviteToTask(store,req,share[1],body,getShareMail));
       }
+      const projectDelete = method === 'DELETE' ? /^\/api\/projects\/([\w-]+)$/.exec(path) : null;
+      if (projectDelete) {
+        const deletedImage = await atomic(store,async tx => {
+          const user = await currentUser(tx,req);
+          if (!user) throw new ApiError(401,'กรุณาเข้าสู่ระบบ');
+          return deleteProject(tx,user.id,projectDelete[1]);
+        });
+        if (deletedImage) await cleanupAfterCommit(store,service,deletedImage);
+        return json(res,200,{ok:true});
+      }
       const result = await atomic(store,tx => route(tx,req,res,path,body,getShareMail));
       const created = method === 'POST' && (comments || ['/api/workspaces','/api/projects','/api/tasks'].includes(path));
       json(res,created ? 201 : 200,result);
@@ -221,6 +232,25 @@ export function makeApiHandler(store:Store,service:ImageService=resource,getShar
       json(res,500,{error:'เกิดข้อผิดพลาดภายในระบบ'});
     }
   };
+}
+
+export async function redirectSignedInHome(store:Store,req:IncomingMessage,res:ServerResponse):Promise<boolean> {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  const url = new URL(req.url ?? '/','http://localhost');
+  if (url.pathname !== '/' && url.pathname !== '/register' && url.pathname !== '/register/') return false;
+  let user;
+  try { user = await currentUser(store,req); }
+  catch { return false; }
+  if (!user || user.demo) return false;
+  res.writeHead(302,{
+    Location:workspacePath + (url.pathname === '/' ? url.search : ''),
+    'Cache-Control':'no-store',
+    Vary:'Cookie',
+    'X-Content-Type-Options':'nosniff',
+    'Referrer-Policy':'same-origin',
+  });
+  res.end();
+  return true;
 }
 
 export function makeServer(store:Store,service:ImageService=resource,getShareMail=taskShareMail) {

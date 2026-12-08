@@ -59,7 +59,7 @@ async function cleanup(store:Store, service:ImageService, resourceId:string) {
   }
 }
 
-async function cleanupAfterCommit(store:Store, service:ImageService, previous?:UploadedImage) {
+export async function cleanupAfterCommit(store:Store, service:ImageService, previous?:UploadedImage) {
   if (previous) await cleanup(store,service,previous.resourceId);
   try {
     const pending = await rows(store,'image_cleanup').findOne(

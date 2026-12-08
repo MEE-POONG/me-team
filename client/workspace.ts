@@ -7,6 +7,7 @@ import { matchesOverviewMetric, overviewMetrics, renderOverview } from './worksp
 import { showDialog, closeDialog, setupDialogs } from './dialogs';
 import { googleContinuation, showAuth, startGoogleAuth } from './auth';
 import { statusLabel, workflowNames, type Status, type Plan } from '../shared/workflow';
+import { parseWorkspaceRoute, workspaceRoutePath, type WorkspacePage } from '../shared/routes';
 import type { AppState, Reminders, Task, TaskContext } from './types';
 
 const demoAccountKey = 'meteam-selected-demo';
@@ -14,7 +15,8 @@ const demoAccountKey = 'meteam-selected-demo';
 export function mountWorkspace(app: HTMLElement): () => void {
 const lifetime = new AbortController();
 const listeners = {signal:lifetime.signal};
-const ui = { page:'overview', workspaceId:null, projectId:null, listMode:'card' as ViewContext['listMode'], query:'', status:'', priority:'', metric:'', menu:false };
+const initialRoute = parseWorkspaceRoute(location.pathname) ?? { page:'overview' as WorkspacePage, projectId:null };
+const ui = { page:initialRoute.page as WorkspacePage, workspaceId:null as string | null, projectId:initialRoute.projectId as string | null, listMode:'card' as ViewContext['listMode'], query:'', status:'', priority:'', metric:'', menu:false };
 const taskBoardPath: string[] = [];
 let subtaskView: Extract<ViewContext['view'],'board'|'calendar'|'timeline'|'gantt'> = 'board';
 let listScope = 'all';
@@ -59,7 +61,19 @@ function setTheme() {
   document.documentElement.dataset.accent = state.user.accent;
   document.documentElement.dataset.mode = state.user.mode;
 }
-function navigate(page='overview', projectId=null, metric='') {
+function syncRouteUrl(mode: 'push' | 'replace' = 'push') {
+  const nextPath = workspaceRoutePath(ui.page, ui.projectId);
+  const current = new URL(location.href);
+  if (current.pathname === nextPath) return;
+  current.pathname = nextPath;
+  if (mode === 'push') {
+    current.hash = '';
+    history.pushState(history.state, '', current);
+  } else {
+    history.replaceState(history.state, '', current);
+  }
+}
+function navigate(page: WorkspacePage = 'overview', projectId: string | null = null, metric = '', historyMode: 'push' | 'replace' | 'none' = 'push') {
   taskBoardPath.length = 0;
   listScope = 'all';
   activeTaskFolder = null;
@@ -67,6 +81,7 @@ function navigate(page='overview', projectId=null, metric='') {
   Object.assign(ui, { page, projectId, query:'', menu:false });
   clearFilters();
   ui.metric = metric;
+  if (historyMode !== 'none') syncRouteUrl(historyMode);
   closeDialog();
   render();
   window.scrollTo(0,0);
@@ -83,14 +98,14 @@ function navButton(page, name, glyph, count: string | number='') {
 function sidebar() {
   const ws = workspace();
   const logo = entityImageSrc('workspaces',ws.id,ws.imageUrl);
-  return `<aside class="sidebar" id="sidebar"><a class="brand" href="#overview" data-page="overview"><img width="36" height="36" src="/mark.svg" alt=""><span>MeTeam</span></a>
+  return `<aside class="sidebar" id="sidebar"><a class="brand" href="${workspaceRoutePath('overview')}" data-page="overview"><img width="36" height="36" src="/mark.svg" alt=""><span>MeTeam</span></a>
     <button class="ws-picker" data-action="workspaces"><span class="ws-symbol">${logo?`<img src="${esc(logo)}" alt="">`:icon(ws.type==='personal'?'user-round':ws.type==='organization'?'building-2':'layers',18)}</span><span class="ws-lines"><small>พื้นที่ทำงาน</small><b>${esc(ws.name)}</b></span>${icon('chevrons-up-down',15)}</button>
     <nav class="side-nav" aria-label="เมนูหลัก"><div class="nav-label">พื้นที่ทำงาน</div>
     ${navButton('overview','ภาพรวมงาน','layout-dashboard')}${navButton('mine','งานของฉัน','circle-check-big')}${state.user.demo ? '' : navButton('shared',sharedPage,'user-round-plus',state.taskInvites?.length)}${navButton('inbox','การแจ้งเตือน','bell',unread())}
     <div class="nav-section"><div class="nav-label">โปรเจกต์ ${ws.role==='owner'?`<button class="icon-btn small" data-action="project" aria-label="เพิ่มโปรเจกต์">${icon('plus',15)}</button>`:''}</div>
     ${state.projects.filter(p=>p.workspaceId===ws.id).map(p=>{
       const current = ui.page==='project' && ui.projectId===p.id;
-      return `<button class="nav-link project-link${current?' active':''}" data-project="${esc(p.id)}"${current?' aria-current="page"':''}><i style="--project:${projectColor(p.color)}"></i><span>${esc(p.name)}</span></button>`;
+      return `<div class="project-nav-item${current?' active':''}"><button class="nav-link project-link${current?' active':''}" data-project="${esc(p.id)}"${current?' aria-current="page"':''}><i style="--project:${projectColor(p.color)}"></i><span>${esc(p.name)}</span></button>${ws.role==='owner'?`<button type="button" class="icon-btn small project-nav-delete" data-action="project-delete" data-project-id="${esc(p.id)}" aria-label="ลบโปรเจกต์ ${esc(p.name)}" title="ลบโปรเจกต์">${icon('trash-2',14)}</button>`:''}</div>`;
     }).join('') || (ws.role==='owner'?'<button class="quiet-action" data-action="project">เพิ่มโปรเจกต์แรก</button>':'')}</div></nav>
     <div class="side-bottom">${ws.type==='group'?`<button class="nav-link" data-action="members">${icon('users',19)}<span>ทีมและสมาชิก</span></button>`:''}${navButton('trash','ถังขยะ','trash-2')}<button class="nav-link" data-action="settings">${icon('settings',19)}<span>ตั้งค่า</span></button></div>
     <button class="account" data-action="account">${avatar(state.user)}<span><b>${esc(state.user.name)}</b><small>${state.user.demo?'บัญชีทดลอง':'บัญชีส่วนตัว'}</small></span>${icon('chevrons-up-down',15)}</button>
@@ -179,7 +194,7 @@ function taskPage() {
     const done = tasks.filter(task=>task.status==='done').length;
     const percent = tasks.length ? Math.floor(100*done/tasks.length) : 0;
     const planControl = ws.role==='owner'
-      ? `<button class="secondary project-plan-button" data-action="project-plan" aria-label="ตั้งค่าโปรเจกต์และแผน ${workflowNames[p.workflow] || 'Normal'}">${icon('settings',15)}ตั้งค่าโปรเจกต์</button>` : '';
+      ? `<button class="secondary project-plan-button" data-action="project-plan" aria-label="ตั้งค่าโปรเจกต์และแผน ${workflowNames[p.workflow] || 'Normal'}">${icon('settings',15)}ตั้งค่าโปรเจกต์</button><button class="secondary danger project-delete-button" data-action="project-delete" data-project-id="${esc(p.id)}" aria-label="ลบโปรเจกต์ ${esc(p.name)}">${icon('trash-2',15)}ลบโปรเจกต์</button>` : '';
     header = `<header class="project-heading"><div class="project-identity">
       <span class="project-symbol" style="--project:${projectColor(p.color)}">${cover ? `<img src="${esc(cover)}" alt="">` : icon('folder',22)}</span>
       <div><h1 id="task-page-title" tabindex="-1">${esc(p.name)}</h1>
@@ -281,7 +296,10 @@ function drawView() {
   renderViews(target,{view:'list',listMode:ui.listMode,tasks,allTasks:mine ? workspaceTasks() : scoped,projects:state.projects,people:state.people,
     workspaces:state.workspaces,showProject,showWorkspace:mine,defaultPlan,toast,
     onOpen:openTaskBoard,
-    onMoveToFolder:id=>showDialog('task-folder-move',id), folderNames:new Map((state.taskFolders ?? []).map(folder=>[folder.id,folder.name])), taskFolderIds:state.taskFolderIds,
+    onMoveToFolder:id=>showDialog('task-folder-move',id),
+    onMoveToProject:id=>showDialog('task-project-move',id),
+    onDeleteTask:id=>showDialog('task-delete',id),
+    folderNames:new Map((state.taskFolders ?? []).map(folder=>[folder.id,folder.name])), taskFolderIds:state.taskFolderIds,
     onMoveMainCard:moveMainCard,onCreate:createTask,onQuickCreate:quickCreateTask});
 }
 function invitePrompt() {
@@ -464,7 +482,25 @@ function applyState(next, alerts) {
   if (activeTaskFolder && !next.taskFolders?.some(folder=>folder.id===activeTaskFolder)) activeTaskFolder = null;
   while (taskBoardPath.length && !boardTask()) taskBoardPath.pop();
   reminders=alerts;
+  if (!ui.workspaceId && ui.page === 'project' && ui.projectId) {
+    const matchedProject = next.projects.find(p => p.id === ui.projectId);
+    if (matchedProject && next.workspaces.some(w => w.id === matchedProject.workspaceId)) {
+      ui.workspaceId = matchedProject.workspaceId;
+    }
+  }
   ui.workspaceId ??= state.workspaces[0]?.id;
+  if (next.user.demo && ui.page === 'shared') ui.page = 'overview';
+  if (ui.projectId && !next.projects.some(p=>p.id===ui.projectId && p.workspaceId===ui.workspaceId)) {
+    closeDialog();
+    activeTaskFolder = null;
+    selectedDueDate = '';
+    if (ui.page==='project') ui.page='overview';
+    ui.projectId = null;
+    ui.query = '';
+    ui.menu = false;
+    clearFilters();
+  }
+  syncRouteUrl('replace');
   syncTaskAccess(state);
   const search=document.activeElement?.id==='global-search';
   const position=search ? (document.activeElement as HTMLInputElement).selectionStart : 0;
@@ -502,11 +538,12 @@ async function enter() {
   taskBoardPath.length = 0;
   listScope = 'all';
   activeTaskFolder = null;
-  Object.assign(ui,{page:'overview',projectId:null,workspaceId:null,listMode:'card',query:'',menu:false});
+  const route = parseWorkspaceRoute(location.pathname) ?? { page:'overview' as WorkspacePage, projectId:null };
+  Object.assign(ui,{page:route.page,projectId:route.projectId,workspaceId:null,listMode:'card',query:'',menu:false});
   clearFilters();
   await refresh();
   clearSignInRequest();
-  if (inviteToken !== null && !state?.user.demo) navigate('shared');
+  if (inviteToken !== null && !state?.user.demo) navigate('shared',null,'','replace');
 }
 async function enterDemo() {
   const {id}=await api<{id:string}>('/api/demo','POST',{});
@@ -543,7 +580,7 @@ app.addEventListener('click',async event=>{
       app.querySelector<HTMLElement>('#task-page-title')?.focus({preventScroll:true});
       return;
     }
-    if(d.page) return navigate(d.page);
+    if(d.page) return navigate(d.page as WorkspacePage);
     if(d.sharedTask) {
       if (state.tasks.some(task=>task.shared && task.id===d.sharedTask)) openTaskBoard(d.sharedTask);
       return;
@@ -629,6 +666,7 @@ app.addEventListener('click',async event=>{
     if(d.action==='task-board-details'){const parent=boardTask();if(parent) openTask(taskContext,parent.id);return;}
     if(d.action==='board-invite'){const parent=boardTask();if(parent?.canShare) openTaskShares(parent,toast,true);return;}
     if(d.action==='task-folder-manage'){if(activeTaskFolder)showDialog(d.action,activeTaskFolder);return;}
+    if(d.action==='project-delete'){showDialog('project-delete',d.projectId);return;}
     if(d.action==='create'){if(boardTask()?.canEdit || ui.page!=='shared') createTask();return;}
     showDialog(d.action);
   } catch(e){toast(e.message);}
@@ -637,7 +675,7 @@ app.addEventListener('input',event=>{
   if(!(event.target instanceof HTMLInputElement) || event.target.id!=='global-search') return;
   ui.query=event.target.value;
   if(['inbox','trash'].includes(ui.page)){
-    ui.page='tasks';render();const field=document.querySelector<HTMLInputElement>('#global-search');field.focus();field.setSelectionRange(ui.query.length,ui.query.length);
+    ui.page='tasks';syncRouteUrl('push');render();const field=document.querySelector<HTMLInputElement>('#global-search');field.focus();field.setSelectionRange(ui.query.length,ui.query.length);
   } else if (ui.page==='shared') {
     app.querySelector<HTMLElement>('[data-shared-list]').innerHTML = sharedTasks();
   } else drawView();
@@ -702,6 +740,19 @@ async function start(){
   if(signInRequested) clearSignInRequest();
   if(inviteToken!==null) navigate('shared');
 }
+window.addEventListener('popstate',()=>{
+  if(!state) return;
+  const route = parseWorkspaceRoute(location.pathname);
+  if(!route) return navigate('overview',null,'','replace');
+  if(route.page==='shared' && state.user.demo) return navigate('overview',null,'','replace');
+  if(route.page==='project' && route.projectId){
+    const matched = state.projects.find(p=>p.id===route.projectId);
+    if(!matched || !state.workspaces.some(w=>w.id===matched.workspaceId)) return navigate('overview',null,'','replace');
+    ui.workspaceId = matched.workspaceId;
+    return navigate('project',matched.id,'','none');
+  }
+  navigate(route.page,null,'','none');
+},listeners);
 window.addEventListener('hashchange',()=>{
   const token=readResetToken();
   if(token){void loginPage(token);return;}

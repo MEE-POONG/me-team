@@ -1,7 +1,7 @@
 import { api, avatar, esc, icon, priorityLabel, statusLabel } from './ui';
 import { planFields, handlePlanFieldChange } from './plan-fields';
 import { entityImageSrc, imageEditor, saveEntityImage, validateImageSelection, type ImageEntity } from './entity-image';
-import type { Project, Workspace } from './types';
+import type { Project, Task, Workspace } from './types';
 import { usernameHint, usernamePattern } from '../shared/account';
 import { taskBoardColumn, taskBoardColumnIds } from '../shared/task-board';
 
@@ -130,6 +130,49 @@ function settings() {
   content('ตั้งค่า',`<h3>รูปลักษณ์</h3><p class="form-help">บันทึกตัวเลือกไว้กับบัญชีของคุณ</p><div class="setting-row"><h4>สีหลัก</h4><div class="choices">${choices('accent',{green:['เขียว'],blue:['น้ำเงิน']})}</div></div>
     <div class="setting-row"><h4>โหมดหน้าจอ</h4><div class="choices">${choices('mode',{system:['ตามอุปกรณ์','monitor'],light:['สว่าง','sun'],dark:['มืด','moon']})}</div></div><div class="setting-row reminder-setting"><span><b>แจ้งเตือนกำหนดส่งในเว็บ</b><small>งานที่มอบหมายให้คุณ ภายใน 3 วันและงานเลยกำหนด</small></span><button class="switch" role="switch" aria-label="แจ้งเตือนกำหนดส่งในเว็บ" aria-checked="${context.reminders().enabled}" data-alert-setting><i></i></button></div><p class="form-error" data-error role="alert"></p>`);
 }
+function countDescendants(rootId: string, tasks: Task[]): number {
+  const byParent = new Map<string, string[]>();
+  for (const item of tasks) {
+    if (!item.parentId) continue;
+    const children = byParent.get(item.parentId);
+    if (children) children.push(item.id);
+    else byParent.set(item.parentId, [item.id]);
+  }
+  let count = 0;
+  const stack = [rootId];
+  const seen = new Set([rootId]);
+  while (stack.length) {
+    for (const childId of byParent.get(stack.pop()!) ?? []) {
+      if (seen.has(childId)) continue;
+      seen.add(childId);
+      count++;
+      stack.push(childId);
+    }
+  }
+  return count;
+}
+function findOwnedProject(projectId?: string | null): Project | undefined {
+  const ws: Workspace = context.workspace();
+  if (!ws || ws.role !== 'owner' || !projectId) return;
+  return context.state().projects.find((p: Project) => p.id === projectId && p.workspaceId === ws.id);
+}
+function projectDelete(projectId?: string | null) {
+  const project = findOwnedProject(projectId ?? context.ui.projectId);
+  if (!project) return;
+  const state = context.state();
+  const activeCount = state.tasks.filter(t => t.workspaceId === project.workspaceId && t.projectId === project.id).length;
+  const trashCount = state.trash.filter(t => t.workspaceId === project.workspaceId && t.projectId === project.id).length;
+  const note = activeCount
+    ? `งานทั้งหมด ${activeCount} รายการในโปรเจกต์นี้จะไม่ถูกลบ และจะย้ายกลับไปอยู่ในรายการงานรวมของพื้นที่ทำงาน`
+    : 'โปรเจกต์นี้จะถูกลบออกจากพื้นที่ทำงานทันที และไม่สามารถกู้คืนได้';
+  content('ลบโปรเจกต์',`<p>ยืนยันการลบโปรเจกต์ <strong>${esc(project.name)}</strong> หรือไม่?</p>
+    <p class="form-help">${note}</p>
+    ${trashCount ? '<p class="form-help">งานในถังขยะที่เคยอยู่ในโปรเจกต์นี้จะยังกู้คืนได้ตามปกติโดยไม่ผูกกับโปรเจกต์</p>' : ''}
+    <form data-form="project-delete" data-id="${esc(project.id)}" data-task-count="${activeCount}">
+      <p class="form-error" data-error role="alert"></p>
+      <div class="form-footer"><button type="button" class="secondary" data-close>ยกเลิก</button><button class="danger-btn" type="submit">${icon('trash-2',15)}ลบโปรเจกต์</button></div>
+    </form>`);
+}
 function panel(type) {
   const ui=context.ui;
   const user=context.state().user;
@@ -172,11 +215,11 @@ function panel(type) {
   if(type==='workspace')return content('สร้างพื้นที่ทำงาน',`<form data-form="workspace">${input('ชื่อพื้นที่ทำงาน','name','required maxlength="100" autocomplete="off" autofocus')}<label class="field">ประเภทพื้นที่<select name="type">${options({personal:'ส่วนตัว',organization:'องค์กร'},'personal')}</select></label>${imageEditor('โลโก้พื้นที่ทำงาน')}${footer('สร้างพื้นที่')}</form>`);
   if(type==='project')return content('สร้างโปรเจกต์',`<form data-form="project">${input('ชื่อโปรเจกต์','name','required maxlength="100" autocomplete="off" autofocus')}<label class="field">สีประจำโปรเจกต์<select name="color">${options({'#599b88':'เขียว','#638ec5':'น้ำเงิน','#9271bf':'ม่วง','#c9894e':'ส้ม','#c47689':'ชมพู'},'#599b88')}</select></label>${planFields()}${imageEditor('ภาพปกโปรเจกต์')}${footer('สร้างโปรเจกต์')}</form>`);
   if(type==='project-plan'){
-    const project:Project = context.state().projects.find(p=>p.id===ui.projectId);
+    const project = findOwnedProject(ui.projectId);
     if(!project)return;
     return content('ตั้งค่าโปรเจกต์',`<form data-form="project-plan" data-id="${esc(project.id)}"><p class="form-help plan-note">แผนเริ่มต้นสำหรับงานที่สร้างใหม่ใน ${esc(project.name)} ผู้สร้างงานเลือกแผนเฉพาะงานได้</p>${planFields(project.workflow,project.requiresTest)}${imageEditor('ภาพปกโปรเจกต์',entityImageSrc('projects',project.id,project.imageUrl))}${footer('บันทึกโปรเจกต์')}</form>
       <div class="dialog-actions"><button type="button" class="secondary" data-panel="project-members">${icon('users',16)}สมาชิกโปรเจกต์</button>
-      ${user.demo?'':`<button type="button" class="secondary" data-panel="project-move">${icon('arrow-right',16)}ย้ายโปรเจกต์</button>`}</div>`);
+      ${user.demo?'':`<button type="button" class="secondary" data-panel="project-move">${icon('arrow-right',16)}ย้ายโปรเจกต์</button>`}<button type="button" class="text-btn danger" data-panel="project-delete">${icon('trash-2',16)}ลบโปรเจกต์</button></div>`);
   }
   if(type==='project-members'){
     const state=context.state(), ws:Workspace=context.workspace();
@@ -195,7 +238,7 @@ function panel(type) {
       <p class="form-error" data-error role="alert"></p>`);
   }
   if(type==='project-move'){
-    const project:Project = context.state().projects.find(p=>p.id===ui.projectId);
+    const project = findOwnedProject(ui.projectId);
     const source:Workspace = context.workspace();
     if (!project || source.role!=='owner' || user.demo) return;
     const destinations = context.state().workspaces.filter((w:Workspace)=>w.role==='owner' && w.id!==source.id && (w.type==='organization' || source.type==='organization'));
@@ -205,16 +248,22 @@ function panel(type) {
       ${destinations.map((w:Workspace)=>`<option value="${esc(w.id)}">${esc(w.name)} · ${wsLabel[w.type]}</option>`).join('')}</select></label>
       ${footer('ตรวจสอบก่อนย้าย')}</form>` : '<p>ยังไม่มีพื้นที่ปลายทางที่ย้ายได้ คุณต้องเป็นเจ้าของทั้งสองพื้นที่ และอย่างน้อยหนึ่งพื้นที่ต้องเป็นพื้นที่บริษัท</p>');
   }
+  if(type==='project-delete')return projectDelete(ui.projectId);
   if(type==='join')return content('ใช้รหัสเชิญ',`<form data-form="join">${input('รหัสเชิญ','token','required maxlength="128" spellcheck="false" autocomplete="off" autofocus')}${footer('เข้าร่วม')}</form>`);
   if(type==='filters')return content('ตัวกรองงาน',`<form data-form="filters"><label class="field">สถานะ<select name="status">${options({'':'ทุกสถานะ',...statusLabel},ui.status)}</select></label><label class="field">ความสำคัญ<select name="priority">${options({'':'ทุกระดับ',...priorityLabel},ui.priority)}</select></label><div class="form-footer"><button type="button" class="secondary" data-clear>ล้างตัวกรอง</button><button class="primary" type="submit">แสดงงาน</button></div></form>`);
 }
 export function showDialog(type, itemId?: string) {
-  if(!['account','settings','workspaces','workspace','team','team-settings','profile','project','project-plan','join','filters','members','task-folder-create','task-folder-move','task-folder-manage','task-board-column-delete'].includes(type))return;
-  const task = type==='task-folder-move' ? context.state().tasks.find(item=>item.id===itemId) : null;
+  if(!['account','settings','workspaces','workspace','team','team-settings','profile','project','project-plan','project-delete','join','filters','members','task-folder-create','task-folder-move','task-folder-manage','task-project-move','task-delete','task-board-column-delete'].includes(type))return;
+  const targetProject = type==='project-delete' ? findOwnedProject(itemId ?? context.ui.projectId)
+    : type==='project-plan' ? findOwnedProject(context.ui.projectId) : null;
+  if((type==='project-delete' || type==='project-plan') && !targetProject) return;
+  const task = ['task-folder-move','task-project-move','task-delete'].includes(type) ? context.state().tasks.find(item=>item.id===itemId) : null;
   const folder = type==='task-folder-manage' ? context.state().taskFolders?.find(item=>item.id===itemId) : null;
   const boardParent = type==='task-board-column-delete' ? context.boardTask() : null;
   const columnName = boardParent ? boardParent.board?.names?.[itemId] ?? boardParent.board?.columns?.find(column=>column.id===itemId)?.title ?? statusLabel[itemId] : null;
   if(type==='task-folder-move' && !task) return;
+  if(type==='task-project-move' && (!task || task.parentId || task.shared || task.canEdit === false)) return;
+  if(type==='task-delete' && (!task || !task.canDelete)) return;
   if(type==='task-folder-manage' && !folder) return;
   if(type==='task-board-column-delete' && !columnName) return;
   closeDialog();
@@ -242,6 +291,30 @@ export function showDialog(type, itemId?: string) {
       ${input('ชื่อโฟลเดอร์','name',`required maxlength="80" autofocus value="${esc(folder.name)}"`)}
       ${footer('บันทึกชื่อ')}</form>
       <div class="dialog-actions"><button type="button" class="text-btn danger" data-confirm-folder-delete>${icon('trash-2',16)}ลบโฟลเดอร์</button></div>`);
+  } else if(type==='task-project-move' && task){
+    const state = context.state();
+    const projects = state.projects.filter((p: Project) => p.workspaceId === task.workspaceId);
+    const ws = state.workspaces.find((w: Workspace) => w.id === task.workspaceId);
+    if (!projects.length) {
+      content('ย้ายงานเข้าโปรเจกต์',`<p class="form-help">${esc(task.title)}</p><p>ยังไม่มีโปรเจกต์ในพื้นที่ทำงานนี้</p>
+        <div class="dialog-actions">${ws?.role==='owner'?`<button type="button" class="primary" data-panel="project">${icon('plus',16)}สร้างโปรเจกต์</button>`:''}<button type="button" class="secondary" data-close>ปิด</button></div>`);
+    } else {
+      const selected = task.projectId ?? '';
+      const destinations = Object.fromEntries([['','ไม่ระบุโปรเจกต์'],...projects.map((p: Project)=>[p.id,p.name])]);
+      content('ย้ายงานเข้าโปรเจกต์',`<p class="form-help">${esc(task.title)}</p><form data-form="task-project-move" data-id="${esc(task.id)}">
+        <label class="field">โปรเจกต์<select name="projectId" autofocus>${options(destinations,selected)}</select></label>${footer('บันทึก')}
+      </form>`);
+    }
+  } else if(type==='task-delete' && task){
+    const descendants = countDescendants(task.id, context.state().tasks);
+    const summary = descendants
+      ? `งาน <strong>${esc(task.title)}</strong> และงานย่อย ${descendants} งาน รวมถึงความคิดเห็นและประวัติของงานเหล่านี้ จะถูกย้ายเข้าถังขยะพร้อมกัน`
+      : `ยืนยันการย้ายงาน <strong>${esc(task.title)}</strong> เข้าถังขยะหรือไม่?`;
+    content('ย้ายงานเข้าถังขยะ',`<p>${summary}</p><p class="form-help">คุณสามารถกู้คืนงานได้จากหน้าถังขยะภายใน 30 วัน</p>
+      <form data-form="task-delete" data-id="${esc(task.id)}">
+        <p class="form-error" data-error role="alert"></p>
+        <div class="form-footer"><button type="button" class="secondary" data-close>ยกเลิก</button><button class="danger-btn" type="submit">${icon('trash-2',15)}ย้ายเข้าถังขยะ</button></div>
+      </form>`);
   } else if(task){
     const state=context.state();
     const selected=state.taskFolderIds?.[task.id] ?? '';
@@ -249,9 +322,12 @@ export function showDialog(type, itemId?: string) {
     content('ย้ายงานเข้าโฟลเดอร์',`<p class="form-help">${esc(task.title)}</p><form data-form="task-folder-move" data-id="${esc(task.id)}">
       <label class="field">โฟลเดอร์<select name="folderId" autofocus>${options(destinations,selected)}</select></label>${footer('บันทึก')}
     </form>`);
+  } else if(type==='project-delete' && targetProject){
+    projectDelete(targetProject.id);
   } else panel(type);
   el.setAttribute('aria-label',el.querySelector('h2').textContent);
   el.showModal();
+  if(type==='project-delete' || type==='task-delete') el.querySelector<HTMLElement>('[data-close]')?.focus();
   el.addEventListener('change',handlePlanFieldChange);
   el.addEventListener('cancel',e=>{ if(el.dataset.saving) e.preventDefault(); });
   el.addEventListener('close',()=>{el.remove(); if(modal===el)modal=null;});
@@ -285,7 +361,7 @@ export function showDialog(type, itemId?: string) {
         const download=document.createElement('a');download.href=url;download.download='meteam-recovery-codes.txt';
         el.append(download);download.click();download.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);return;
       }
-      if(d.panel){panel(d.panel);el.setAttribute('aria-label',el.querySelector('h2').textContent);el.querySelector<HTMLElement>('[autofocus]')?.focus();return;}
+      if(d.panel){panel(d.panel);el.setAttribute('aria-label',el.querySelector('h2').textContent);el.querySelector<HTMLElement>(d.panel==='project-delete'?'[data-close]':'[autofocus]')?.focus();return;}
       if(d.switch){context.switchWorkspace(d.switch);return;}
       if('clear' in d){Object.assign(context.ui,{status:'',priority:'',metric:''});el.close();context.render();return;}
       if(d.auth || 'logout' in d){await context.signedOut();return;}
@@ -357,6 +433,18 @@ export function showDialog(type, itemId?: string) {
           context.toast('ย้ายโปรเจกต์แล้ว');
           break;
         }
+        case 'project-delete': {
+          const projectId = f.dataset.id;
+          const hadTasks = Number(f.dataset.taskCount) > 0;
+          if (!f.dataset.deleted) {
+            await api('/api/projects/'+encodeURIComponent(projectId),'DELETE');
+            f.dataset.deleted='1';
+          }
+          await context.refresh();
+          if(el.open)el.close();
+          context.toast(hadTasks ? 'ลบโปรเจกต์แล้ว งานในโปรเจกต์ย้ายไปรายการรวม' : 'ลบโปรเจกต์แล้ว');
+          break;
+        }
         case 'task-folder-create': {
           if (!f.dataset.createdId) {
             const result=await api<{id:string}>('/api/task-folders','POST',data);
@@ -370,6 +458,27 @@ export function showDialog(type, itemId?: string) {
         case 'task-folder-move':
           await api('/api/tasks/'+encodeURIComponent(f.dataset.id)+'/folder','PATCH',{folderId:data.folderId || null});
           await context.refresh();el.close();context.toast(data.folderId?'ย้ายงานเข้าโฟลเดอร์แล้ว':'นำงานออกจากโฟลเดอร์แล้ว');break;
+        case 'task-project-move': {
+          const current = context.state().tasks.find((item: Task) => item.id === f.dataset.id);
+          if (!current) throw new Error('ไม่พบงานนี้แล้ว กรุณาลองอีกครั้ง');
+          await api('/api/tasks/'+encodeURIComponent(current.id),'PATCH',{version:current.version,projectId:data.projectId || null});
+          await context.refresh();
+          if(el.open)el.close();
+          context.toast(data.projectId?'ย้ายงานเข้าโปรเจกต์แล้ว':'นำงานออกจากโปรเจกต์แล้ว');
+          break;
+        }
+        case 'task-delete': {
+          if (!f.dataset.deleted) {
+            const current = context.state().tasks.find((item: Task) => item.id === f.dataset.id);
+            if (!current) throw new Error('ไม่พบงานนี้แล้ว กรุณาลองอีกครั้ง');
+            await api('/api/tasks/'+encodeURIComponent(current.id),'DELETE',{version:current.version});
+            f.dataset.deleted='1';
+          }
+          await context.refresh();
+          if(el.open)el.close();
+          context.toast('ย้ายงานเข้าถังขยะแล้ว');
+          break;
+        }
         case 'task-folder-rename':
           await api('/api/task-folders/'+encodeURIComponent(f.dataset.id),'PATCH',{name:data.name});
           await context.refresh();el.close();context.toast('เปลี่ยนชื่อโฟลเดอร์แล้ว');break;
