@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
+import { createHash, createHmac } from 'node:crypto';
 import { once } from 'node:events';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import nodemailer from 'nodemailer';
+import { createAccount } from './accounts.ts';
 import { beginEmailVerification, confirmEmailVerification, resendEmailVerification } from './email-verification.ts';
 import { makeServer } from './main.ts';
 import { appMail, verificationMail, type MailSender } from './recovery-mail.ts';
@@ -10,11 +12,12 @@ import { testStore } from './test-mongo.ts';
 
 const account = {name:'ผู้ใช้สำหรับทดสอบ',email:'confirmation@example.test',passwordHash:'test-password-hash'};
 
-function inbox() {
+function inbox(format = /\b\d{6}\b/) {
   const messages:{email:string;code:string}[] = [];
-  const mail:MailSender = {async send(email,_subject,text) {
-    const code = text.match(/\b\d{8}\b/)?.[0];
+  const mail:MailSender = {async send(email,_subject,text,presentation) {
+    const code = text.match(format)?.[0];
     assert.ok(code);
+    assert.ok(presentation?.html.includes(`>${code}<`));
     messages.push({email,code});
   }};
   return {mail,messages};
@@ -53,7 +56,7 @@ test('email confirmation limits resends and guesses and rejects expired challeng
   const challenges = rows(store,'email_verifications');
   const {challengeId} = await beginEmailVerification(store,account,mail);
   const create = async () => 'confirmed';
-  const wrongCode = (code:string) => code === '00000000' ? '11111111' : '00000000';
+  const wrongCode = (code:string) => code === '000000' ? '111111' : '000000';
   await assert.rejects(resendEmailVerification(store,challengeId,mail),{status:429});
   await assert.rejects(beginEmailVerification(store,account,mail),{status:429});
   await assert.rejects(confirmEmailVerification(store,challengeId,wrongCode(messages[0].code),create),{status:400});
@@ -64,8 +67,10 @@ test('email confirmation limits resends and guesses and rejects expired challeng
   await rows(store,'email_verification_deliveries').updateOne({},{$set:{expiresAt:new Date(Date.now()-1000)}});
   await resendEmailVerification(store,challengeId,mail);
   assert.equal(messages.length,2);
+  assert.notEqual(messages[1].code,messages[0].code);
   assert.equal((await challenges.findOne()).attempts,1);
-  for (let attempt = 0; attempt < 4; attempt++) {
+  await assert.rejects(confirmEmailVerification(store,challengeId,messages[0].code,create),{status:400});
+  for (let attempt = 0; attempt < 3; attempt++) {
     await assert.rejects(confirmEmailVerification(store,challengeId,wrongCode(messages[1].code),create),{status:400});
   }
   await assert.rejects(confirmEmailVerification(store,challengeId,messages[1].code,create),{status:400});
@@ -74,11 +79,27 @@ test('email confirmation limits resends and guesses and rejects expired challeng
   await assert.rejects(confirmEmailVerification(store,challengeId,messages[1].code,create),{status:400});
 });
 
-test('สมัครผ่าน HTTP ต้องยืนยันอีเมลก่อนเริ่มเซสชัน และใช้รหัสซ้ำไม่ได้',async t => {
+test('pending eight-digit signups can finish from the original form, including after a resend',async t => {
   const store = await testStore(t);
-  const messages:{text:string}[] = [];
+  const {mail,messages} = inbox(/\b\d{8}\b/);
+  const challenges = rows(store,'email_verifications');
+  for (const resend of [false,true]) {
+    const challengeId = (resend ? 'ab' : 'cd').repeat(32);
+    const code = '00123456';
+    const _id = createHash('sha256').update(challengeId).digest('hex');
+    const codeHash = createHmac('sha256',Buffer.from(challengeId,'hex')).update(code).digest('hex');
+    await challenges.insertOne({_id,account,codeHash,attempts:0,issuedAt:new Date(Date.now()-61_000),expiresAt:new Date(Date.now()+60_000)});
+    if (resend) await resendEmailVerification(store,challengeId,mail);
+    const result = await confirmEmailVerification(store,challengeId,resend ? messages[0].code : code,async () => 'confirmed');
+    assert.equal(result,'confirmed');
+  }
+});
+
+async function registrationApi(t:TestContext) {
+  const store = await testStore(t);
+  const messages:{text:string;html:string}[] = [];
   t.mock.method(nodemailer,'createTransport',() => ({
-    async sendMail(message:{text:string}) { messages.push(message); },
+    async sendMail(message:typeof messages[number]) { messages.push(message); },
   }));
   const smtp = {SMTP_URL:'smtps://smtp.example.test',SMTP_FROM:'mailer@example.test'};
   for (const [key,value] of Object.entries(smtp)) {
@@ -99,6 +120,25 @@ test('สมัครผ่าน HTTP ต้องยืนยันอีเ�
   const post = (path:string,body:unknown) => fetch(`${origin}/api/${path}`,{
     method:'POST',headers:{'Content-Type':'application/json',Origin:origin},body:JSON.stringify(body),
   });
+  return {store,messages,post,origin};
+}
+
+test('อีเมลที่มีบัญชีแล้วแจ้งเตือนตอนสมัครทันที โดยไม่ส่งรหัสยืนยัน',async t => {
+  const {store,messages,post} = await registrationApi(t);
+  await createAccount(store,{name:'Existing',email:'Member@Example.Test',username:'existing_member',googleSubject:'test-member'});
+  for (const username of ['unused_name','existing_member']) {
+    const response = await post('register',{name:'Signup',email:'MEMBER@example.test',username,password:'fixture-password'});
+    assert.equal(response.status,409);
+    assert.deepEqual(await response.json(),{error:'อีเมลนี้มีบัญชี MeTeam อยู่แล้ว กรุณาเข้าสู่ระบบ'});
+    assert.equal(response.headers.get('set-cookie'),null);
+  }
+  assert.equal(messages.length,0);
+  assert.equal(await rows(store,'email_verifications').countDocuments(),0);
+  assert.equal(await rows(store,'email_verification_deliveries').countDocuments(),0);
+});
+
+test('สมัครผ่าน HTTP ต้องยืนยันอีเมลก่อนเริ่มเซสชัน และใช้รหัสซ้ำไม่ได้',async t => {
+  const {store,messages,post,origin} = await registrationApi(t);
   const signup = {name:account.name,email:account.email,username:'Mail_Fixture',password:'test-password-1234'};
   const registration = await post('register',signup);
   assert.equal(registration.status,200);
@@ -113,15 +153,20 @@ test('สมัครผ่าน HTTP ต้องยืนยันอีเ�
   assert.equal((await fetch(`${origin}/api/state`)).status,401);
   assert.equal((await post('login',{email:signup.email,password:signup.password})).status,401);
 
-  const code = messages[0].text.match(/\b\d{8}\b/)?.[0];
+  const code = messages[0].text.match(/\b\d{6}\b/)?.[0];
   assert.ok(code);
+  assert.ok(messages[0].html.includes(`>${code}<`));
   const proof = {challengeId:pending.challengeId,code};
+  for (const invalid of [code.slice(1),'00'+code,'ABCDEF']) {
+    assert.equal((await post('email/verify',{...proof,code:invalid})).status,400);
+  }
   const verified = await post('email/verify',proof);
   assert.equal(verified.status,200);
   const cookie = verified.headers.get('set-cookie')?.split(';')[0];
   assert.match(cookie ?? '',/^meteam_session=[a-f\d]{64}$/);
   const {id,recoveryCodes} = await verified.json();
-  assert.equal(recoveryCodes.length,6);
+  assert.equal(recoveryCodes,undefined);
+  assert.equal((await rows(store,'users').findOne({_id:id})).recoveryCodes,undefined);
   const state = await fetch(`${origin}/api/state`,{headers:{Cookie:cookie}});
   assert.equal(state.status,200);
   const {user,workspaces} = await state.json();

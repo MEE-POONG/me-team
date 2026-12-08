@@ -298,6 +298,9 @@ test('profile updates, password rotation and team membership work across indepen
   const owner = createClient(), otherDevice = createClient(), peer = createClient();
   const email = 'profile-owner@example.test';
   const signup = await owner.register(email);
+  assert.equal(signup.recoveryCodes,undefined);
+  const backup = await owner.call('POST','profile/recovery-codes',{password:'test-pass-1234'});
+  assert.equal(backup.codes.length,6);
   const {id:peerId} = await peer.register('profile-peer@example.test');
   await otherDevice.call('POST','login',{email,password:'test-pass-1234'});
   await owner.call('PATCH','profile',{name:'มิน',bio:'ออกแบบผลิตภัณฑ์'});
@@ -324,7 +327,7 @@ test('profile updates, password rotation and team membership work across indepen
   const newPassword = 'new-private-password';
   await owner.call('POST','profile/password',{currentPassword:'incorrect',password:newPassword},401);
   const changed = await owner.call('POST','profile/password',{currentPassword:'test-pass-1234',password:newPassword});
-  assert.ok(changed.recoveryCodes.length && !signup.recoveryCodes.includes(changed.recoveryCodes[0]));
+  assert.ok(changed.recoveryCodes.length && !backup.codes.includes(changed.recoveryCodes[0]));
   assert.equal((await owner.state()).user.id,signup.id);
   await otherDevice.call('GET','state',undefined,401);
   await otherDevice.call('POST','login',{email,password:'test-pass-1234'},401);

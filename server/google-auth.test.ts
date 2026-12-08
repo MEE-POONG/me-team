@@ -123,7 +123,8 @@ test('Google sign-in completes new accounts and links existing accounts only aft
   assert.ok(account.emailVerifiedAt);
   assert.equal(account.username,'google-fixture');
   assert.ok(account.passwordHash);
-  assert.equal((await completed.json()).id,account.id);
+  assert.deepEqual(await completed.json(),{id:account.id});
+  assert.equal(account.recoveryCodes,undefined);
   assert.equal((await post(setupPath,credentials,pending)).status,410);
   const memberships = await rows(store,'members').countDocuments({userId:account.id,role:'owner'});
   assert.equal(memberships,1);

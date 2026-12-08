@@ -4,7 +4,6 @@ import {
   accountConflict, createAccount, digest, emailAddress, hashPassword, requireUsername, startSession, verifyPassword,
 } from './accounts.ts';
 import { atomic, rows, type Store } from './mongo.ts';
-import { issueRecoveryCodes } from './recovery.ts';
 import { ApiError } from './task-validation.ts';
 
 export type GoogleIdentity = {googleSubject:string;email:string;name:string};
@@ -119,9 +118,8 @@ export async function completeGoogleSetup(store:Store,req:IncomingMessage,res:Se
     } else {
       id = await createAccount(tx,{...setup.identity,username,passwordHash,emailVerifiedAt:verifiedAt});
     }
-    const recoveryCodes = passwordHash ? await issueRecoveryCodes(tx,id) : undefined;
     await startSession(tx,req,res,id,secure);
-    return {id,...(recoveryCodes ? {recoveryCodes} : {})};
+    return {id};
   });
   setSetupCookie(res,secure,'',0);
   return result;

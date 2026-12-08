@@ -1,7 +1,7 @@
 import { api, esc, icon } from './ui';
-import { displayRecoveryCodes, renderRecovery } from './recovery';
+import { renderRecovery } from './recovery';
 import { workspacePath } from '../shared/routes';
-import { googleSetupPath, usernameHint, usernamePattern } from '../shared/account';
+import { googleSetupPath, signupCodeLength, usernameHint, usernamePattern } from '../shared/account';
 
 export const googleContinuation = 'continue-google';
 
@@ -19,7 +19,7 @@ function errorLine(element: HTMLElement, message: string) {
 const input = (label: string, name: string, opts: string) => `<label class="field">${label}<input name="${name}" ${opts}></label>`;
 
 type EmailChallenge = {verificationRequired:true; challengeId:string; email:string};
-type SignedIn = {id:string; recoveryCodes?:string[]};
+type SignedIn = {id:string};
 type GoogleOptions = {google:boolean; googleOrigin?:string};
 type GoogleSetupDetails = {email:string;username:string;usesExistingPassword:boolean};
 type AuthOptions = {
@@ -66,14 +66,6 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
   const taskInvite=inviteToken!==null;
   let googleOptions:Promise<GoogleOptions>;
   function login(){mode='login';draw();}
-
-  async function complete(account:SignedIn) {
-    if (!account.recoveryCodes?.length) return onEnter();
-    displayRecoveryCodes(host,account.recoveryCodes,async () => {
-      try { await onEnter(); }
-      catch(error) { host.querySelector('[data-status]').textContent=error.message; }
-    });
-  }
 
   function closeGoogleSetup() {
     const url=new URL(location.href);
@@ -131,10 +123,10 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
       data.delete('confirm');
       submit.disabled=true;
       try{
-        const account=await api<SignedIn>(googleSetupPath,'POST',Object.fromEntries(data));
+        await api(googleSetupPath,'POST',Object.fromEntries(data));
         if(!form.isConnected)return;
         closeGoogleSetup();
-        await complete(account);
+        await onEnter();
       }catch(error){
         if(!form.isConnected)return;
         errorLine(form,error.message);
@@ -143,8 +135,8 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
   }
 
   function confirmEmail(challenge:EmailChallenge) {
-    host.innerHTML=authCard('ยืนยันอีเมล',`<p>กรอกรหัส 8 หลักที่ส่งไปยัง <strong>${esc(challenge.email)}</strong> ภายใน 15 นาที</p>
-      <form>${input('รหัสยืนยัน','code','type="text" inputmode="numeric" pattern="[0-9]{8}" minlength="8" maxlength="8" autocomplete="one-time-code" required')}
+    host.innerHTML=authCard('ยืนยันอีเมล',`<p id="signup-code-hint">กรอกรหัส ${signupCodeLength} หลักที่ส่งไปยัง <strong>${esc(challenge.email)}</strong> ภายใน 15 นาทีหลังเริ่มสมัคร</p>
+      <form>${input('รหัสยืนยัน','code',`type="text" inputmode="numeric" pattern="[0-9]{${signupCodeLength}}" maxlength="${signupCodeLength}" autocomplete="one-time-code" aria-describedby="signup-code-hint" required`)}
       <p class="form-error" data-error role="alert"></p><p class="form-help" data-status role="status"></p>
       <button class="primary" type="submit">ยืนยันอีเมล${icon('arrow-right',16)}</button></form>
       <div class="auth-links"><button type="button" class="text-btn" data-back>กลับไปสมัครสมาชิก</button><button type="button" class="text-btn" data-resend>ส่งรหัสอีกครั้ง</button></div>`);
@@ -161,8 +153,8 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
       if(submit.disabled)return;
       errorLine(form,'');status.textContent='';busy(true);
       try {
-        const account=await api<SignedIn>('/api/email/verify','POST',{challengeId:challenge.challengeId,code:field.value});
-        if(form.isConnected)await complete(account);
+        await api('/api/email/verify','POST',{challengeId:challenge.challengeId,code:field.value});
+        if(form.isConnected)await onEnter();
       } catch(error){if(form.isConnected)errorLine(form,error.message);}
       finally{busy(false);}
     };
@@ -257,7 +249,7 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
         const account=await api<SignedIn | EmailChallenge>(register?'/api/register':'/api/login','POST',Object.fromEntries(data));
         if(!form.isConnected)return;
         if('verificationRequired' in account)confirmEmail(account);
-        else await complete(account);
+        else await onEnter();
       }
       catch(error){if(form.isConnected)errorLine(form,error.message);submit.disabled=false;}
     };

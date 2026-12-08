@@ -11,6 +11,8 @@ const deriveKey = promisify(scrypt) as (password:string, salt:string, size:numbe
 export const digest = (value:string) => createHash('sha256').update(value).digest('hex');
 export const sessionDays = 14;
 const invalidLogin = () => new ApiError(401, 'ชื่อผู้ใช้ อีเมล หรือรหัสผ่านไม่ถูกต้อง');
+const emailInUse = () => new ApiError(409,'อีเมลนี้มีบัญชี MeTeam อยู่แล้ว กรุณาเข้าสู่ระบบ');
+const usernameInUse = () => new ApiError(409,'ชื่อผู้ใช้นี้ถูกใช้แล้ว กรุณาเลือกชื่ออื่น');
 
 export function sessionToken(req) {
   return req.headers.cookie?.match(/(?:^|;\s*)meteam_session=([a-f0-9]{64})(?:;|$)/)?.[1];
@@ -35,9 +37,16 @@ export function requireUsername(value:unknown) {
 
 export function accountConflict(error:{code?:number;keyPattern?:Record<string,unknown>}) {
   if (error.code !== 11000) return error;
-  if (error.keyPattern?.username) return new ApiError(409,'ชื่อผู้ใช้นี้ถูกใช้แล้ว กรุณาเลือกชื่ออื่น');
+  if (error.keyPattern?.username) return usernameInUse();
   if (error.keyPattern?.googleSubject) return new ApiError(409,'บัญชี Google นี้เชื่อมกับบัญชี MeTeam อื่นแล้ว');
-  return new ApiError(409,'อีเมลนี้มีบัญชี MeTeam อยู่แล้ว กรุณาเข้าสู่ระบบ');
+  return emailInUse();
+}
+
+export async function checkRegistrationAvailability(store:Store,{email,username}:{email:string;username?:string}) {
+  const users = rows(store,'users');
+  const projection = {_id:1};
+  if (await users.findOne({email},{projection,collation:{locale:'en',strength:2}})) throw emailInUse();
+  if (username && await users.findOne({username},{projection})) throw usernameInUse();
 }
 
 export async function registrationCredentials(input:{name?:unknown,email?:unknown,username?:unknown,password?:unknown}) {

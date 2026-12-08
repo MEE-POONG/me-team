@@ -1,8 +1,9 @@
-import nodemailer from 'nodemailer';
+import nodemailer, { type SendMailOptions } from 'nodemailer';
 import { resetCodeLifetimeMinutes } from '../shared/password-recovery.ts';
 import { ApiError } from './task-validation.ts';
 
-export type MailSender = { send:(email:string,subject:string,text:string)=>Promise<void> };
+type MailPresentation = {html:string;attachments?:SendMailOptions['attachments']};
+export type MailSender = { send:(email:string,subject:string,text:string,presentation?:MailPresentation)=>Promise<void> };
 type MailEnvironment = Record<string,string | undefined>;
 
 const smtpKeys = ['SMTP_URL','SMTP_HOST','SMTP_PORT','SMTP_SECURE','SMTP_USER','SMTP_PASS','SMTP_FROM','SMTP_FROM_NAME'];
@@ -39,13 +40,13 @@ function smtpMail(env:MailEnvironment):MailSender | null {
   if (!sender) return null;
   const name = env.SMTP_FROM_NAME?.trim();
   const from = name && mailbox.test(sender) ? {name,address:sender} : sender;
-  return {async send(email,subject,text) {
+  return {async send(email,subject,text,presentation) {
     const transport = nodemailer.createTransport({
       host:smtp.host,port:smtp.port,secure:smtp.secure,requireTLS:!smtp.secure,
       auth:smtp.user ? {user:smtp.user,pass:smtp.pass} : undefined,
       connectionTimeout:10000,greetingTimeout:10000,socketTimeout:15000,disableFileAccess:true,disableUrlAccess:true
     });
-    await transport.sendMail({from,to:{name:'',address:email},subject,text});
+    await transport.sendMail({from,to:{name:'',address:email},subject,text,...presentation});
   }};
 }
 

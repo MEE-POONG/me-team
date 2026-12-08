@@ -17,25 +17,6 @@ export function readResetToken():string | null {
   return token || 'invalid';
 }
 
-export function displayRecoveryCodes(host:HTMLElement,codes:string[],onContinue:()=>void) {
-  host.innerHTML = shell('เก็บรหัสกู้คืนบัญชี',`<p>หากลืมรหัสผ่าน คุณสามารถใช้รหัสด้านล่างคู่กับอีเมลบัญชีได้ภายใน 1 ปี เก็บสำเนาไว้ในที่ปลอดภัยก่อนปิดหน้านี้</p>
-    <div class="field"><label for="auth-recovery-codes">รหัสกู้คืน</label><textarea id="auth-recovery-codes" class="recovery-codes" rows="${codes.length}" readonly spellcheck="false" data-codes>${codes.map(esc).join('\n')}</textarea></div>
-    <div class="auth-links"><button type="button" class="text-btn" data-copy>${icon('copy',16)}คัดลอกรหัสทั้งหมด</button></div>
-    <p aria-live="polite" data-status></p><button type="button" class="primary" data-continue>เก็บรหัสแล้ว ดำเนินการต่อ${icon('arrow-right',16)}</button>`);
-  host.querySelector<HTMLButtonElement>('[data-continue]').onclick = onContinue;
-  host.querySelector<HTMLButtonElement>('[data-copy]').onclick = async () => {
-    const status = host.querySelector<HTMLElement>('[data-status]');
-    try {
-      await navigator.clipboard.writeText(codes.join('\n'));
-      status.textContent = 'คัดลอกรหัสแล้ว';
-    } catch {
-      const field = host.querySelector<HTMLTextAreaElement>('[data-codes]');
-      field.focus(); field.select();
-      status.textContent = 'เลือกรหัสไว้แล้ว ใช้คำสั่งคัดลอกของอุปกรณ์เพื่อเก็บรหัส';
-    }
-  };
-}
-
 export function renderRecovery(host:HTMLElement,onLogin:()=>void,initialToken?:string | null,initialEmail = '') {
   type Mode = 'email' | 'email-code' | 'not-member' | 'backup' | 'token' | 'unavailable' | 'done';
   let mode:Mode = initialToken ? 'token' : 'email';
@@ -54,9 +35,9 @@ export function renderRecovery(host:HTMLElement,onLogin:()=>void,initialToken?:s
       email:'กรอกอีเมลบัญชีเพื่อรับรหัสตั้งรหัสผ่านใหม่',
       'email-code':`ตรวจอีเมล <strong class="reset-recipient">${esc(previousEmail)}</strong> แล้วนำรหัส 8 หลักมากรอก รหัสใช้ได้ ${resetCodeLifetimeMinutes} นาทีหลังส่งคำขอ`,
       'not-member':`ไม่พบบัญชีที่ใช้อีเมล <strong class="reset-recipient">${esc(previousEmail)}</strong> คุณสมัครสมาชิกหรือแก้ไขอีเมลเพื่อลองอีกครั้งได้`,
-      backup:'ใช้รหัสกู้คืนที่เก็บไว้ตอนสมัครหรือสร้างไว้ในหน้าโปรไฟล์',
+      backup:'กรอกอีเมลบัญชีและรหัสกู้คืนที่คุณเก็บไว้',
       token:'ตั้งรหัสผ่านใหม่อย่างน้อย 8 ตัวอักษร',
-      unavailable:'คุณสามารถใช้รหัสกู้คืนที่เก็บไว้ตอนสมัครหรือสร้างไว้ในหน้าโปรไฟล์',
+      unavailable:'หากคุณเก็บรหัสกู้คืนไว้ สามารถใช้รหัสนั้นกับอีเมลบัญชีได้',
       done:'เข้าสู่ระบบด้วยรหัสผ่านใหม่ แล้วสร้างรหัสกู้คืนชุดใหม่ได้ในหน้าโปรไฟล์'
     };
     const emailCode = mode === 'email-code';

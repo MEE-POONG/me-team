@@ -1,6 +1,6 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { atomic, rows, type Store } from './mongo.ts';
-import { currentUser, startSession, signOut, authenticate, createAccount, registrationCredentials, invite, joinGroup, removeMember, leaveTeam, editProfile, changePassword } from './accounts.ts';
+import { currentUser, startSession, signOut, authenticate, createAccount, registrationCredentials, checkRegistrationAvailability, invite, joinGroup, removeMember, leaveTeam, editProfile, changePassword } from './accounts.ts';
 import { createWorkspace, editTeam, createProject, editProject, editProjectMember, createTask, editTask, editTaskBoard, editChecklist, deleteTask, restoreTask, addComment, taskDetails, undoField, getTask } from './tasks.ts';
 import { createTaskFolder, deleteTaskFolder, renameTaskFolder, setTaskFolder } from './task-folders.ts';
 import { moveProject } from './project-move.ts';
@@ -42,9 +42,8 @@ function rateLimiter() {
 
 async function completeRegistration(store:Store,req:IncomingMessage,res:ServerResponse,credentials:Awaited<ReturnType<typeof registrationCredentials>>,verified:boolean) {
   const id = await createAccount(store,{...credentials,...(verified ? {emailVerifiedAt:Date.now()} : {})});
-  const recoveryCodes = await issueRecoveryCodes(store,id);
   await startSession(store,req,res,id);
-  return {id,recoveryCodes};
+  return {id};
 }
 
 async function route(store:Store,req:IncomingMessage,res:ServerResponse,path:string,body:Record<string,any>,getShareMail:typeof taskShareMail) {
@@ -188,11 +187,9 @@ export function makeApiHandler(store:Store,service:ImageService=resource,getShar
       }
       const body = method === 'GET' ? {} : await readJson(req);
       if (method === 'POST' && path === '/api/register') {
-        const mail = verificationMail();
         const credentials = await registrationCredentials(body);
-        if (mail && credentials.username && await rows(store,'users').findOne({username:credentials.username},{projection:{_id:1}})) {
-          throw new ApiError(409,'ชื่อผู้ใช้นี้ถูกใช้แล้ว กรุณาเลือกชื่ออื่น');
-        }
+        await checkRegistrationAvailability(store,credentials);
+        const mail = verificationMail();
         if (mail) return json(res,200,await beginEmailVerification(store,credentials,mail));
         return json(res,200,await atomic(store,tx => completeRegistration(tx,req,res,credentials,false)));
       }
