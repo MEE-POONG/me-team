@@ -149,19 +149,28 @@ test('email reset API waits for SMTP, suppresses duplicate sends, and accepts on
   }
 });
 
-test('an SMTP rejection releases the failed reset challenge so the user can retry immediately',async t => {
+test('SMTP rejection allows immediate retry and preserves a previously delivered code',async t => {
   const {store} = await fixture(t);
   const requests = rows(store,'password_reset_requests');
   const key = {_id:digest(email)};
-  await assert.rejects(requestPasswordReset(store,email,{async send() { throw new Error('SMTP rejected message'); }}),{status:502});
+  const rejected = {async send() { throw new Error('SMTP rejected message'); }};
+  await assert.rejects(requestPasswordReset(store,email,rejected),{status:502});
   assert.equal(await requests.countDocuments(key),0);
 
-  let deliveredReference:string;
+  let delivered:{reference:string;code:string};
   const result = await requestPasswordReset(store,email,{async send(_email,subject,text) {
-    deliveredReference = readResetMessage({subject,text}).reference;
+    delivered = readResetMessage({subject,text});
   }});
-  assert.deepEqual(result,{ok:true,emailAvailable:true,reference:deliveredReference});
+  assert.deepEqual(result,{ok:true,emailAvailable:true,reference:delivered.reference});
   assert.equal((await requests.findOne(key)).challenge.deliveryPending,undefined);
+
+  const resendAt = new Date(0);
+  await requests.updateOne(key,{$set:{'challenge.resendAt':resendAt}});
+  await assert.rejects(requestPasswordReset(store,email,rejected),{status:502});
+  const restored = (await requests.findOne(key)).challenge;
+  assert.equal(restored.reference,delivered.reference);
+  assert.deepEqual(restored.resendAt,resendAt);
+  assert.deepEqual(await resetPassword(store,{email,...delivered,password:replacement}),{ok:true});
 });
 
 test('email reset codes enforce expiration, attempt limits and the current account credentials',async t => {
