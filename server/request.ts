@@ -10,7 +10,7 @@ export function checkOrigin(req:IncomingMessage) {
   }
 }
 
-async function readBytes(req:IncomingMessage,limit:number) {
+export async function readBytes(req:IncomingMessage,limit:number) {
   if (Number(req.headers['content-length']) > limit) throw new ApiError(413,'ข้อมูลที่ส่งมีขนาดใหญ่เกินไป');
   let size = 0;
   const parts:Buffer[] = [];

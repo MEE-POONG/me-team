@@ -51,6 +51,7 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
   await shares.deleteMany(linked,options);
   await codes.deleteMany(linked,options);
   await tasks.updateMany(source,{$set:{workspaceId:destinationId},$inc:{version:1}},options);
-  await projects.updateOne({_id:projectId,workspaceId:sourceId},{$set:{workspaceId:destinationId,memberIds}},options);
+  await projects.updateOne({_id:projectId,workspaceId:sourceId},{$set:{workspaceId:destinationId,memberIds,
+    creatorId:project.creatorId ?? actorId},$max:{lastActivityAt:new Date().toISOString()}},options);
   return {ok:true};
 }

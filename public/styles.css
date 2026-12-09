@@ -283,6 +283,7 @@ h1,h2,h3,h4,p{margin:0}
 .dialog-head{display:flex;align-items:center;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line);padding:15px 19px}
 .dialog-head h2{font-size:19px;font-weight:650}
 .dialog-body{padding:19px}.dialog-body h3{font-size:15px;font-weight:630}.dialog-body h4,.reminder-setting b{font-size:13px;font-weight:600}.dialog-body .form-help{font-size:12.5px}
+[data-billing-panel] [hidden]{display:none}
 .dialog-body>p+.field,.dialog-body>p+.picker-list,.dialog-body>p+form{margin-top:14px}
 .dialog-actions,.form-footer,.choices{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .dialog-actions{margin:17px 0 0}.form-footer{justify-content:flex-end;margin-top:17px}

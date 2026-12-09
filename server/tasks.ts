@@ -4,11 +4,13 @@ import { taskBoardColumn, taskBoardColumnIds, type BoardPlacement, type TaskBoar
 import type { Plan, Status } from '../shared/workflow.ts';
 import { ApiError, choice, stringField, resolvePlan, idField, noAccess, noDelete, checkVersion, canDelete,
   derivedStatus, terminal, validateFields, validateRange, fieldLabels, reversibleFields, fieldValue } from './task-validation.ts';
-import { rows, nextSeq as seq } from './mongo.ts';
+import { atomic, rows, nextSeq as seq } from './mongo.ts';
 import type { Store } from './mongo.ts';
 import type { UploadedImage } from './resource.ts';
 import { taskShareAccess } from './task-shares.ts';
 import { setTaskFolder } from './task-folders.ts';
+import { requireProjectSlot } from './project-quota.ts';
+import { updateProjectActivity } from './project-activity.ts';
 
 export { ApiError, choice, stringField } from './task-validation.ts';
 export { statusLabel as statusNames } from '../shared/workflow.ts';
@@ -53,15 +55,21 @@ export async function editTeam(s:Store,actorId:string,id:string,input:Input) {
 }
 
 export async function createProject(s:Store, actorId:string, input:Input) {
-  const workspaceId = idField(input.workspaceId);
-  if (await workspaceRole(s,actorId,workspaceId,true) !== 'owner') throw new ApiError(403,'เฉพาะเจ้าของพื้นที่เท่านั้นที่สร้างโปรเจกต์ได้');
-  const color = input.color === undefined ? 'green' : input.color;
-  if (typeof color !== 'string' || !/^(?:#[0-9a-fA-F]{6}|[a-zA-Z]{3,16})$/.test(color)) throw new ApiError(400,'สีของโปรเจกต์ไม่ถูกต้อง');
-  const plan = resolvePlan(input);
-  const id = randomUUID();
-  await rows(s,'projects').insertOne({_id:id,id,workspaceId,name:stringField(input.name,'ชื่อโปรเจกต์',100,true),color,
-    workflow:plan.workflow,requiresTest:Number(plan.requiresTest),memberIds:[actorId],seq:seq()},opt(s));
-  return id;
+  return atomic(s,async tx => {
+    const workspaceId = idField(input.workspaceId);
+    if (await workspaceRole(tx,actorId,workspaceId,true) !== 'owner') throw new ApiError(403,'เฉพาะเจ้าของพื้นที่เท่านั้นที่สร้างโปรเจกต์ได้');
+    const color = input.color === undefined ? 'green' : input.color;
+    if (typeof color !== 'string' || !/^(?:#[0-9a-fA-F]{6}|[a-zA-Z]{3,16})$/.test(color)) throw new ApiError(400,'สีของโปรเจกต์ไม่ถูกต้อง');
+    const plan = resolvePlan(input);
+    const name = stringField(input.name,'ชื่อโปรเจกต์',100,true);
+    await requireProjectSlot(tx,actorId);
+    const id = randomUUID();
+    const createdAt = new Date().toISOString();
+    await rows(tx,'projects').insertOne({_id:id,id,workspaceId,name,color,creatorId:actorId,
+      createdAt,lastActivityAt:createdAt,incompleteSince:createdAt,
+      workflow:plan.workflow,requiresTest:Number(plan.requiresTest),memberIds:[actorId],seq:seq()},opt(tx));
+    return id;
+  });
 }
 
 export async function editProject(s:Store, actorId:string, id:string, input:Input) {
@@ -69,7 +77,8 @@ export async function editProject(s:Store, actorId:string, id:string, input:Inpu
   if (!project) throw noAccess();
   if (await workspaceRole(s,actorId,project.workspaceId,true) !== 'owner') throw new ApiError(403,'เฉพาะเจ้าของพื้นที่เท่านั้นที่แก้ไขกระบวนการของโปรเจกต์ได้');
   const plan = resolvePlan(input,{workflow:project.workflow,requiresTest:project.requiresTest});
-  await rows(s,'projects').updateOne({_id:id},{$set:{workflow:plan.workflow,requiresTest:Number(plan.requiresTest)}},opt(s));
+  const change = await rows(s,'projects').updateOne({_id:id},{$set:{workflow:plan.workflow,requiresTest:Number(plan.requiresTest)}},opt(s));
+  if (change.modifiedCount) await updateProjectActivity(s,id);
 }
 
 export async function deleteProject(s:Store, actorId:string, id:string):Promise<UploadedImage | undefined> {
@@ -120,7 +129,8 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
   await checkedAssignees(s,project.workspaceId,[userId]);
   const memberIds:string[] = project.memberIds ?? [];
   if (action==='add') {
-    await projects.updateOne({_id:projectId},{$set:{memberIds:[...new Set([...memberIds,userId])]}},opt(s));
+    const change = await projects.updateOne({_id:projectId},{$set:{memberIds:[...new Set([...memberIds,userId])]}},opt(s));
+    if (change.modifiedCount) await updateProjectActivity(s,projectId);
     return {ok:true};
   }
   await projects.updateOne({_id:projectId},{$set:{memberIds:memberIds.filter(id=>id!==userId)}},opt(s));
@@ -132,6 +142,7 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
   await assignments.deleteMany(assigned,opt(s));
   await tasks.updateMany({_id:{$in:affected}},{$inc:{version:1}},opt(s));
   for (const taskId of affected) await recordEvent(s,taskId,actorId,'นำผู้รับผิดชอบออกจากงานเมื่อถอดออกจากสมาชิกโปรเจกต์');
+  if (memberIds.includes(userId) || affected.length) await updateProjectActivity(s,projectId);
   return {ok:true};
 }
 
@@ -281,6 +292,7 @@ export async function createTask(s:Store, actorId:string, input:Input, options:{
   await recordEvent(s,id,actorId,'สร้างงาน');
   if (input.folderId !== undefined && input.folderId !== null) await setTaskFolder(s,actorId,id,input.folderId);
   await recalculateAncestors(s,workspaceId,parent?.id,true);
+  await updateProjectActivity(s,projectId,true);
   return id;
 }
 
@@ -415,10 +427,14 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
     afterValue:JSON.stringify(fieldValue(field,value)),undoOf
   }));
   if (revisions.length) await rows(s,'history_changes').insertMany(revisions,opt(s));
-  if (fields.status && fields.status !== task.status) {
+  const statusChanged = fields.status && fields.status !== task.status;
+  if (statusChanged) {
     await recordTransition(s,eventId,task.status,fields.status,decision);
     await recalculateAncestors(s,task.workspaceId,task.parentId);
   }
+  const moved = changes.some(([key]) => key === 'projectId');
+  await updateProjectActivity(s,task.projectId,Boolean(statusChanged || moved));
+  if (moved) await updateProjectActivity(s,fields.projectId,true);
 }
 
 export async function editTaskBoard(s:Store, actorId:string, parentId:string, input:Input) {
@@ -451,6 +467,7 @@ export async function editTaskBoard(s:Store, actorId:string, parentId:string, in
     await collection.updateOne({_id:parent.id},{$set:{board}},opt(s));
     if (source.length && destination) await saveOrder([...inColumn(cards,destination),...source],destination);
     await collection.updateMany({parentId:parent.id,'boardPlacement.column':columnId},{$unset:{boardPlacement:''}},opt(s));
+    await updateProjectActivity(s,parent.projectId);
     return;
   }
   if (input.action === 'add' || input.action === 'rename') {
@@ -464,6 +481,7 @@ export async function editTaskBoard(s:Store, actorId:string, parentId:string, in
       board.columns = columns.map(column => column.id === customColumn.id ? {...column,title} : column);
     } else throw new ApiError(404,'ไม่พบคอลัมน์');
     await collection.updateOne({_id:parent.id},{$set:{board}},opt(s));
+    await updateProjectActivity(s,parent.projectId);
     return;
   }
   if (input.action !== 'place' || typeof columnId !== 'string' || !visible.includes(columnId)) throw new ApiError(400,'ตำแหน่งการ์ดไม่ถูกต้อง');
@@ -484,7 +502,7 @@ export async function editTaskBoard(s:Store, actorId:string, parentId:string, in
   lane.splice(target < 0 ? lane.length : target + Number(input.after === true),0,task);
   await collection.updateOne({_id:parent.id},{$inc:{boardRevision:1}},opt(s));
   await saveOrder(lane,columnId);
-  if (fromColumn === columnId) return;
+  if (fromColumn === columnId) return updateProjectActivity(s,parent.projectId);
 
   const hasChildren = statusColumn && await collection.findOne({parentId:taskId,deletedBatch:null},opt(s));
   // Placement drives this board. A standard lane also updates a leaf task's status in the rest of MeTeam.
@@ -499,6 +517,7 @@ export async function editTaskBoard(s:Store, actorId:string, parentId:string, in
     await recordTransition(s,eventId,task.status,statusColumn,null);
     await recalculateAncestors(s,parent.workspaceId,parent.id);
   }
+  await updateProjectActivity(s,parent.projectId,statusChanged);
 }
 
 async function recordBatch(s:Store, batch:string, actorId:string, body:string) {
@@ -517,6 +536,7 @@ export async function deleteTask(s:Store, actorId:string, id:string, version:unk
     deletedAt:new Date(now).toISOString(),expiresAt:new Date(now+30*86400000).toISOString()},$inc:{version:1}},opt(s));
   await recordBatch(s,batch,actorId,'ย้ายงานเข้าถังขยะ');
   await recalculateAncestors(s,task.workspaceId,task.parentId,true);
+  await updateProjectActivity(s,task.projectId,true);
 }
 
 export async function restoreTask(s:Store, actorId:string, id:string, version:unknown) {
@@ -529,21 +549,23 @@ export async function restoreTask(s:Store, actorId:string, id:string, version:un
   await recordBatch(s,task.deletedBatch,actorId,'กู้คืนงานจากถังขยะ');
   await rows(s,'tasks').updateMany({deletedBatch:task.deletedBatch},{$set:{deletedBatch:null,deletedRoot:null,deletedAt:null,expiresAt:null},$inc:{version:1}},opt(s));
   await recalculateAncestors(s,task.workspaceId,task.parentId,true);
+  await updateProjectActivity(s,task.projectId,true);
 }
 
 export async function validateComment(s:Store, actorId:string, taskId:string, input:Input, withImage:boolean, forWrite = false) {
-  await getTask(s,actorId,taskId,false,forWrite ? 'write' : 'edit');
+  const task = await getTask(s,actorId,taskId,false,forWrite ? 'write' : 'edit');
   const body = stringField(input.body ?? '','ความคิดเห็น',4000,!withImage);
   const parentId = input.parentId ? idField(input.parentId) : null;
   if (parentId && !await rows(s,'comments').findOne({_id:parentId,taskId},opt(s))) throw noAccess();
-  return {body,parentId};
+  return {body,parentId,projectId:task.projectId};
 }
 
 export async function addComment(s:Store, actorId:string, taskId:string, input:Input, image?:{commentId:string,name:string}) {
-  const {body,parentId} = await validateComment(s,actorId,taskId,input,Boolean(image),true);
+  const {body,parentId,projectId} = await validateComment(s,actorId,taskId,input,Boolean(image),true);
   const id = image?.commentId ?? randomUUID();
   await rows(s,'comments').insertOne({_id:id,id,taskId,authorId:actorId,body,parentId,createdAt:new Date().toISOString(),
     imageName:image?.name ?? null,seq:seq()},opt(s));
+  await updateProjectActivity(s,projectId);
   return id;
 }
 
@@ -586,6 +608,7 @@ export async function editChecklist(s:Store, actorId:string, taskId:string, inpu
     }
   }
   await rows(s,'tasks').updateOne({_id:taskId},{$set:{checklist}},opt(s));
+  await updateProjectActivity(s,task.projectId);
   return {checklist};
 }
 

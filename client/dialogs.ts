@@ -4,6 +4,7 @@ import { bindImagePreviews, entityImageSrc, imageEditor, saveEntityImage, valida
 import type { Project, Task, Workspace } from './types';
 import { usernameHint, usernamePattern } from '../shared/account';
 import { taskBoardColumn, taskBoardColumnIds } from '../shared/task-board';
+import { billingMarkup, bindBillingPanel, type BillingReturn } from './billing';
 
 let context;
 let modal: HTMLDialogElement | null;
@@ -87,6 +88,7 @@ function account() {
   content('บัญชีผู้ใช้', `<div class="account-summary">${avatar(u)}<div><b>${esc(u.name)}</b><p>${u.demo ? 'บัญชีทดลองส่วนตัว' : esc(u.email)}</p>${u.username ? `<p>ชื่อผู้ใช้ · ${esc(u.username)}</p>` : ''}${u.emailVerified ? '<small class="account-verified">ยืนยันอีเมลแล้ว</small>' : ''}</div></div>${u.demo ? `<p class="form-help">ข้อมูลตัวอย่างนี้แยกเฉพาะเบราว์เซอร์ของคุณ สมัครบัญชีเพื่อเริ่มพื้นที่ของตัวเองและเชิญเพื่อนเข้ากลุ่ม</p>${accountActions}` : `
     ${u.bio ? `<p class="team-description">${esc(u.bio)}</p>` : ''}
     <div class="account-menu">
+      <button type="button" class="pick-row" data-panel="billing">${icon('layers', 18)}<span class="row-text">แพ็กเกจและโควตาโปรเจกต์</span>${icon('chevron-right', 16)}</button>
       <button class="pick-row" data-panel="profile">${icon('user-round', 18)}<span class="row-text">แก้ไขโปรไฟล์</span>${icon('chevron-right', 16)}</button>
       ${u.hasPassword ? `<button class="pick-row" data-panel="password">${icon('lock-keyhole', 18)}<span class="row-text">เปลี่ยนรหัสผ่าน</span>${icon('chevron-right', 16)}</button>
       <button class="pick-row" data-panel="recovery">${icon('key-round', 18)}<span class="row-text">สร้างรหัสกู้บัญชีชุดใหม่</span>${icon('chevron-right', 16)}</button>` : ''}
@@ -153,7 +155,8 @@ function settings() {
   const u = context.state().user;
   const choices = (key: string, values: Record<string, [string, string?]>) => Object.entries(values).map(([val, [label, glyph]]) => `<button type="button" class="choice ${u[key] === val ? 'selected' : ''}" aria-pressed="${u[key] === val}" data-setting="${key}" data-value="${val}">${glyph ? icon(glyph, 15) : `<i class="color-sample ${val}"></i>`}${label}${u[key] === val ? icon('check', 13) : ''}</button>`).join('');
   content('ตั้งค่า', `<h3>รูปลักษณ์</h3><p class="form-help">บันทึกตัวเลือกไว้กับบัญชีของคุณ</p><div class="setting-row"><h4>สีหลัก</h4><div class="choices">${choices('accent', { green: ['เขียว'], blue: ['น้ำเงิน'] })}</div></div>
-    <div class="setting-row"><h4>โหมดหน้าจอ</h4><div class="choices">${choices('mode', { system: ['ตามอุปกรณ์', 'monitor'], light: ['สว่าง', 'sun'], dark: ['มืด', 'moon'] })}</div></div><div class="setting-row reminder-setting"><span><b>แจ้งเตือนกำหนดส่งในเว็บ</b><small>งานที่มอบหมายให้คุณ ภายใน 3 วันและงานเลยกำหนด</small></span><button class="switch" role="switch" aria-label="แจ้งเตือนกำหนดส่งในเว็บ" aria-checked="${context.reminders().enabled}" data-alert-setting><i></i></button></div><p class="form-error" data-error role="alert"></p>`);
+    <div class="setting-row"><h4>โหมดหน้าจอ</h4><div class="choices">${choices('mode', { system: ['ตามอุปกรณ์', 'monitor'], light: ['สว่าง', 'sun'], dark: ['มืด', 'moon'] })}</div></div><div class="setting-row reminder-setting"><span><b>แจ้งเตือนกำหนดส่งในเว็บ</b><small>งานที่มอบหมายให้คุณ ภายใน 3 วันและงานเลยกำหนด</small></span><button class="switch" role="switch" aria-label="แจ้งเตือนกำหนดส่งในเว็บ" aria-checked="${context.reminders().enabled}" data-alert-setting><i></i></button></div>
+    ${u.demo ? '' : '<div class="dialog-actions"><button type="button" class="secondary" data-panel="billing">แพ็กเกจและโควตาโปรเจกต์</button></div>'}<p class="form-error" data-error role="alert"></p>`);
 }
 function countDescendants(rootId: string, tasks: Task[]): number {
   const byParent = new Map<string, string[]>();
@@ -198,11 +201,16 @@ function projectDelete(projectId?: string | null) {
       <div class="form-footer"><button type="button" class="secondary" data-close>ยกเลิก</button><button class="danger-btn" type="submit">${icon('trash-2', 15)}ลบโปรเจกต์</button></div>
     </form>`);
 }
-function panel(type) {
+function panel(type, returned?: BillingReturn) {
   const ui = context.ui;
   const user = context.state().user;
   if (type === 'account') return account();
   if (type === 'settings') return settings();
+  if (type === 'billing') {
+    if (user.demo) return account();
+    content('แพ็กเกจและโควตาโปรเจกต์', billingMarkup);
+    return bindBillingPanel(modal, returned);
+  }
   if (type === 'workspaces') return workspaces();
   if (type === 'members') return members();
   if (type === 'profile' && user.demo) return account();
@@ -238,7 +246,8 @@ function panel(type) {
     return content('ออกจากทีม', `<form data-form="leave" data-id="${esc(ws.id)}"><p>ยืนยันการออกจาก ${esc(ws.name)}? คุณจะเข้าถึงงานของทีมนี้ได้อีกครั้งเมื่อเข้าร่วมด้วยรหัสเชิญใหม่</p>${footer('ยืนยันออกจากทีม')}</form>`);
   }
   if (type === 'workspace') return content('สร้างพื้นที่ทำงาน', `<form data-form="workspace">${input('ชื่อพื้นที่ทำงาน', 'name', 'required maxlength="100" autocomplete="off" autofocus')}<label class="field">ประเภทพื้นที่<select name="type">${options({ personal: 'ส่วนตัว', organization: 'องค์กร' }, 'personal')}</select></label>${imageEditor('โลโก้พื้นที่ทำงาน')}${footer('สร้างพื้นที่')}</form>`);
-  if (type === 'project') return content('สร้างโปรเจกต์', `<form data-form="project">${input('ชื่อโปรเจกต์', 'name', 'required maxlength="100" autocomplete="off" autofocus')}<label class="field">สีประจำโปรเจกต์<select name="color">${options({ '#599b88': 'เขียว', '#638ec5': 'น้ำเงิน', '#9271bf': 'ม่วง', '#c9894e': 'ส้ม', '#c47689': 'ชมพู' }, '#599b88')}</select></label>${planFields()}${imageEditor('ภาพปกโปรเจกต์')}${footer('สร้างโปรเจกต์')}</form>`);
+  if (type === 'project') return content('สร้างโปรเจกต์', `<form data-form="project">${input('ชื่อโปรเจกต์', 'name', 'required maxlength="100" autocomplete="off" autofocus')}<label class="field">สีประจำโปรเจกต์<select name="color">${options({ '#599b88': 'เขียว', '#638ec5': 'น้ำเงิน', '#9271bf': 'ม่วง', '#c9894e': 'ส้ม', '#c47689': 'ชมพู' }, '#599b88')}</select></label>${planFields()}${imageEditor('ภาพปกโปรเจกต์')}${footer('สร้างโปรเจกต์')}</form>
+    ${user.demo ? '' : '<div class="dialog-actions"><button type="button" class="text-btn" data-panel="billing">ดูแพ็กเกจและโควตาโปรเจกต์</button></div>'}`);
   if (type === 'project-plan') {
     const project = findOwnedProject(ui.projectId);
     if (!project) return;
@@ -277,8 +286,8 @@ function panel(type) {
   if (type === 'join') return content('ใช้รหัสเชิญ', `<form data-form="join">${input('รหัสเชิญ', 'token', 'required maxlength="128" spellcheck="false" autocomplete="off" autofocus')}${footer('เข้าร่วม')}</form>`);
   if (type === 'filters') return content('ตัวกรองงาน', `<form data-form="filters"><label class="field">สถานะ<select name="status">${options({ '': 'ทุกสถานะ', ...statusLabel }, ui.status)}</select></label><label class="field">ความสำคัญ<select name="priority">${options({ '': 'ทุกระดับ', ...priorityLabel }, ui.priority)}</select></label><div class="form-footer"><button type="button" class="secondary" data-clear>ล้างตัวกรอง</button><button class="primary" type="submit">แสดงงาน</button></div></form>`);
 }
-export function showDialog(type, itemId?: string) {
-  if (!['account', 'settings', 'workspaces', 'workspace', 'team', 'team-settings', 'profile', 'project', 'project-plan', 'project-delete', 'join', 'filters', 'members', 'task-folder-create', 'task-folder-move', 'task-folder-manage', 'task-project-move', 'task-delete', 'task-board-column-delete'].includes(type)) return;
+export function showDialog(type, itemId?: string, returned?: BillingReturn) {
+  if (!['account', 'settings', 'billing', 'workspaces', 'workspace', 'team', 'team-settings', 'profile', 'project', 'project-plan', 'project-delete', 'join', 'filters', 'members', 'task-folder-create', 'task-folder-move', 'task-folder-manage', 'task-project-move', 'task-delete', 'task-board-column-delete'].includes(type)) return;
   const targetProject = type === 'project-delete' ? findOwnedProject(itemId ?? context.ui.projectId)
     : type === 'project-plan' ? findOwnedProject(context.ui.projectId) : null;
   if ((type === 'project-delete' || type === 'project-plan') && !targetProject) return;
@@ -349,14 +358,14 @@ export function showDialog(type, itemId?: string) {
     </form>`);
   } else if (type === 'project-delete' && targetProject) {
     projectDelete(targetProject.id);
-  } else panel(type);
+  } else panel(type, returned);
   el.setAttribute('aria-label', el.querySelector('h2').textContent);
   bindImagePreviews(el);
   el.showModal();
   if (type === 'project-delete' || type === 'task-delete') el.querySelector<HTMLElement>('[data-close]')?.focus();
   el.addEventListener('change', handlePlanFieldChange);
   el.addEventListener('cancel', e => { if (el.dataset.saving) e.preventDefault(); });
-  el.addEventListener('close', () => { el.remove(); if (modal === el) modal = null; });
+  el.addEventListener('close', () => { el.remove(); returned?.clear(); if (modal === el) modal = null; });
   el.addEventListener('click', async e => {
     if (el.dataset.saving) return;
     if (e.target === el) { const r = el.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) el.close(); return; }
@@ -394,7 +403,7 @@ export function showDialog(type, itemId?: string) {
         const download = document.createElement('a'); download.href = url; download.download = 'meteam-recovery-codes.txt';
         el.append(download); download.click(); download.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); return;
       }
-      if (d.panel) { panel(d.panel); el.setAttribute('aria-label', el.querySelector('h2').textContent); el.querySelector<HTMLElement>(d.panel === 'project-delete' ? '[data-close]' : '[autofocus]')?.focus(); return; }
+      if (d.panel) { panel(d.panel); el.setAttribute('aria-label', el.querySelector('h2').textContent); el.querySelector<HTMLElement>(['project-delete', 'billing'].includes(d.panel) ? '[data-close]' : '[autofocus]')?.focus(); return; }
       if (d.switch) { context.switchWorkspace(d.switch); return; }
       if ('clear' in d) { Object.assign(context.ui, { status: '', priority: '', metric: '' }); el.close(); context.render(); return; }
       if (d.auth || 'logout' in d) { await context.signedOut(); return; }

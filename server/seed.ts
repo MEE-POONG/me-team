@@ -54,8 +54,10 @@ export async function createDemo(store:Store) {
     _id:JSON.stringify([workspaceId,userId]), workspaceId, userId, seq:nextSeq(), role:userId === owner ? 'owner' : 'member',
   }));
   members.push({_id:JSON.stringify([personal.id,owner]), workspaceId:personal.id, userId:owner, seq:nextSeq(), role:'owner'});
+  const createdAt = new Date().toISOString();
   const projects = demoProjects.map(([name,color,workflow]) => ({
     ...newRow(), workspaceId, name, color, workflow, requiresTest:Number(workflow === 'hard'),memberIds:users.map(user=>user.id),
+    creatorId:owner,demoSeed:true,createdAt,lastActivityAt:createdAt,incompleteSince:createdAt,
   }));
   const assignments = [];
   const tasks = demoTasks.map(([title,projectIndex,status,priority,start,due,indices], index) => {
@@ -71,7 +73,6 @@ export async function createDemo(store:Store) {
       version:1, deletedBatch:null, deletedRoot:null, deletedAt:null, expiresAt:null,
     };
   });
-  const createdAt = new Date().toISOString();
   const history = tasks.map(task => ({...newRow(), taskId:task.id, authorId:owner, body:'สร้างงาน', createdAt}));
   await rows(store,'users').insertMany(users, options);
   await rows(store,'workspaces').insertMany([group,personal], options);

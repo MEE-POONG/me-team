@@ -560,6 +560,21 @@ export function mountWorkspace(app: HTMLElement): () => void {
     url.searchParams.delete('signin');
     history.replaceState(history.state, '', url);
   }
+  function openBillingReturn() {
+    if (!state || state.user.demo) return;
+    const url = new URL(location.href);
+    const outcome = url.searchParams.get('billing');
+    if (outcome !== 'success' && outcome !== 'cancelled') return;
+    const sessionId = url.searchParams.get('session_id');
+    const clear = () => {
+      const current = new URL(location.href);
+      if (current.searchParams.get('billing') !== outcome || current.searchParams.get('session_id') !== sessionId) return;
+      current.searchParams.delete('billing');
+      current.searchParams.delete('session_id');
+      history.replaceState(history.state, '', current);
+    };
+    showDialog('billing', undefined, { outcome, sessionId: /^cs_(?:test|live)_[a-zA-Z0-9]{1,200}$/.test(sessionId ?? '') ? sessionId : null, clear });
+  }
   async function enter() {
     taskBoardPath.length = 0;
     listScope = 'all';
@@ -570,6 +585,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     await withLoading('กำลังโหลดพื้นที่ทำงาน…', () => refresh());
     clearSignInRequest();
     if (inviteToken !== null && !state?.user.demo) navigate('shared', null, '', 'replace');
+    openBillingReturn();
   }
   async function enterDemo() {
     const { id } = await api<{ id: string }>('/api/demo', 'POST', {});
@@ -798,6 +814,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     if (!state) return;
     if (signInRequested) clearSignInRequest();
     if (inviteToken !== null) navigate('shared');
+    openBillingReturn();
   }
   window.addEventListener('popstate', () => {
     if (!state) return;

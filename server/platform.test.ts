@@ -13,6 +13,7 @@ import { createServer } from 'node:http';
 import { makeApiHandler, makeServer, redirectSignedInHome } from './main.ts';
 import { testStore } from './test-mongo.ts';
 import { createWorkspace, createProject, createTask, deleteTask, editTask, getTask, restoreTask } from './tasks.ts';
+import { projectQuota } from './project-quota.ts';
 import type { TaskShareMail } from './task-invitations.ts';
 
 async function fixture(t, getShareMail?:()=>TaskShareMail | null) {
@@ -52,6 +53,91 @@ async function fixture(t, getShareMail?:()=>TaskShareMail | null) {
     return {store, call, advance, state:() => call('GET','state'), register:email => call('POST','register',{name:'สมาชิก',email,password:'test-pass-1234'})};
   };
 }
+
+test('free project slots are account-wide, race-safe and unaffected by joining another owner', async t => {
+  const createClient = await fixture(t);
+  const free = createClient(), paid = createClient();
+  const {id:freeId} = await free.register('quota-free@example.test');
+  const {id:paidId} = await paid.register('quota-paid@example.test');
+  const freeSpace = (await free.state()).workspaces[0].id;
+  const {id:company} = await free.call('POST','workspaces',{name:'บริษัท',type:'organization'},201);
+  const {id:team} = await paid.call('POST','workspaces',{name:'ทีม',type:'group'},201);
+  const {token} = await paid.call('POST',`workspaces/${team}/invites`,{});
+  await free.call('POST','join',{token});
+  const activeUntil = new Date(Date.now() + 86400000).toISOString();
+  await rows(paid.store,'users').updateOne({_id:paidId},{$set:{paidUntil:activeUntil}});
+  const projects = rows(free.store,'projects');
+  const sharedIds = [];
+  for (let index = 0; index < 4; index++) {
+    const {id} = await paid.call('POST','projects',{workspaceId:team,name:`โปรเจกต์ที่ได้รับเชิญ ${index}`},201);
+    await paid.call('PATCH',`projects/${id}/members`,{action:'add',userId:freeId});
+    sharedIds.push(id);
+  }
+  const enrolled = (await free.state()).projects.filter(project => sharedIds.includes(project.id));
+  assert.equal(enrolled.filter(project => project.memberIds.includes(freeId)).length,4);
+  assert.deepEqual(await projectQuota(free.store,freeId),{createdProjects:0,projectLimit:3,paidUntil:null});
+  assert.deepEqual(await projectQuota(paid.store,paidId),{createdProjects:4,projectLimit:null,paidUntil:activeUntil});
+
+  const legacyId = 'legacy-project';
+  await projects.insertOne({_id:legacyId,id:legacyId,workspaceId:freeSpace,name:'โปรเจกต์เดิม',workflow:'easy'});
+  const created = await free.call('POST','projects',{workspaceId:company,name:'โปรเจกต์บริษัท',creatorId:paidId},201);
+  assert.equal((await projects.findOne({_id:created.id})).creatorId,freeId);
+  assert.equal((await projectQuota(free.store,freeId)).createdProjects,2);
+  const concurrent = await Promise.allSettled([
+    free.call('POST','projects',{workspaceId:freeSpace,name:'สร้างพร้อมกัน 1'},201),
+    free.call('POST','projects',{workspaceId:company,name:'สร้างพร้อมกัน 2'},201),
+  ]);
+  assert.equal(concurrent.filter(result => result.status === 'fulfilled').length,1);
+  const rejected = concurrent.find(result => result.status === 'rejected');
+  assert.equal(rejected?.reason.actual,409);
+  assert.match(rejected?.reason.message,/บัญชีฟรีสร้างได้สูงสุด 3 โปรเจกต์/);
+  assert.equal((await projectQuota(free.store,freeId)).createdProjects,3);
+  await free.call('DELETE',`projects/${legacyId}`);
+  await free.call('POST','projects',{workspaceId:freeSpace,name:'สร้างเมื่อมีโควตาว่าง'},201);
+
+  const expired = new Date(Date.now() - 1000).toISOString();
+  await rows(paid.store,'users').updateOne({_id:paidId},{$set:{paidUntil:expired}});
+  await paid.call('POST','projects',{workspaceId:team,name:'หลังหมดอายุ'},409);
+  assert.deepEqual(await projectQuota(paid.store,paidId),{createdProjects:4,projectLimit:3,paidUntil:expired});
+  assert.deepEqual((await paid.state()).projects.map(project=>project.id).sort(),sharedIds.sort());
+});
+
+test('project activity preserves the unfinished period until all active tasks reach done', async t => {
+  const createClient = await fixture(t);
+  const owner = createClient();
+  await owner.register('project-activity@example.test');
+  const workspaceId = (await owner.state()).workspaces[0].id;
+  const create = name => owner.call('POST','projects',{workspaceId,name,workflow:'easy'},201);
+  const {id:source} = await create('ต้นทาง');
+  const {id:destination} = await create('ปลายทาง');
+  const projects = rows(owner.store,'projects');
+  const project = id => projects.findOne({_id:id});
+  const periodStart = '2024-01-01T00:00:00.000Z';
+  assert.equal((await project(source)).createdAt,(await project(source)).incompleteSince);
+  await projects.updateOne({_id:source},{$set:{lastActivityAt:periodStart,incompleteSince:periodStart}});
+  const {id:taskId} = await owner.call('POST','tasks',{title:'งานหลัก',workspaceId,projectId:source},201);
+  const {id:childId} = await owner.call('POST','tasks',{title:'งานย่อย',workspaceId,parentId:taskId},201);
+  await owner.advance(taskId,'done');
+  assert.equal((await project(source)).incompleteSince,periodStart);
+  assert.ok((await project(source)).lastActivityAt > periodStart);
+  await owner.advance(childId,'done');
+  assert.equal((await project(source)).incompleteSince,null);
+  await owner.call('POST',`tasks/${childId}/comments`,{body:'ความคิดเห็นหลังเสร็จงาน'},201);
+  assert.equal((await project(source)).incompleteSince,null);
+
+  const state = () => owner.state();
+  const version = async (id, trash = false) => (await state())[trash ? 'trash' : 'tasks'].find(row=>row.id===id).version;
+  await owner.call('PATCH',`tasks/${taskId}`,{version:await version(taskId),projectId:destination});
+  assert.equal((await project(destination)).incompleteSince,null);
+  assert.ok((await project(source)).incompleteSince > periodStart);
+  await owner.call('DELETE',`tasks/${taskId}`,{version:await version(taskId)});
+  const emptiedAt = (await project(destination)).incompleteSince;
+  assert.ok(emptiedAt > periodStart);
+  await owner.call('POST',`tasks/${taskId}/restore`,{version:await version(taskId,true)});
+  assert.equal((await project(destination)).incompleteSince,null);
+  await owner.advance(childId,'todo');
+  assert.ok((await project(destination)).incompleteSince >= emptiedAt);
+});
 
 test('workspace deletion preserves the account workspace and removes access and related data', async t => {
   const createClient = await fixture(t, () => null);

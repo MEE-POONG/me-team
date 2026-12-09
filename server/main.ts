@@ -20,6 +20,7 @@ import { beginEmailVerification, confirmEmailVerification, resendEmailVerificati
 import { googleAuthOptions, handleGoogleAuth } from './google-auth.ts';
 import { googleSetupPath } from '../shared/account.ts';
 import { workspacePath } from '../shared/routes.ts';
+import { beginCheckout, billingConfig, billingStatus, receiveStripeEvent } from './billing.ts';
 import { acceptTaskInvite, findTaskInviteRecipients, inviteToTask, listTaskShares, redeemTaskInviteCode, revokeTaskInviteCode, revokeTaskShare, taskShareMail, updateTaskShare } from './task-invitations.ts';
 
 const taskSharePath = /^\/api\/tasks\/([\w-]+)\/shares(?:\/([\w-]+))?$/;
@@ -156,13 +157,14 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, pa
   throw new ApiError(404, 'ไม่พบ API ที่เรียกใช้');
 }
 
-export function makeApiHandler(store: Store, service: ImageService = resource, getShareMail = taskShareMail) {
+export function makeApiHandler(store: Store, service: ImageService = resource, getShareMail = taskShareMail, getBilling = billingConfig) {
   const throttle = rateLimiter();
   return async (req: IncomingMessage, res: ServerResponse) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'same-origin');
     try {
-      const path = new URL(req.url, 'http://localhost').pathname;
+      const url = new URL(req.url, 'http://localhost');
+      const path = url.pathname;
       const method = req.method;
       if (!path.startsWith('/api/')) throw new ApiError(404, 'ไม่พบ API ที่เรียกใช้');
       if (path === logoPath && (method === 'GET' || method === 'HEAD')) {
@@ -174,7 +176,24 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
         catch { return json(res, 503, { ok: false }); }
         return json(res, 200, { ok: true });
       }
+      if (method === 'POST' && path === '/api/billing/stripe/webhook') {
+        await receiveStripeEvent(store, req, getBilling());
+        return json(res, 200, { received: true });
+      }
       if (method !== 'GET') checkOrigin(req);
+      const checkout = method === 'POST' && path === '/api/billing/checkout';
+      if (checkout || (method === 'GET' && path === '/api/billing')) {
+        const user = await currentUser(store, req);
+        if (!user) throw new ApiError(401, 'กรุณาเข้าสู่ระบบ');
+        const config = getBilling();
+        if (checkout) {
+          throttle(req, `${path}/${user.id}`);
+          await readJson(req);
+          return json(res, 200, await beginCheckout(store, user, config));
+        }
+        const result = await atomic(store, tx => billingStatus(tx, user, config, url.searchParams.get('session_id')));
+        return json(res, 200, result);
+      }
       if (method === 'GET' && inviteRecipientPath.test(path)) throttle(req, '/api/tasks/invite-recipients', 150);
       if (method === 'POST' && ['/api/login', '/api/demo', '/api/register', '/api/password/forgot', '/api/password/reset',
         '/api/email/verify', '/api/email/resend', '/api/profile/password', '/api/profile/recovery-codes', '/api/join', '/api/task-shares/accept', googleSetupPath].includes(path)) throttle(req, path);

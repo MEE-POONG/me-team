@@ -8,11 +8,12 @@ import { redirectImage } from './image-resource.ts';
 import type { UploadedImage } from './resource.ts';
 import { ApiError, getTask, recordEvent } from './tasks.ts';
 import { taskInviteRecipientImage } from './task-invitations.ts';
+import { updateProjectActivity } from './project-activity.ts';
 
 const models = {users:'User', workspaces:'Workspace', projects:'Project', tasks:'Task'} as const;
 type Kind = keyof typeof models;
 type Target = {kind:Kind; id:string};
-type ImageState = {image?:UploadedImage; imageRevision?:string; shared?:boolean};
+type ImageState = {image?:UploadedImage; imageRevision?:string; shared?:boolean; projectId?:string | null};
 
 const missing = () => new ApiError(404,'ไม่พบรายการนี้ในพื้นที่ที่เข้าถึงได้');
 
@@ -20,7 +21,7 @@ async function imageState(store:Store, target:Target, userId:string, edit:boolea
   const {kind,id} = target;
   if (kind === 'tasks') {
     const task = await getTask(store,userId,id,false,lock ? 'write' : edit ? 'edit' : 'read');
-    return {image:task.image,imageRevision:task.imageRevision,shared:task.shared};
+    return {image:task.image,imageRevision:task.imageRevision,shared:task.shared,projectId:task.projectId};
   }
   const options = {session:store.session};
   if (kind === 'users' && id !== userId) {
@@ -93,6 +94,7 @@ async function persistChange(store:Store, req:IncomingMessage, target:Target, us
       {$unset:{image:''},$set:{imageRevision:revision}};
     await rows(tx,kind).updateOne({_id:id},{...change,...(kind === 'tasks' ? {$inc:{version:1}} : {})},options);
     if (kind === 'tasks') await recordEvent(tx,id,userId,replacement ? 'เปลี่ยนรูปปกงาน' : 'นำรูปปกงานออก');
+    await updateProjectActivity(tx,kind === 'projects' ? id : current.projectId);
     if (before.image) await queueCleanup(tx,before.image.resourceId);
   });
 }
