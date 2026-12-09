@@ -22,6 +22,7 @@ type ResetChallenge = {
   codeHash:string;
   accountKey:string | null;
   attempts:number;
+  deliveryPending?:true;
   resendAt:Date;
   expiresAt:Date;
 };
@@ -72,19 +73,30 @@ export async function requestPasswordReset(store:Store,value:unknown,mail:MailSe
   const code = String(randomInt(100_000_000)).padStart(8,'0');
   const codeHash = await hashPassword(code);
   const now = Date.now();
+  const requests = resetRequests(store);
+  const key = {_id:digest(email)};
   const challenge:ResetChallenge = {reference,codeHash,accountKey:accountKey(account),
-    attempts:0,resendAt:new Date(now+resendInterval),expiresAt:new Date(now+resetLifetime)};
-  const request = await resetRequests(store).findOneAndUpdate({_id:digest(email)},[{$set:{challenge:{$cond:[
+    attempts:0,deliveryPending:true,resendAt:new Date(now+resendInterval),expiresAt:new Date(now+resetLifetime)};
+  const {challenge:current} = await requests.findOneAndUpdate(key,[{$set:{challenge:{$cond:[
     {$and:[{$gt:['$challenge.resendAt',new Date(now)]},{$eq:['$challenge.accountKey',challenge.accountKey]}]},
     '$challenge',{$literal:challenge}
-  ]}}}],{upsert:true,returnDocument:'after',projection:{'challenge.reference':1}});
-  const currentReference = request.challenge.reference;
-  if (currentReference === reference) {
-    // Delivery can finish out of order. The stored challenge decides which reference is current.
-    void sendPasswordResetCode(mail,email,reference,code)
-      .catch(() => console.error('MeTeam password recovery email delivery failed'));
+  ]}}}],{upsert:true,returnDocument:'after',projection:{'challenge.reference':1,'challenge.deliveryPending':1}});
+  if (current.reference !== reference) {
+    if (current.deliveryPending) throw new ApiError(409,'ระบบกำลังส่งรหัสไปยังอีเมลนี้ กรุณารอสักครู่แล้วลองอีกครั้ง');
+    return {ok:true,emailAvailable:true,reference:current.reference};
   }
-  return {ok:true,emailAvailable:true,reference:currentReference};
+
+  const active = {...key,'challenge.reference':reference};
+  try {
+    await sendPasswordResetCode(mail,email,reference,code);
+  } catch {
+    console.error('MeTeam password recovery email delivery failed');
+    await requests.deleteOne(active);
+    throw new ApiError(502,'ส่งอีเมลตั้งรหัสผ่านใหม่ไม่สำเร็จ กรุณาลองอีกครั้งหรือใช้รหัสกู้คืน');
+  }
+  const {matchedCount} = await requests.updateOne(active,{$unset:{'challenge.deliveryPending':''}});
+  if (!matchedCount) throw new ApiError(409,'คำขอตั้งรหัสผ่านนี้สิ้นสุดแล้ว กรุณาใช้คำขอล่าสุดหรือขอรหัสใหม่');
+  return {ok:true,emailAvailable:true,reference};
 }
 
 type ResetInput = {email?:unknown,code?:unknown,reference?:unknown,token?:unknown,password?:unknown};

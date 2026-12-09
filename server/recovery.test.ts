@@ -66,14 +66,18 @@ test('password recovery codes require an authenticated account, rotate after con
   assert.equal(await atomic(store,s => authenticate(s,{email,password:replacement})),id);
 });
 
-test('email reset API keeps a single reference for duplicates and accepts only the latest code even when delivery is out of order',async t => {
+test('email reset API waits for SMTP, suppresses duplicate sends, and accepts only the latest code',async t => {
   const {store,id} = await fixture(t);
   const deliveries:{subject:string;text:string;to:{address:string}}[] = [];
   const received:typeof deliveries = [];
+  const firstStarted = Promise.withResolvers<void>();
   const firstDelivery = Promise.withResolvers<void>();
   t.mock.method(nodemailer,'createTransport',() => ({async sendMail(message:typeof deliveries[number]) {
     deliveries.push(message);
-    if (deliveries.length === 1) await firstDelivery.promise;
+    if (deliveries.length === 1) {
+      firstStarted.resolve();
+      await firstDelivery.promise;
+    }
     received.push(message);
   }}));
   const smtp = {SMTP_URL:'smtps://smtp.example.test',SMTP_FROM:'mailer@example.test'};
@@ -102,40 +106,62 @@ test('email reset API keeps a single reference for duplicates and accepts only t
     return data;
   }
 
-  const [first,duplicate,unknown] = await Promise.all([request(email.toUpperCase()),request(email),request('nobody@example.test')]);
-  assert.match(first.reference,/^[A-F\d]{6}-[A-F\d]{6}$/);
-  assert.deepEqual(duplicate,first);
-  assert.deepEqual(unknown,{ok:true,member:false,emailAvailable:false});
-  assert.deepEqual(await request('nobody@example.test'),unknown);
-  assert.equal(await rows(store,'password_reset_requests').countDocuments({_id:digest('nobody@example.test')}),0);
-  assert.equal(deliveries.length,1);
-  assert.equal(deliveries[0].to.address,email);
-  const firstProof = readResetMessage(deliveries[0]);
-  assert.equal(firstProof.reference,first.reference);
-  assert.equal(received.length,0);
+  const first = post('password/forgot',{email:email.toUpperCase()});
+  try {
+    await Promise.race([firstStarted.promise,first.then(() => assert.fail('HTTP response arrived before SMTP completed'))]);
+    const [duplicate,unknown] = await Promise.all([post('password/forgot',{email}),request('nobody@example.test')]);
+    assert.equal(duplicate.status,409);
+    assert.deepEqual(unknown,{ok:true,member:false,emailAvailable:false});
+    assert.deepEqual(await request('nobody@example.test'),unknown);
+    assert.equal(await rows(store,'password_reset_requests').countDocuments({_id:digest('nobody@example.test')}),0);
+    assert.equal(deliveries.length,1);
+    assert.equal(deliveries[0].to.address,email);
+    const firstProof = readResetMessage(deliveries[0]);
+    assert.equal(received.length,0);
+    const requests = rows(store,'password_reset_requests');
+    const key = {_id:digest(email)};
+    const saved = (await requests.findOne(key)).challenge;
+    assert.match(saved.codeHash,/^[a-f\d]{32}\.[a-f\d]{128}$/);
+    assert.equal(saved.expiresAt.getTime()-saved.resendAt.getTime(),14*60_000);
+    await requests.updateOne(key,{$set:{'challenge.resendAt':new Date(0)}});
+    const second = await request(email);
+    assert.notEqual(second.reference,firstProof.reference);
+    const latestProof = readResetMessage(received[0]);
+    assert.equal(latestProof.reference,second.reference);
+    firstDelivery.resolve();
+    assert.equal((await first).status,409);
+    assert.equal(readResetMessage(received[1]).reference,firstProof.reference);
+    assert.deepEqual(await request(email),second);
+    assert.equal(deliveries.length,2);
+
+    const reset = (proof:{reference:string;code:string}) => post('password/reset',{email,...proof,password:replacement});
+    assert.equal((await reset(firstProof)).status,400);
+    const success = await reset(latestProof);
+    assert.equal(success.status,200);
+    assert.match(success.headers.get('set-cookie'),/^meteam_session=;/);
+    assert.equal((await reset(latestProof)).status,400);
+    assert.equal(await rows(store,'sessions').countDocuments({userId:id}),0);
+    assert.equal((await post('login',{email,password:replacement})).status,200);
+    assert.equal((await post('login',{email,password})).status,401);
+  } finally {
+    firstDelivery.resolve();
+    await first.catch(() => {});
+  }
+});
+
+test('an SMTP rejection releases the failed reset challenge so the user can retry immediately',async t => {
+  const {store} = await fixture(t);
   const requests = rows(store,'password_reset_requests');
   const key = {_id:digest(email)};
-  const saved = (await requests.findOne(key)).challenge;
-  assert.match(saved.codeHash,/^[a-f\d]{32}\.[a-f\d]{128}$/);
-  assert.equal(saved.expiresAt.getTime()-saved.resendAt.getTime(),14*60_000);
-  await requests.updateOne(key,{$set:{'challenge.resendAt':new Date(0)}});
-  const second = await request(email);
-  assert.notEqual(second.reference,first.reference);
-  const latestProof = readResetMessage(received[0]);
-  assert.equal(latestProof.reference,second.reference);
-  firstDelivery.resolve();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(readResetMessage(received[1]).reference,first.reference);
+  await assert.rejects(requestPasswordReset(store,email,{async send() { throw new Error('SMTP rejected message'); }}),{status:502});
+  assert.equal(await requests.countDocuments(key),0);
 
-  const reset = (proof:{reference:string;code:string}) => post('password/reset',{email,...proof,password:replacement});
-  assert.equal((await reset(firstProof)).status,400);
-  const success = await reset(latestProof);
-  assert.equal(success.status,200);
-  assert.match(success.headers.get('set-cookie'),/^meteam_session=;/);
-  assert.equal((await reset(latestProof)).status,400);
-  assert.equal(await rows(store,'sessions').countDocuments({userId:id}),0);
-  assert.equal((await post('login',{email,password:replacement})).status,200);
-  assert.equal((await post('login',{email,password})).status,401);
+  let deliveredReference:string;
+  const result = await requestPasswordReset(store,email,{async send(_email,subject,text) {
+    deliveredReference = readResetMessage({subject,text}).reference;
+  }});
+  assert.deepEqual(result,{ok:true,emailAvailable:true,reference:deliveredReference});
+  assert.equal((await requests.findOne(key)).challenge.deliveryPending,undefined);
 });
 
 test('email reset codes enforce expiration, attempt limits and the current account credentials',async t => {
