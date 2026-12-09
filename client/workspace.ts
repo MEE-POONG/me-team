@@ -1,4 +1,4 @@
-import { api, ApiError, avatar, dateLabel, entityImageSrc, esc, icon, projectColor, shiftDate, terminal, todayKey } from './ui';
+import { api, ApiError, avatar, dateLabel, entityImageSrc, esc, icon, projectColor, setLoadingNotice, shiftDate, terminal, todayKey } from './ui';
 import { readResetToken } from './recovery';
 import { openTask, syncTaskAccess } from './task';
 import { openTaskShares, readTaskInvite } from './task-shares';
@@ -13,767 +13,827 @@ import type { AppState, Reminders, Task, TaskContext } from './types';
 const demoAccountKey = 'meteam-selected-demo';
 
 export function mountWorkspace(app: HTMLElement): () => void {
-const lifetime = new AbortController();
-const listeners = {signal:lifetime.signal};
-const initialRoute = parseWorkspaceRoute(location.pathname) ?? { page:'overview' as WorkspacePage, projectId:null };
-const ui = { page:initialRoute.page as WorkspacePage, workspaceId:null as string | null, projectId:initialRoute.projectId as string | null, listMode:'card' as ViewContext['listMode'], query:'', status:'', priority:'', metric:'', menu:false };
-const taskBoardPath: string[] = [];
-let subtaskView: Extract<ViewContext['view'],'board'|'calendar'|'timeline'|'gantt'> = 'board';
-let listScope = 'all';
-let activeTaskFolder: string | null = null;
-let selectedDueDate = '';
-const sharedPage = 'งานที่แชร์กับฉัน';
-const pageNames = { overview:'ภาพรวมงาน', tasks:'รายการงาน', mine:'งานของฉัน', shared:sharedPage, inbox:'การแจ้งเตือน', trash:'ถังขยะ', project:'โปรเจกต์' };
-const subtaskTabs = [
-  ['board','columns-3','บอร์ดงาน'],
-  ['calendar','calendar-days','ปฏิทิน'],
-  ['timeline','route','ไทม์ไลน์'], ['gantt','chart-gantt','แกนต์'],
-] as const;
-let state: AppState | null = null;
-let reminders: Reminders = { enabled:true, items:[] };
-let generation = 0;
-let loading = false;
-let checking = false;
-let inviteToken: string | null = null;
-let inviteError = '';
-let acceptingInvite = false;
-const narrowScreen = matchMedia('(max-width: 900px)');
-let lastFocus;
-const taskContext: TaskContext = { getState:()=>state, getWorkspaceId:()=>ui.workspaceId, refresh, toast };
-const workspace = () => state.workspaces.find(w => w.id === ui.workspaceId);
-const project = () => state.projects.find(p => p.id === ui.projectId);
-const boardTask = () => state.tasks.find(task => task.id === taskBoardPath.at(-1));
-const title = () => ui.page === 'project' ? project()?.name || 'โปรเจกต์' : pageNames[ui.page];
-const workspaceTasks = () => state.tasks.filter(t => t.workspaceId === ui.workspaceId);
-const unread = () => reminders.items.filter(item => !item.alreadyRead).length;
-const hasFilters = () => Boolean(ui.status || ui.priority || ui.metric);
-function clearFilters() { ui.status=''; ui.priority=''; ui.metric=''; }
+  const lifetime = new AbortController();
+  const listeners = { signal: lifetime.signal };
+  const initialRoute = parseWorkspaceRoute(location.pathname) ?? { page: 'overview' as WorkspacePage, projectId: null };
+  const ui = { page: initialRoute.page as WorkspacePage, workspaceId: null as string | null, projectId: initialRoute.projectId as string | null, listMode: 'card' as ViewContext['listMode'], query: '', status: '', priority: '', metric: '', menu: false };
+  const taskBoardPath: string[] = [];
+  let subtaskView: Extract<ViewContext['view'], 'board' | 'calendar' | 'timeline' | 'gantt'> = 'board';
+  let listScope = 'all';
+  let activeTaskFolder: string | null = null;
+  let selectedDueDate = '';
+  const sharedPage = 'งานที่แชร์กับฉัน';
+  const pageNames = { overview: 'ภาพรวมงาน', tasks: 'รายการงาน', mine: 'งานของฉัน', shared: sharedPage, inbox: 'การแจ้งเตือน', trash: 'ถังขยะ', project: 'โปรเจกต์' };
+  const subtaskTabs = [
+    ['board', 'columns-3', 'บอร์ดงาน'],
+    ['calendar', 'calendar-days', 'ปฏิทิน'],
+    ['timeline', 'route', 'ไทม์ไลน์'], ['gantt', 'chart-gantt', 'แกนต์'],
+  ] as const;
+  let state: AppState | null = null;
+  let reminders: Reminders = { enabled: true, items: [] };
+  let generation = 0;
+  let loading = false;
+  let checking = false;
+  const progressHost = document.getElementById('workspace-loading');
+  const pendingActions = new Map<symbol, string>();
+  let inviteToken: string | null = null;
+  let inviteError = '';
+  let acceptingInvite = false;
+  const narrowScreen = matchMedia('(max-width: 900px)');
+  let lastFocus;
+  const taskContext: TaskContext = { getState: () => state, getWorkspaceId: () => ui.workspaceId, refresh, toast };
+  const workspace = () => state.workspaces.find(w => w.id === ui.workspaceId);
+  const project = () => state.projects.find(p => p.id === ui.projectId);
+  const boardTask = () => state.tasks.find(task => task.id === taskBoardPath.at(-1));
+  const title = () => ui.page === 'project' ? project()?.name || 'โปรเจกต์' : pageNames[ui.page];
+  const workspaceTasks = () => state.tasks.filter(t => t.workspaceId === ui.workspaceId);
+  const unread = () => reminders.items.filter(item => !item.alreadyRead).length;
+  const hasFilters = () => Boolean(ui.status || ui.priority || ui.metric);
+  function clearFilters() { ui.status = ''; ui.priority = ''; ui.metric = ''; }
 
-let toastTimer: ReturnType<typeof setTimeout>;
-function toast(message: string) {
-  const host = document.getElementById('messages');
-  host.textContent = message;
-  host.classList.add('visible');
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(()=>host.classList.remove('visible'), 3500);
-}
-function setTheme() {
-  document.documentElement.dataset.accent = state.user.accent;
-  document.documentElement.dataset.mode = state.user.mode;
-}
-function syncRouteUrl(mode: 'push' | 'replace' = 'push') {
-  const nextPath = workspaceRoutePath(ui.page, ui.projectId);
-  const current = new URL(location.href);
-  if (current.pathname === nextPath) return;
-  current.pathname = nextPath;
-  if (mode === 'push') {
-    current.hash = '';
-    history.pushState(history.state, '', current);
-  } else {
-    history.replaceState(history.state, '', current);
+  let toastTimer: ReturnType<typeof setTimeout>;
+  function toast(message: string) {
+    const host = document.getElementById('messages');
+    host.textContent = message;
+    host.classList.add('visible');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => host.classList.remove('visible'), 3500);
   }
-}
-function navigate(page: WorkspacePage = 'overview', projectId: string | null = null, metric = '', historyMode: 'push' | 'replace' | 'none' = 'push') {
-  taskBoardPath.length = 0;
-  listScope = 'all';
-  activeTaskFolder = null;
-  selectedDueDate = '';
-  Object.assign(ui, { page, projectId, query:'', menu:false });
-  clearFilters();
-  ui.metric = metric;
-  if (historyMode !== 'none') syncRouteUrl(historyMode);
-  closeDialog();
-  render();
-  window.scrollTo(0,0);
-}
-function switchWorkspace(id) {
-  if (!state.workspaces.some(w=>w.id===id)) return;
-  ui.workspaceId = id;
-  navigate(ui.page==='mine' ? 'mine' : 'overview');
-}
-function navButton(page, name, glyph, count: string | number='') {
-  const active = ui.page===page || (page==='overview' && ui.page==='tasks');
-  return `<button class="nav-link ${active?'active':''}" data-page="${page}" ${active?'aria-current="page"':''}>${icon(glyph,19)}<span>${name}</span>${count ? `<small class="nav-count">${count}</small>` : ''}</button>`;
-}
-function sidebar() {
-  const ws = workspace();
-  const logo = entityImageSrc('workspaces',ws.id,ws.imageUrl);
-  return `<aside class="sidebar" id="sidebar"><a class="brand" href="${workspaceRoutePath('overview')}" data-page="overview"><img width="36" height="36" src="/mark.svg" alt=""><span>MeTeam</span></a>
-    <button class="ws-picker" data-action="workspaces"><span class="ws-symbol">${logo?`<img src="${esc(logo)}" alt="">`:icon(ws.type==='personal'?'user-round':ws.type==='organization'?'building-2':'layers',18)}</span><span class="ws-lines"><small>พื้นที่ทำงาน</small><b>${esc(ws.name)}</b></span>${icon('chevrons-up-down',15)}</button>
+  async function withLoading<T>(message: string, operation: () => Promise<T>) {
+    const key = Symbol();
+    pendingActions.set(key, message);
+    setLoadingNotice(progressHost, message);
+    try { return await operation(); }
+    finally {
+      pendingActions.delete(key);
+      if (!lifetime.signal.aborted) setLoadingNotice(progressHost, [...pendingActions.values()].at(-1) ?? '');
+    }
+  }
+  function setTheme() {
+    document.documentElement.dataset.accent = state.user.accent;
+    document.documentElement.dataset.mode = state.user.mode;
+  }
+  function syncRouteUrl(mode: 'push' | 'replace' = 'push') {
+    const nextPath = workspaceRoutePath(ui.page, ui.projectId);
+    const current = new URL(location.href);
+    if (current.pathname === nextPath) return;
+    current.pathname = nextPath;
+    if (mode === 'push') {
+      current.hash = '';
+      history.pushState(history.state, '', current);
+    } else {
+      history.replaceState(history.state, '', current);
+    }
+  }
+  function navigate(page: WorkspacePage = 'overview', projectId: string | null = null, metric = '', historyMode: 'push' | 'replace' | 'none' = 'push') {
+    taskBoardPath.length = 0;
+    listScope = 'all';
+    activeTaskFolder = null;
+    selectedDueDate = '';
+    Object.assign(ui, { page, projectId, query: '', menu: false });
+    clearFilters();
+    ui.metric = metric;
+    if (historyMode !== 'none') syncRouteUrl(historyMode);
+    closeDialog();
+    render();
+    window.scrollTo(0, 0);
+  }
+  function switchWorkspace(id) {
+    if (!state.workspaces.some(w => w.id === id)) return;
+    ui.workspaceId = id;
+    navigate(ui.page === 'mine' ? 'mine' : 'overview');
+  }
+  function navButton(page, name, glyph, count: string | number = '') {
+    const active = ui.page === page || (page === 'overview' && ui.page === 'tasks');
+    return `<button class="nav-link ${active ? 'active' : ''}" data-page="${page}" ${active ? 'aria-current="page"' : ''}>${icon(glyph, 19)}<span>${name}</span>${count ? `<small class="nav-count">${count}</small>` : ''}</button>`;
+  }
+  function sidebar() {
+    const ws = workspace();
+    const logo = entityImageSrc('workspaces', ws.id, ws.imageUrl);
+    return `<aside class="sidebar" id="sidebar"><a class="brand" href="${workspaceRoutePath('overview')}" data-page="overview"><img width="36" height="36" src="/api/branding/logo" alt=""><span>MeTeam</span></a>
+    <button class="ws-picker" data-action="workspaces" aria-haspopup="dialog" aria-label="พื้นที่ทำงานปัจจุบัน: ${esc(ws.name)} เปิดรายการพื้นที่ทำงาน"><span class="ws-symbol">${logo ? `<img src="${esc(logo)}" alt="">` : icon(ws.type === 'personal' ? 'user-round' : ws.type === 'organization' ? 'building-2' : 'layers', 18)}</span><span class="ws-lines"><b>${esc(ws.name)}</b></span>${icon('chevrons-up-down', 15)}</button>
     <nav class="side-nav" aria-label="เมนูหลัก"><div class="nav-label">พื้นที่ทำงาน</div>
-    ${navButton('overview','ภาพรวมงาน','layout-dashboard')}${navButton('mine','งานของฉัน','circle-check-big')}${state.user.demo ? '' : navButton('shared',sharedPage,'user-round-plus',state.taskInvites?.length)}${navButton('inbox','การแจ้งเตือน','bell',unread())}
-    <div class="nav-section"><div class="nav-label">โปรเจกต์ ${ws.role==='owner'?`<button class="icon-btn small" data-action="project" aria-label="เพิ่มโปรเจกต์">${icon('plus',15)}</button>`:''}</div>
-    ${state.projects.filter(p=>p.workspaceId===ws.id).map(p=>{
-      const current = ui.page==='project' && ui.projectId===p.id;
-      return `<div class="project-nav-item${current?' active':''}"><button class="nav-link project-link${current?' active':''}" data-project="${esc(p.id)}"${current?' aria-current="page"':''}><i style="--project:${projectColor(p.color)}"></i><span>${esc(p.name)}</span></button>${ws.role==='owner'?`<button type="button" class="icon-btn small project-nav-delete" data-action="project-delete" data-project-id="${esc(p.id)}" aria-label="ลบโปรเจกต์ ${esc(p.name)}" title="ลบโปรเจกต์">${icon('trash-2',14)}</button>`:''}</div>`;
-    }).join('') || (ws.role==='owner'?'<button class="quiet-action" data-action="project">เพิ่มโปรเจกต์แรก</button>':'')}</div></nav>
-    <div class="side-bottom">${ws.type==='group'?`<button class="nav-link" data-action="members">${icon('users',19)}<span>ทีมและสมาชิก</span></button>`:''}${navButton('trash','ถังขยะ','trash-2')}<button class="nav-link" data-action="settings">${icon('settings',19)}<span>ตั้งค่า</span></button></div>
-    <button class="account" data-action="account">${avatar(state.user)}<span><b>${esc(state.user.name)}</b><small>${state.user.demo?'บัญชีทดลอง':'บัญชีส่วนตัว'}</small></span>${icon('chevrons-up-down',15)}</button>
+    ${navButton('overview', 'ภาพรวมงาน', 'layout-dashboard')}${navButton('mine', 'งานของฉัน', 'circle-check-big')}${state.user.demo ? '' : navButton('shared', sharedPage, 'user-round-plus', state.taskInvites?.length)}${navButton('inbox', 'การแจ้งเตือน', 'bell', unread())}
+    <div class="nav-section"><div class="nav-label">โปรเจกต์ ${ws.role === 'owner' ? `<button class="icon-btn small" data-action="project" aria-label="เพิ่มโปรเจกต์">${icon('plus', 15)}</button>` : ''}</div>
+    ${state.projects.filter(p => p.workspaceId === ws.id).map(p => {
+      const current = ui.page === 'project' && ui.projectId === p.id;
+      return `<div class="project-nav-item${current ? ' active' : ''}"><button class="nav-link project-link${current ? ' active' : ''}" data-project="${esc(p.id)}"${current ? ' aria-current="page"' : ''}><i style="--project:${projectColor(p.color)}"></i><span>${esc(p.name)}</span></button>${ws.role === 'owner' ? `<button type="button" class="icon-btn small project-nav-delete" data-action="project-delete" data-project-id="${esc(p.id)}" aria-label="ลบโปรเจกต์ ${esc(p.name)}" title="ลบโปรเจกต์">${icon('trash-2', 14)}</button>` : ''}</div>`;
+    }).join('') || (ws.role === 'owner' ? '<button class="quiet-action" data-action="project">เพิ่มโปรเจกต์แรก</button>' : '')}</div></nav>
+    <div class="side-bottom">${ws.type === 'group' ? `<button class="nav-link" data-action="members">${icon('users', 19)}<span>ทีมและสมาชิก</span></button>` : ''}${navButton('trash', 'ถังขยะ', 'trash-2')}<button class="nav-link" data-action="settings">${icon('settings', 19)}<span>ตั้งค่า</span></button></div>
+    <button class="account" data-action="account">${avatar(state.user)}<span><b>${esc(state.user.name)}</b><small>${state.user.demo ? 'บัญชีทดลอง' : 'บัญชีส่วนตัว'}</small></span>${icon('chevrons-up-down', 15)}</button>
   </aside>`;
-}
-function topbar() {
-  const count = unread();
-  const inProject = ui.page==='project';
-  const navigation = inProject ? `<button class="project-overview-link" data-page="overview">${icon('arrow-left',15)}<span>ภาพรวมงาน</span></button>` :
-    `${ui.page==='shared' ? '' : `<button data-action="workspaces" aria-label="เลือกพื้นที่ทำงาน">${icon('layers',16)}<span>${esc(workspace().name)}</span></button>${icon('chevron-right',13)}`}<b>${esc(title())}</b>`;
-  return `<header class="topbar"><button class="mobile-menu icon-btn" data-action="menu" aria-label="เปิดเมนู" aria-expanded="${ui.menu}">${icon('menu')}</button>
-    <div class="breadcrumbs">${navigation}</div>
-    <div class="top-actions">${boardTask() || ['overview','mine','tasks','project'].includes(ui.page) ? '' : taskSearch()}
-    <button class="notify icon-btn" data-page="inbox" aria-label="การแจ้งเตือน ${count} รายการที่ยังไม่อ่าน">${icon('bell',19)}${count?'<i></i>':''}</button></div></header>`;
-}
-function taskSearch(inList = false) {
-  return `<label class="global-search${inList ? ' task-list-search' : ''}">${icon('search',16)}<input id="global-search" value="${esc(ui.query)}" placeholder="ค้นหางาน..." aria-label="${ui.page==='project' ? 'ค้นหางานในโปรเจกต์' : 'ค้นหางาน'}"><kbd>Ctrl K</kbd></label>`;
-}
-function taskFolderBar() {
-  return `<div class="task-folder-bar" role="group" aria-label="โฟลเดอร์งาน">
-    <button type="button" class="secondary" data-task-folder="" aria-pressed="${activeTaskFolder===null}">${icon('layout-grid',15)}ทุกโฟลเดอร์</button>
-    ${(state.taskFolders ?? []).map(folder=>`<button type="button" class="secondary" data-task-folder="${esc(folder.id)}" aria-pressed="${activeTaskFolder===folder.id}">${icon(activeTaskFolder===folder.id?'folder-open':'folder',15)}<span>${esc(folder.name)}</span></button>`).join('')}
-    ${activeTaskFolder ? `<button type="button" class="secondary" data-action="task-folder-manage">${icon('settings',15)}จัดการโฟลเดอร์</button>` : ''}
-    <button type="button" class="secondary task-folder-new" data-action="task-folder-create">${icon('folder-plus',16)}สร้างโฟลเดอร์</button>
-  </div>`;
-}
-function scopeTasks() {
-  const tasks = workspaceTasks();
-  if (ui.page==='mine') return tasks.filter(t=>t.assigneeIds.includes(state.user.id));
-  return ui.page==='project' ? tasks.filter(t=>t.projectId===ui.projectId) : tasks;
-}
-function leafTasks(tasks) {
-  const parents = new Set(state.tasks.map(t=>t.parentId).filter(Boolean));
-  return tasks.filter(t=>!parents.has(t.id));
-}
-const myMetrics = [
-  {key:'done', name:'งานที่เสร็จสิ้น', glyph:'circle-check-big'},
-  {key:'doing', name:'งานที่กำลังทำ', glyph:'activity'},
-  {key:'soon', name:'ใกล้ครบกำหนด', glyph:'calendar-days'},
-  {key:'todo', name:'รอดำเนินการ', glyph:'clock-3'},
-];
-function matchesMetric(t, key) {
-  if (key==='soon') return !terminal.has(t.status) && t.dueDate>=todayKey() && t.dueDate<=shiftDate(todayKey(),3);
-  return t.status===key;
-}
-function microChart(items, metric, total) {
-  if(metric==='todo') return `<div aria-hidden="true" class="micro-ring" style="--portion:${total ? Math.round(100*items.length/total) : 0}%"></div>`;
-  const days=Array.from({length:7},(_,i)=>shiftDate(todayKey(),i-2));
-  const counts=days.map(day=>items.filter(t=>t.dueDate===day).length);
-  const max=Math.max(1,...counts);
-  const pts=counts.map((c,i)=>[3+i*12,30-19*c/max]);
-  let d=`M${pts[0][0]} ${pts[0][1]}`;
-  for(let i=1;i<pts.length;i++){
-    const [px,py]=pts[i-1], [x,y]=pts[i];
-    d+=` C${px+6} ${py} ${x-6} ${y} ${x} ${y}`;
   }
-  return `<svg class="spark" viewBox="0 0 80 40" aria-hidden="true"><path d="${d} L75 39 H3 Z" fill="currentColor" opacity=".09"/><path d="${d}" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/><circle cx="75" cy="${pts[6][1]}" r="2.8" fill="currentColor"/></svg>`;
-}
-function myStats() {
-  const tasks = scopeTasks();
-  const leaves = leafTasks(tasks);
-  return `<div class="stats" role="group" aria-label="สรุปสถานะงาน">${myMetrics.map(m=>{
-    const items=leaves.filter(t=>matchesMetric(t,m.key));
-    const glyph = `<span class="stat-icon">${icon(m.glyph,17)}</span>`;
-    const content = `<span class="stat-top">${glyph}<span>${m.name}</span></span><span class="stat-data"><strong>${items.length}</strong>${microChart(items,m.key,leaves.length)}</span>`;
-    return `<button class="stat stat-${m.key} ${ui.metric===m.key?'chosen':''}" data-metric="${m.key}" aria-pressed="${ui.metric===m.key}" title="กรอง${m.name}เฉพาะงานที่ไม่มีงานย่อย">${content}</button>`;
-  }).join('')}</div>`;
-}
-function filters() {
-  const tokens = [ ['status', statusLabel[ui.status]],
-    ['priority',{low:'ความสำคัญต่ำ',normal:'ความสำคัญปกติ',high:'ความสำคัญสูง'}[ui.priority]],
-    ['metric',(ui.page==='mine' ? myMetrics : overviewMetrics).find(m=>m.key===ui.metric)?.name] ];
-  return tokens.filter(([,name])=>name).map(([key,name])=>`<button class="filter-tag" data-unfilter="${key}">${esc(name)} ${icon('x',12)}</button>`).join('');
-}
-function taskPage() {
-  const ws=workspace();
-  const tasks = scopeTasks();
-  const count = ui.metric && ui.page!=='mine' ? tasks.filter(task=>matchesOverviewMetric(task,ui.metric)).length
-    : tasks.length;
-  const p = ui.page==='project' ? project() : null;
-  const createButton = `<button class="primary" data-action="create">${icon('plus',18)}สร้างงาน</button>`;
-  let header: string;
-  let sectionTitle = '';
-  if (p) {
-    const cover = entityImageSrc('projects',p.id,p.imageUrl);
-    const done = tasks.filter(task=>task.status==='done').length;
-    const percent = tasks.length ? Math.floor(100*done/tasks.length) : 0;
-    const planControl = ws.role==='owner'
-      ? `<button class="secondary project-plan-button" data-action="project-plan" aria-label="ตั้งค่าโปรเจกต์และแผน ${workflowNames[p.workflow] || 'Normal'}">${icon('settings',15)}ตั้งค่าโปรเจกต์</button><button class="secondary danger project-delete-button" data-action="project-delete" data-project-id="${esc(p.id)}" aria-label="ลบโปรเจกต์ ${esc(p.name)}">${icon('trash-2',15)}ลบโปรเจกต์</button>` : '';
-    header = `<header class="project-heading"><div class="project-identity">
-      <span class="project-symbol" style="--project:${projectColor(p.color)}">${cover ? `<img src="${esc(cover)}" alt="">` : icon('folder',22)}</span>
+  function topbar() {
+    const count = unread();
+    const inProject = ui.page === 'project';
+    const navigation = inProject ? `<button class="project-overview-link" data-page="overview">${icon('arrow-left', 15)}<span>ภาพรวมงาน</span></button>` :
+      `${ui.page === 'shared' ? '' : `<button data-action="workspaces" aria-label="เลือกพื้นที่ทำงาน">${icon('layers', 16)}<span>${esc(workspace().name)}</span></button>${icon('chevron-right', 13)}`}<b>${esc(title())}</b>`;
+    return `<header class="topbar"><button class="mobile-menu icon-btn" data-action="menu" aria-label="เปิดเมนู" aria-expanded="${ui.menu}">${icon('menu')}</button>
+    <div class="breadcrumbs">${navigation}</div>
+    <div class="top-actions">${boardTask() || ['overview', 'mine', 'tasks', 'project'].includes(ui.page) ? '' : taskSearch()}
+    <button class="notify icon-btn" data-page="inbox" aria-label="การแจ้งเตือน ${count} รายการที่ยังไม่อ่าน">${icon('bell', 19)}${count ? '<i></i>' : ''}</button></div></header>`;
+  }
+  function taskSearch(inList = false) {
+    return `<label class="global-search${inList ? ' task-list-search' : ''}">${icon('search', 16)}<input id="global-search" value="${esc(ui.query)}" placeholder="ค้นหางาน..." aria-label="${ui.page === 'project' ? 'ค้นหางานในโปรเจกต์' : 'ค้นหางาน'}"><kbd>Ctrl K</kbd></label>`;
+  }
+  function taskFolderBar() {
+    return `<div class="task-folder-bar" role="group" aria-label="โฟลเดอร์งาน">
+    <button type="button" class="secondary" data-task-folder="" aria-pressed="${activeTaskFolder === null}">${icon('layout-grid', 15)}ทุกโฟลเดอร์</button>
+    ${(state.taskFolders ?? []).map(folder => `<button type="button" class="secondary" data-task-folder="${esc(folder.id)}" aria-pressed="${activeTaskFolder === folder.id}">${icon(activeTaskFolder === folder.id ? 'folder-open' : 'folder', 15)}<span>${esc(folder.name)}</span></button>`).join('')}
+    ${activeTaskFolder ? `<button type="button" class="secondary" data-action="task-folder-manage">${icon('settings', 15)}จัดการโฟลเดอร์</button>` : ''}
+    <button type="button" class="secondary task-folder-new" data-action="task-folder-create">${icon('folder-plus', 16)}สร้างโฟลเดอร์</button>
+  </div>`;
+  }
+  function scopeTasks() {
+    const tasks = workspaceTasks();
+    if (ui.page === 'mine') return tasks.filter(t => t.assigneeIds.includes(state.user.id));
+    return ui.page === 'project' ? tasks.filter(t => t.projectId === ui.projectId) : tasks;
+  }
+  function leafTasks(tasks) {
+    const parents = new Set(state.tasks.map(t => t.parentId).filter(Boolean));
+    return tasks.filter(t => !parents.has(t.id));
+  }
+  const myMetrics = [
+    { key: 'done', name: 'งานที่เสร็จสิ้น', glyph: 'circle-check-big' },
+    { key: 'doing', name: 'งานที่กำลังทำ', glyph: 'activity' },
+    { key: 'soon', name: 'ใกล้ครบกำหนด', glyph: 'calendar-days' },
+    { key: 'todo', name: 'รอดำเนินการ', glyph: 'clock-3' },
+  ];
+  function matchesMetric(t, key) {
+    if (key === 'soon') return !terminal.has(t.status) && t.dueDate >= todayKey() && t.dueDate <= shiftDate(todayKey(), 3);
+    return t.status === key;
+  }
+  function microChart(items, metric, total) {
+    if (metric === 'todo') return `<div aria-hidden="true" class="micro-ring" style="--portion:${total ? Math.round(100 * items.length / total) : 0}%"></div>`;
+    const days = Array.from({ length: 7 }, (_, i) => shiftDate(todayKey(), i - 2));
+    const counts = days.map(day => items.filter(t => t.dueDate === day).length);
+    const max = Math.max(1, ...counts);
+    const pts = counts.map((c, i) => [3 + i * 12, 30 - 19 * c / max]);
+    let d = `M${pts[0][0]} ${pts[0][1]}`;
+    for (let i = 1; i < pts.length; i++) {
+      const [px, py] = pts[i - 1], [x, y] = pts[i];
+      d += ` C${px + 6} ${py} ${x - 6} ${y} ${x} ${y}`;
+    }
+    return `<svg class="spark" viewBox="0 0 80 40" aria-hidden="true"><path d="${d} L75 39 H3 Z" fill="currentColor" opacity=".09"/><path d="${d}" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"/><circle cx="75" cy="${pts[6][1]}" r="2.8" fill="currentColor"/></svg>`;
+  }
+  function myStats() {
+    const tasks = scopeTasks();
+    const leaves = leafTasks(tasks);
+    return `<div class="stats" role="group" aria-label="สรุปสถานะงาน">${myMetrics.map(m => {
+      const items = leaves.filter(t => matchesMetric(t, m.key));
+      const glyph = `<span class="stat-icon">${icon(m.glyph, 17)}</span>`;
+      const content = `<span class="stat-top">${glyph}<span>${m.name}</span></span><span class="stat-data"><strong>${items.length}</strong>${microChart(items, m.key, leaves.length)}</span>`;
+      return `<button class="stat stat-${m.key} ${ui.metric === m.key ? 'chosen' : ''}" data-metric="${m.key}" aria-pressed="${ui.metric === m.key}" title="กรอง${m.name}เฉพาะงานที่ไม่มีงานย่อย">${content}</button>`;
+    }).join('')}</div>`;
+  }
+  function filters() {
+    const tokens = [['status', statusLabel[ui.status]],
+    ['priority', { low: 'ความสำคัญต่ำ', normal: 'ความสำคัญปกติ', high: 'ความสำคัญสูง' }[ui.priority]],
+    ['metric', (ui.page === 'mine' ? myMetrics : overviewMetrics).find(m => m.key === ui.metric)?.name]];
+    return tokens.filter(([, name]) => name).map(([key, name]) => `<button class="filter-tag" data-unfilter="${key}">${esc(name)} ${icon('x', 12)}</button>`).join('');
+  }
+  function taskPage() {
+    const ws = workspace();
+    const tasks = scopeTasks();
+    const count = ui.metric && ui.page !== 'mine' ? tasks.filter(task => matchesOverviewMetric(task, ui.metric)).length
+      : tasks.length;
+    const p = ui.page === 'project' ? project() : null;
+    const createButton = `<button class="primary" data-action="create">${icon('plus', 18)}สร้างงาน</button>`;
+    let header: string;
+    let sectionTitle = '';
+    if (p) {
+      const cover = entityImageSrc('projects', p.id, p.imageUrl);
+      const done = tasks.filter(task => task.status === 'done').length;
+      const percent = tasks.length ? Math.floor(100 * done / tasks.length) : 0;
+      const planControl = ws.role === 'owner'
+        ? `<button class="secondary project-plan-button" data-action="project-plan" aria-label="ตั้งค่าโปรเจกต์และแผน ${workflowNames[p.workflow] || 'Normal'}">${icon('settings', 15)}ตั้งค่าโปรเจกต์</button><button class="secondary danger project-delete-button" data-action="project-delete" data-project-id="${esc(p.id)}" aria-label="ลบโปรเจกต์ ${esc(p.name)}">${icon('trash-2', 15)}ลบโปรเจกต์</button>` : '';
+      header = `<header class="project-heading"><div class="project-identity">
+      <span class="project-symbol" style="--project:${projectColor(p.color)}">${cover ? `<img src="${esc(cover)}" alt="">` : icon('folder', 22)}</span>
       <div><h1 id="task-page-title" tabindex="-1">${esc(p.name)}</h1>
       <div class="project-completion"><span>เสร็จ ${done} จาก ${tasks.length} งาน</span><strong>${percent}%</strong>
         ${tasks.length ? `<progress aria-label="งานในโปรเจกต์ที่เสร็จแล้ว" value="${done}" max="${tasks.length}"></progress>` : ''}
       </div></div></div>
       <div class="heading-actions">${planControl}${createButton}</div></header>`;
-  } else if (ui.page==='mine') {
-    const day = new Intl.DateTimeFormat('th-TH',{weekday:'long',day:'numeric',month:'long',year:'numeric',timeZone:'Asia/Bangkok'}).format(new Date());
-    header = `<div class="heading"><div><div class="day">${icon('calendar-days',15)}${esc(day)}</div>
+    } else if (ui.page === 'mine') {
+      const day = new Intl.DateTimeFormat('th-TH', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Bangkok' }).format(new Date());
+      header = `<div class="heading"><div><div class="day">${icon('calendar-days', 15)}${esc(day)}</div>
       <h1 id="task-page-title" tabindex="-1">งานของฉัน</h1><p>งานที่คุณรับผิดชอบใน ${esc(ws.name)}</p></div>
       <div class="heading-actions">${createButton}</div></div>${myStats()}`;
-    sectionTitle = `<div class="section-title"><h2>รายการงาน</h2><span class="task-total">${count}</span></div>`;
-  } else {
-    header = `<div class="heading"><div><h1 id="task-page-title" tabindex="-1">รายการงาน</h1><p>${esc(ws.name)}</p></div>
-      <div class="heading-actions"><button class="secondary" data-page="overview">${icon('layout-dashboard',16)}ภาพรวมงาน</button>${createButton}</div></div>`;
-    sectionTitle = `<div class="section-title"><span class="task-total">${count} งาน</span>
-      <button data-action="members" class="member-stack" aria-label="ดูสมาชิกพื้นที่ทำงาน">${ws.memberIds.slice(0,3).map(id=>avatar(state.people.find(p=>p.id===id))).join('')}<span>${ws.memberIds.length} สมาชิก</span></button></div>`;
-  }
-  const viewModes = `<div class="list-mode" role="group" aria-label="รูปแบบรายการ">${[['card','layout-grid','การ์ด'],['list','list','ลิสต์']].map(([mode,glyph,label])=>`<button type="button" data-list-mode="${mode}" aria-pressed="${ui.listMode===mode}" aria-label="${label}" title="${label}">${icon(glyph,15)}<span>${label}</span></button>`).join('')}</div>`;
-  const filterButton = `<button class="secondary filter-btn ${hasFilters()?'on':''}" data-action="filters" aria-label="ตัวกรอง">${icon('sliders-horizontal',15)}<span>ตัวกรอง</span>${icon('chevron-down',12)}</button>`;
-  return `${header}<section class="tasks-section${p?' project-tasks':''}${ui.page!=='mine'?' task-list-page':''}" aria-label="${p?'รายการงานในโปรเจกต์':'รายการงาน'}">${sectionTitle}
+      sectionTitle = `<div class="section-title"><h2>รายการงาน</h2><span class="task-total">${count}</span></div>`;
+    } else {
+      header = `<div class="heading"><div><h1 id="task-page-title" tabindex="-1">รายการงาน</h1><p>${esc(ws.name)}</p></div>
+      <div class="heading-actions"><button class="secondary" data-page="overview">${icon('layout-dashboard', 16)}ภาพรวมงาน</button>${createButton}</div></div>`;
+      sectionTitle = `<div class="section-title"><span class="task-total">${count} งาน</span>
+      <button data-action="members" class="member-stack" aria-label="ดูสมาชิกพื้นที่ทำงาน">${ws.memberIds.slice(0, 3).map(id => avatar(state.people.find(p => p.id === id))).join('')}<span>${ws.memberIds.length} สมาชิก</span></button></div>`;
+    }
+    const viewModes = `<div class="list-mode" role="group" aria-label="รูปแบบรายการ">${[['card', 'layout-grid', 'การ์ด'], ['list', 'list', 'ลิสต์']].map(([mode, glyph, label]) => `<button type="button" data-list-mode="${mode}" aria-pressed="${ui.listMode === mode}" aria-label="${label}" title="${label}">${icon(glyph, 15)}<span>${label}</span></button>`).join('')}</div>`;
+    const filterButton = `<button class="secondary filter-btn ${hasFilters() ? 'on' : ''}" data-action="filters" aria-label="ตัวกรอง">${icon('sliders-horizontal', 15)}<span>ตัวกรอง</span>${icon('chevron-down', 12)}</button>`;
+    return `${header}<section class="tasks-section${p ? ' project-tasks' : ''}${ui.page !== 'mine' ? ' task-list-page' : ''}" aria-label="${p ? 'รายการงานในโปรเจกต์' : 'รายการงาน'}">${sectionTitle}
     ${taskFolderBar()}<div class="task-list-toolbar">
       ${taskSearch(true)}
-      <div class="list-mode task-list-scope" role="group" aria-label="ขอบเขตงาน">${[['all','งานทั้งหมด'],['own','ของฉัน'],['involved','ส่วนร่วม']].map(([key,label])=>`<button type="button" data-list-scope="${key}" aria-pressed="${listScope===key}">${label}</button>`).join('')}</div>
+      <div class="list-mode task-list-scope" role="group" aria-label="ขอบเขตงาน">${[['all', 'งานทั้งหมด'], ['own', 'ของฉัน'], ['involved', 'ส่วนร่วม']].map(([key, label]) => `<button type="button" data-list-scope="${key}" aria-pressed="${listScope === key}">${label}</button>`).join('')}</div>
       ${viewModes}${filterButton}
     </div>
     <div class="active-filters">${filters()}</div><div id="view"></div></section>`;
-}
-function taskBoardPage(parent: Task) {
-  const children = state.tasks.filter(task => task.parentId === parent.id);
-  const done = children.filter(task=>task.status==='done').length;
-  const back = taskBoardPath.length > 1 ? 'กลับไปบอร์ดงานแม่' : ui.page==='overview' ? 'กลับภาพรวมงาน' : ui.page==='mine' ? 'กลับงานของฉัน' : 'กลับไปรายการงาน';
-  return `<div class="task-board-page">
-    <button type="button" class="secondary task-board-back" data-action="back-task-board">${icon('arrow-left',15)}${back}</button>
+  }
+  function taskBoardPage(parent: Task) {
+    const children = state.tasks.filter(task => task.parentId === parent.id);
+    const done = children.filter(task => task.status === 'done').length;
+    const back = taskBoardPath.length > 1 ? 'กลับไปบอร์ดงานแม่' : ui.page === 'overview' ? 'กลับภาพรวมงาน' : ui.page === 'mine' ? 'กลับงานของฉัน' : 'กลับไปรายการงาน';
+    return `<div class="task-board-page">
+    <button type="button" class="secondary task-board-back" data-action="back-task-board">${icon('arrow-left', 15)}${back}</button>
     <header class="project-heading task-board-heading">
-      <div class="task-board-identity"><span class="task-board-symbol" aria-hidden="true">${icon('columns-3',22)}</span><div>
+      <div class="task-board-identity"><span class="task-board-symbol" aria-hidden="true">${icon('columns-3', 22)}</span><div>
         <h1 id="task-page-title" tabindex="-1">${esc(parent.title)}</h1>
         <div class="task-board-progress"><span>${children.length ? `เสร็จแล้ว ${done} จาก ${children.length} งานย่อย` : '0 งานย่อย'}</span>${children.length ? `<progress aria-label="งานย่อยที่เสร็จแล้ว" value="${done}" max="${children.length}"></progress>` : ''}</div>
       </div></div>
       <div class="heading-actions">
-        ${parent.canShare ? `<button type="button" class="secondary" data-action="board-invite">${icon('user-round-plus',16)}เชิญเพื่อน</button>` : ''}
-        <button type="button" class="secondary" data-action="task-board-details">${icon('clipboard-list',15)}รายละเอียดงาน</button>
-        ${parent.canEdit ? `<button type="button" class="primary" data-action="create">${icon('plus',17)}เพิ่มงานย่อย</button>` : ''}
+        ${parent.canShare ? `<button type="button" class="secondary" data-action="board-invite">${icon('user-round-plus', 16)}เชิญเพื่อน</button>` : ''}
+        <button type="button" class="secondary" data-action="task-board-details">${icon('clipboard-list', 15)}รายละเอียดงาน</button>
+        ${parent.canEdit ? `<button type="button" class="primary" data-action="create">${icon('plus', 17)}เพิ่มงานย่อย</button>` : ''}
       </div>
     </header>
-    <section class="tasks-section" aria-label="${subtaskView==='board'?'บอร์ดงาน':'มุมมองงานย่อย'}">
+    <section class="tasks-section" aria-label="${subtaskView === 'board' ? 'บอร์ดงาน' : 'มุมมองงานย่อย'}">
       <div class="viewbar subtask-viewbar">
-        <div class="tabs" role="group" aria-label="เลือกมุมมองงานย่อย">${subtaskTabs.map(([id,g,label])=>`<button type="button" data-view="${id}" class="view-tab ${subtaskView===id?'selected':''}" aria-pressed="${subtaskView===id}">${icon(g,16)}${label}</button>`).join('')}</div>
+        <div class="tabs" role="group" aria-label="เลือกมุมมองงานย่อย">${subtaskTabs.map(([id, g, label]) => `<button type="button" data-view="${id}" class="view-tab ${subtaskView === id ? 'selected' : ''}" aria-pressed="${subtaskView === id}">${icon(g, 16)}${label}</button>`).join('')}</div>
       </div><div id="view"></div></section>
   </div>`;
-}
-function openTaskBoard(id: string) {
-  if (!state.tasks.some(task => task.id === id)) return;
-  taskBoardPath.push(id);
-  subtaskView='board';
-  render();
-  window.scrollTo(0,0);
-  app.querySelector<HTMLElement>('#task-page-title')?.focus({preventScroll:true});
-}
-function closeTaskBoard() {
-  const id = taskBoardPath.pop();
-  subtaskView='board';
-  render();
-  const source = app.querySelector<HTMLElement>(`button:is([data-action="open"],[data-action="summary-task"])[data-id="${CSS.escape(id ?? '')}"]`);
-  (source ?? app.querySelector<HTMLElement>('#task-page-title'))?.focus();
-}
-function drawView() {
-  const target=document.getElementById('view');
-  if (!target) return;
-  const parent = boardTask();
-  if (parent) {
-    const tasks = state.tasks.filter(task => task.parentId === parent.id);
-    const ids = new Set(tasks.map(task => task.id));
-    const grandchildren = state.tasks.filter(task => task.parentId && ids.has(task.parentId));
-    renderViews(target,{view:subtaskView,listMode:ui.listMode,tasks,allTasks:[...tasks,...grandchildren],projects:state.projects,
-      people:state.people,workspaces:state.workspaces,showProject:false,showWorkspace:false,defaultPlan:parent,
-      canCreate:parent.canEdit,taskBoard:parent.board ?? {},
-      onDeleteBoardColumn:id=>showDialog('task-board-column-delete',id),
-      onBoardChange:parent.canEdit ? change=>changeTaskBoard(parent.id,change) : undefined,toast,onOpen:id=>openTask(taskContext,id),
-      onMoveMainCard:moveMainCard,onCreate:createTask,onQuickCreate:quickCreateTask});
-    return;
   }
-  const scoped=scopeTasks(), q=ui.query.trim().toLocaleLowerCase('th');
-  const mine = ui.page==='mine';
-  const viewTasks = mine && ui.metric ? leafTasks(scoped) : scoped;
-  const showProject = ui.page==='tasks';
-  const matchesSelectedMetric = mine ? matchesMetric : matchesOverviewMetric;
-  const tasks=viewTasks.filter(t=>{
-    if(ui.status && t.status!==ui.status || ui.priority && t.priority!==ui.priority || ui.metric && !matchesSelectedMetric(t,ui.metric)) return false;
-    if(listScope==='own' && t.creatorId!==state.user.id) return false;
-    if(listScope==='involved' && (t.creatorId===state.user.id || !t.assigneeIds.includes(state.user.id))) return false;
-    if(activeTaskFolder && state.taskFolderIds?.[t.id]!==activeTaskFolder) return false;
-    if(!q) return true;
-    const projectName = ui.page==='project' ? undefined : state.projects.find(p=>p.id===t.projectId)?.name;
-    return [t.title,t.description,projectName,...t.assigneeIds.map(id=>state.people.find(p=>p.id===id)?.name)].some(s=>s?.toLocaleLowerCase('th').includes(q));
-  });
-  const defaultPlan:Plan = (ui.page==='project' && project()) || {workflow:'normal',requiresTest:false};
-  renderViews(target,{view:'list',listMode:ui.listMode,tasks,allTasks:mine ? workspaceTasks() : scoped,projects:state.projects,people:state.people,
-    workspaces:state.workspaces,showProject,showWorkspace:mine,defaultPlan,toast,
-    onOpen:openTaskBoard,
-    onMoveToFolder:id=>showDialog('task-folder-move',id),
-    onMoveToProject:id=>showDialog('task-project-move',id),
-    onDeleteTask:id=>showDialog('task-delete',id),
-    folderNames:new Map((state.taskFolders ?? []).map(folder=>[folder.id,folder.name])), taskFolderIds:state.taskFolderIds,
-    onMoveMainCard:moveMainCard,onCreate:createTask,onQuickCreate:quickCreateTask});
-}
-function invitePrompt() {
-  if (inviteToken === null) return '';
-  const error = inviteError || (inviteToken === '' ? 'ลิงก์คำเชิญนี้ไม่ถูกต้อง' : '');
-  return `<section class="invite-prompt" aria-labelledby="task-invite-title"><div><h2 id="task-invite-title">คำเชิญเข้าถึงงาน</h2>
+  function openTaskBoard(id: string) {
+    if (!state.tasks.some(task => task.id === id)) return;
+    taskBoardPath.push(id);
+    subtaskView = 'board';
+    render();
+    window.scrollTo(0, 0);
+    app.querySelector<HTMLElement>('#task-page-title')?.focus({ preventScroll: true });
+  }
+  function closeTaskBoard() {
+    const id = taskBoardPath.pop();
+    subtaskView = 'board';
+    render();
+    const source = app.querySelector<HTMLElement>(`button:is([data-action="open"],[data-action="summary-task"])[data-id="${CSS.escape(id ?? '')}"]`);
+    (source ?? app.querySelector<HTMLElement>('#task-page-title'))?.focus();
+  }
+  function drawView() {
+    const target = document.getElementById('view');
+    if (!target) return;
+    const parent = boardTask();
+    if (parent) {
+      const tasks = state.tasks.filter(task => task.parentId === parent.id);
+      const ids = new Set(tasks.map(task => task.id));
+      const grandchildren = state.tasks.filter(task => task.parentId && ids.has(task.parentId));
+      renderViews(target, {
+        view: subtaskView, listMode: ui.listMode, tasks, allTasks: [...tasks, ...grandchildren], projects: state.projects,
+        people: state.people, workspaces: state.workspaces, showProject: false, showWorkspace: false, defaultPlan: parent,
+        canCreate: parent.canEdit, taskBoard: parent.board ?? {},
+        onDeleteBoardColumn: id => showDialog('task-board-column-delete', id),
+        onBoardChange: parent.canEdit ? change => changeTaskBoard(parent.id, change) : undefined, toast, onOpen: id => openTask(taskContext, id),
+        onMoveMainCard: moveMainCard, onCreate: createTask, onQuickCreate: quickCreateTask
+      });
+      return;
+    }
+    const scoped = scopeTasks(), q = ui.query.trim().toLocaleLowerCase('th');
+    const mine = ui.page === 'mine';
+    const viewTasks = mine && ui.metric ? leafTasks(scoped) : scoped;
+    const showProject = ui.page === 'tasks';
+    const matchesSelectedMetric = mine ? matchesMetric : matchesOverviewMetric;
+    const tasks = viewTasks.filter(t => {
+      if (ui.status && t.status !== ui.status || ui.priority && t.priority !== ui.priority || ui.metric && !matchesSelectedMetric(t, ui.metric)) return false;
+      if (listScope === 'own' && t.creatorId !== state.user.id) return false;
+      if (listScope === 'involved' && (t.creatorId === state.user.id || !t.assigneeIds.includes(state.user.id))) return false;
+      if (activeTaskFolder && state.taskFolderIds?.[t.id] !== activeTaskFolder) return false;
+      if (!q) return true;
+      const projectName = ui.page === 'project' ? undefined : state.projects.find(p => p.id === t.projectId)?.name;
+      return [t.title, t.description, projectName, ...t.assigneeIds.map(id => state.people.find(p => p.id === id)?.name)].some(s => s?.toLocaleLowerCase('th').includes(q));
+    });
+    const defaultPlan: Plan = (ui.page === 'project' && project()) || { workflow: 'normal', requiresTest: false };
+    renderViews(target, {
+      view: 'list', listMode: ui.listMode, tasks, allTasks: mine ? workspaceTasks() : scoped, projects: state.projects, people: state.people,
+      workspaces: state.workspaces, showProject, showWorkspace: mine, defaultPlan, toast,
+      onOpen: openTaskBoard,
+      onMoveToFolder: id => showDialog('task-folder-move', id),
+      onMoveToProject: id => showDialog('task-project-move', id),
+      onDeleteTask: id => showDialog('task-delete', id),
+      folderNames: new Map((state.taskFolders ?? []).map(folder => [folder.id, folder.name])), taskFolderIds: state.taskFolderIds,
+      onMoveMainCard: moveMainCard, onCreate: createTask, onQuickCreate: quickCreateTask
+    });
+  }
+  function invitePrompt() {
+    if (inviteToken === null) return '';
+    const error = inviteError || (inviteToken === '' ? 'ลิงก์คำเชิญนี้ไม่ถูกต้อง' : '');
+    return `<section class="invite-prompt" aria-labelledby="task-invite-title"><div><h2 id="task-invite-title">คำเชิญเข้าถึงงาน</h2>
     <p class="form-help">คุณเข้าสู่ระบบด้วย ${esc(state.user.email)} โปรดใช้อีเมลเดียวกับที่ได้รับคำเชิญ</p>
     <p class="form-error" data-invite-error role="alert"${error ? '' : ' hidden'}>${esc(error)}</p></div>
-    <div class="invite-actions">${inviteToken === '' ? '' : `<button class="primary" data-action="invite-accept"${acceptingInvite ? ' disabled' : ''}>${icon('check',16)}${acceptingInvite ? 'กำลังรับคำเชิญ…' : 'รับคำเชิญ'}</button>
+    <div class="invite-actions">${inviteToken === '' ? '' : `<button class="primary" data-action="invite-accept"${acceptingInvite ? ' disabled' : ''}>${icon('check', 16)}${acceptingInvite ? 'กำลังรับคำเชิญ…' : 'รับคำเชิญ'}</button>
     <button class="secondary" data-action="invite-switch"${acceptingInvite ? ' disabled' : ''}>เปลี่ยนบัญชี</button>`}
     <button class="text-btn" data-action="invite-dismiss"${acceptingInvite ? ' disabled' : ''}>ปิดคำเชิญ</button></div></section>`;
-}
-function sharedTasks() {
-  const query = ui.query.trim().toLocaleLowerCase('th');
-  const shared = state.tasks.filter(task => task.shared);
-  const names = new Map(shared.map(task => [task.id, task.title]));
-  const items = shared.filter(task => query
-    ? [task.title, task.description].some(text => text.toLocaleLowerCase('th').includes(query))
-    : !task.parentId);
-  return `<div class="utility-list" aria-label="รายการงานที่แชร์">${items.length ? items.map(task => {
-    const parent = names.get(task.parentId);
-    return `<button type="button" class="utility-row shared-task-row" data-shared-task="${esc(task.id)}">
-      <span class="utility-icon upcoming">${icon(task.canEdit ? 'pencil' : 'eye',18)}</span>
+  }
+  function sharedTasks() {
+    const query = ui.query.trim().toLocaleLowerCase('th');
+    const shared = state.tasks.filter(task => task.shared);
+    const names = new Map(shared.map(task => [task.id, task.title]));
+    const items = shared.filter(task => query
+      ? [task.title, task.description].some(text => text.toLocaleLowerCase('th').includes(query))
+      : !task.parentId);
+    return `<div class="utility-list" aria-label="รายการงานที่แชร์">${items.length ? items.map(task => {
+      const parent = names.get(task.parentId);
+      return `<button type="button" class="utility-row shared-task-row" data-shared-task="${esc(task.id)}">
+      <span class="utility-icon upcoming">${icon(task.canEdit ? 'pencil' : 'eye', 18)}</span>
       <span class="row-text"><b>${esc(task.title)}</b><small>${esc([parent, statusLabel[task.status], task.dueDate ? 'ครบกำหนด ' + dateLabel(task.dueDate) : ''].filter(Boolean).join(' · '))}</small></span>
-      <span class="shared-task-role">${task.canEdit ? 'แก้ไขได้' : 'ดูได้'}</span>${icon('chevron-right',16)}</button>`;
-    }).join('') : `<div class="empty-panel"><span>${icon(query ? 'search' : 'user-round-plus',25)}</span>
+      <span class="shared-task-role">${task.canEdit ? 'แก้ไขได้' : 'ดูได้'}</span>${icon('chevron-right', 16)}</button>`;
+    }).join('') : `<div class="empty-panel"><span>${icon(query ? 'search' : 'user-round-plus', 25)}</span>
       <h2>${query ? 'ไม่พบงานที่ค้นหา' : 'ยังไม่มีงานที่แชร์กับคุณ'}</h2>${query ? '' : '<p>งานจะปรากฏที่นี่หลังจากคุณรับคำเชิญ</p>'}</div>`}</div>`;
-}
-function sharedPageContent() {
-  const invitations = (state.taskInvites ?? []).map(invite=>`<div class="utility-row">
-    <span class="utility-icon upcoming">${icon('user-round-plus',18)}</span><span class="row-text"><b>${esc(invite.title)}</b><small>${invite.role==='edit'?'แก้ไขได้':'ดูได้'}</small></span>
+  }
+  function sharedPageContent() {
+    const invitations = (state.taskInvites ?? []).map(invite => `<div class="utility-row">
+    <span class="utility-icon upcoming">${icon('user-round-plus', 18)}</span><span class="row-text"><b>${esc(invite.title)}</b><small>${invite.role === 'edit' ? 'แก้ไขได้' : 'ดูได้'}</small></span>
     <button type="button" class="secondary" data-account-invite="${esc(invite.id)}">รับคำเชิญ</button></div>`).join('');
-  return `<div class="heading basic"><div><h1>${sharedPage}</h1><p>เปิดงานที่ได้รับสิทธิ์จากบุคคลอื่น</p></div></div>
+    return `<div class="heading basic"><div><h1>${sharedPage}</h1><p>เปิดงานที่ได้รับสิทธิ์จากบุคคลอื่น</p></div></div>
     <div data-invite-prompt>${invitePrompt()}</div>
     ${invitations ? `<section class="shared-invitations"><h2>คำเชิญที่รอการตอบรับ</h2><div class="utility-list">${invitations}</div></section>` : ''}
     <div data-shared-list>${sharedTasks()}</div>`;
-}
-function openSharedBoard(taskId:string) {
-  navigate('shared');
-  openTaskBoard(taskId);
-}
-async function acceptTaskInvite() {
-  const token = inviteToken;
-  if (!token || acceptingInvite || state.user.demo) return;
-  const accountId = state.user.id;
-  const updatePrompt = () => {
-    const host = app.querySelector<HTMLElement>('[data-invite-prompt]');
-    if (host) host.innerHTML = invitePrompt();
-  };
-  acceptingInvite = true;
-  inviteError = '';
-  updatePrompt();
-  try {
-    const {taskId} = await api<{taskId:string}>('/api/task-shares/accept','POST',{token});
-    if (inviteToken !== token || state?.user.id !== accountId) return;
-    inviteToken = null;
+  }
+  function openSharedBoard(taskId: string) {
+    navigate('shared');
+    openTaskBoard(taskId);
+  }
+  async function acceptTaskInvite() {
+    const token = inviteToken;
+    if (!token || acceptingInvite || state.user.demo) return;
+    const accountId = state.user.id;
+    const updatePrompt = () => {
+      const host = app.querySelector<HTMLElement>('[data-invite-prompt]');
+      if (host) host.innerHTML = invitePrompt();
+    };
+    acceptingInvite = true;
+    inviteError = '';
     updatePrompt();
     try {
-      await refresh();
-    } catch (error) {
-      toast('รับคำเชิญแล้ว แต่โหลดรายการงานไม่ได้ กรุณาลองรีเฟรช');
-      return;
-    }
-    if (state?.user.id === accountId && state.tasks.some(task=>task.id===taskId)) openSharedBoard(taskId);
-    toast('รับคำเชิญแล้ว');
-  } catch (error) {
-    if (inviteToken !== token) return;
-    if (error instanceof ApiError && error.status === 401) { await loginPage(); return; }
-    inviteError = error.message;
-  } finally {
-    acceptingInvite = false;
-    if (state) updatePrompt();
-  }
-}
-function taskDefaults() {
-  const parent = boardTask();
-  if (parent) return {parentId:parent.id,projectId:parent.projectId,workspaceId:parent.workspaceId};
-  return {
-    ...(ui.page==='project' ? {projectId:ui.projectId} : {}),
-    ...(ui.page==='mine' ? {assigneeIds:[state.user.id]} : {}),
-    ...(activeTaskFolder ? {folderId:activeTaskFolder} : {}),
-  };
-}
-function createTask(initial={}) {
-  openTask(taskContext,null,{...taskDefaults(),...initial});
-}
-async function quickCreateTask(title: string, boardColumn?: string) {
-  const {id} = await api<{id:string}>('/api/tasks','POST',{workspaceId:ui.workspaceId,title,boardColumn,...taskDefaults()});
-  try {
-    await refresh();
-    app.querySelector<HTMLElement>(`.mt-board-open[data-id="${CSS.escape(id)}"]`)?.focus({preventScroll:true});
-    toast('เพิ่มงานแล้ว');
-  } catch {
-    toast('เพิ่มงานแล้ว แต่โหลดบอร์ดล่าสุดไม่สำเร็จ');
-  }
-}
-async function changeTaskBoard(parentId: string, change: Record<string, unknown>) {
-  if (change.action==='place' && change.sourceColumnId!==change.columnId) {
-    const card = state.tasks.find(task=>task.id===change.taskId);
-    if (!card) return;
-    const confirmed = confirmCardResponsibility(card);
-    if (confirmed===null) return;
-    change = {...change,confirmResponsibility:confirmed};
-  }
-  await api('/api/tasks/'+encodeURIComponent(parentId)+'/board','PATCH',change);
-  try {
-    await refresh();
-    if (boardTask()?.id !== parentId) return;
-    if (change.action === 'add') {
-      app.querySelector<HTMLElement>('.mt-subtask-board .mt-column:last-child .mt-column-editor summary')?.focus();
-    }
-    if (change.action === 'add') toast('เพิ่มคอลัมน์แล้ว');
-    if (change.action === 'rename') toast('เปลี่ยนชื่อคอลัมน์แล้ว');
-  } catch {
-    toast('บันทึกบอร์ดแล้ว แต่โหลดข้อมูลล่าสุดไม่สำเร็จ');
-  }
-}
-function confirmCardResponsibility(task:Task):boolean | null {
-  if (task.shared || task.assigneeIds.includes(state.user.id)) return false;
-  const project = state.projects.find(project=>project.id===task.projectId);
-  if (project && !project.memberIds.includes(state.user.id)) {
-    toast('ต้องเป็นสมาชิกโปรเจกต์ก่อนย้ายการ์ด');
-    return null;
-  }
-  return window.confirm(`ยืนยันรับผิดชอบงาน “${task.title}” และย้ายการ์ดหรือไม่?`) ? true : null;
-}
-async function moveMainCard(id: string, status: Status) {
-  const t=state.tasks.find(t=>t.id===id);
-  if(!t || t.canEdit === false) return;
-  const confirmed = confirmCardResponsibility(t);
-  if (confirmed===null) return;
-  const path = '/api/tasks/'+id+'/board-status';
-  try { await api(path,'PATCH',{status,version:t.version,confirmResponsibility:confirmed}); await refresh(); toast('ย้ายไป “'+statusLabel[status]+'” แล้ว'); }
-  catch(e){toast(e.message); await refresh();}
-}
-function simplePage() {
-  const inbox=ui.page==='inbox';
-  const items=inbox?reminders.items:state.trash.filter(t=>t.workspaceId===ui.workspaceId);
-  const intro=inbox?'งานที่คุณรับผิดชอบซึ่งใกล้ครบกำหนดหรือเลยกำหนดส่ง':'กู้คืนงานที่ลบในพื้นที่ทำงานนี้ได้ภายในวันที่ระบุ';
-  return `<div class="heading basic"><div><h1>${esc(title())}</h1><p>${intro}</p></div>
-    ${inbox && unread()?`<button class="secondary" data-action="read-all">${icon('check-check',16)}อ่านทั้งหมด</button>`:''}</div>
-    <div class="utility-list">${items.length?items.map(item=>inbox?
-    `<button class="utility-row reminder-row" data-reminder="${esc(item.taskId)}"><span class="utility-icon ${item.kind}">${icon('alarm-clock',20)}</span><span class="row-text"><b>${esc(item.title)}</b><small>${esc(item.workspaceName)} · ${item.kind==='overdue'?'เลยกำหนด':'ครบกำหนด'} ${dateLabel(item.dueDate)}</small></span>${item.alreadyRead?'':'<i class="unread-dot"></i>'}${icon('chevron-right',16)}</button>`:
-    `<div class="utility-row"><span class="utility-icon">${icon('trash-2',20)}</span><span class="row-text"><b>${esc(item.title)}</b><small>กู้คืนได้ถึง ${esc(new Date(item.expiresAt).toLocaleString('th-TH',{timeZone:'Asia/Bangkok'}))} น. · ${Number(item.deletedCount)||1} งาน</small></span>${Date.parse(item.expiresAt)<=Date.now()?'<small>หมดเวลากู้คืน</small>':`<button class="secondary" data-restore="${esc(item.id)}">${icon('rotate-ccw',15)}กู้คืน</button>`}</div>`).join(''):
-    `<div class="empty-panel"><span>${icon(inbox?'bell':'trash-2',25)}</span><h2>${inbox?(reminders.enabled?'ยังไม่มีการแจ้งเตือน':'ปิดการแจ้งเตือนอยู่'):'ถังขยะว่างอยู่'}</h2><p>${inbox?'ปรับการแจ้งเตือนกำหนดส่งได้ในหน้าตั้งค่า':'งานที่ย้ายเข้าถังขยะจะปรากฏที่นี่'}</p></div>`}</div>`;
-}
-function render() {
-  if(!state) return;
-  const parent = boardTask();
-  const content = parent ? taskBoardPage(parent)
-    : ui.page==='overview' ? renderOverview(workspaceTasks(),state.people,workspace(),selectedDueDate)
-    : ui.page==='shared' ? sharedPageContent()
-    : ['inbox','trash'].includes(ui.page) ? simplePage() : taskPage();
-  setTheme();
-  document.title=(parent?.title ?? title())+' · MeTeam';
-  app.innerHTML=`<div class="shell ${ui.menu?'menu-open':''}">${sidebar()}${ui.menu?'<button class="scrim" data-action="menu" aria-label="ปิดเมนู"></button>':''}
-    <div class="workspace">${topbar()}<main id="main">${content}</main></div></div>`;
-  drawView();
-  syncNavigation();
-}
-function syncNavigation() {
-  const sidebar = document.getElementById('sidebar');
-  const content = app.querySelector<HTMLElement>('.workspace');
-  if (sidebar) sidebar.inert = narrowScreen.matches && !ui.menu;
-  if (content) content.inert = narrowScreen.matches && ui.menu;
-}
-narrowScreen.addEventListener('change', () => { if (ui.menu) { ui.menu=false;render(); } else syncNavigation(); }, listeners);
-function applyState(next, alerts) {
-  const differentUser = state && state.user.id !== next.user.id;
-  const lostWorkspace = ui.workspaceId && !next.workspaces.some(w=>w.id===ui.workspaceId);
-  if (differentUser || lostWorkspace) {
-    closeDialog();
-    taskBoardPath.length = 0;
-    activeTaskFolder = null;
-    selectedDueDate = '';
-    ui.page='overview';ui.projectId=null;ui.workspaceId=null;ui.query='';ui.menu=false;clearFilters();
-    if (differentUser) syncTaskAccess(null);
-  }
-  state=next;
-  if (activeTaskFolder && !next.taskFolders?.some(folder=>folder.id===activeTaskFolder)) activeTaskFolder = null;
-  while (taskBoardPath.length && !boardTask()) taskBoardPath.pop();
-  reminders=alerts;
-  if (!ui.workspaceId && ui.page === 'project' && ui.projectId) {
-    const matchedProject = next.projects.find(p => p.id === ui.projectId);
-    if (matchedProject && next.workspaces.some(w => w.id === matchedProject.workspaceId)) {
-      ui.workspaceId = matchedProject.workspaceId;
-    }
-  }
-  ui.workspaceId ??= state.workspaces[0]?.id;
-  if (next.user.demo && ui.page === 'shared') ui.page = 'overview';
-  if (ui.projectId && !next.projects.some(p=>p.id===ui.projectId && p.workspaceId===ui.workspaceId)) {
-    closeDialog();
-    activeTaskFolder = null;
-    selectedDueDate = '';
-    if (ui.page==='project') ui.page='overview';
-    ui.projectId = null;
-    ui.query = '';
-    ui.menu = false;
-    clearFilters();
-  }
-  syncRouteUrl('replace');
-  syncTaskAccess(state);
-  const search=document.activeElement?.id==='global-search';
-  const position=search ? (document.activeElement as HTMLInputElement).selectionStart : 0;
-  const boardOffset = app.querySelector('.mt-board')?.scrollLeft;
-  render();
-  if (boardOffset !== undefined) app.querySelector('.mt-board')?.scrollTo({left:boardOffset});
-  if(search){
-    const field=document.querySelector<HTMLInputElement>('#global-search');
-    field?.focus({preventScroll:true});field?.setSelectionRange(position,position);
-  }
-}
-function requireWorkspaceAccess(next:AppState,requireAccount=false) {
-  if(next.user.demo && (requireAccount || inviteToken!==null || sessionStorage.getItem(demoAccountKey)!==next.user.id)) {
-    throw new ApiError('กรุณาเข้าสู่ระบบ',401);
-  }
-}
-async function refresh(requireAccount=false) {
-  const ticket=++generation;
-  loading=true;
-  try {
-    const [next,alerts]=await Promise.all([api<AppState>('/api/state'),api<Reminders>('/api/reminders')]);
-    if(ticket===generation) {
-      requireWorkspaceAccess(next,requireAccount);
-      applyState(next,alerts);
-    }
-  } finally { if(ticket===generation) loading=false; }
-}
-function clearSignInRequest() {
-  const url = new URL(location.href);
-  if (url.searchParams.get('signin') !== '1') return;
-  url.searchParams.delete('signin');
-  history.replaceState(history.state,'',url);
-}
-async function enter() {
-  taskBoardPath.length = 0;
-  listScope = 'all';
-  activeTaskFolder = null;
-  const route = parseWorkspaceRoute(location.pathname) ?? { page:'overview' as WorkspacePage, projectId:null };
-  Object.assign(ui,{page:route.page,projectId:route.projectId,workspaceId:null,listMode:'card',query:'',menu:false});
-  clearFilters();
-  await refresh();
-  clearSignInRequest();
-  if (inviteToken !== null && !state?.user.demo) navigate('shared',null,'','replace');
-}
-async function enterDemo() {
-  const {id}=await api<{id:string}>('/api/demo','POST',{});
-  sessionStorage.setItem(demoAccountKey,id);
-  await enter();
-}
-async function loginPage(resetToken:string | null = null, message = '', googleSetup = false) {
-  ++generation;
-  state=null;
-  loading=false;
-  syncTaskAccess(null);
-  closeDialog();
-  sessionStorage.removeItem(demoAccountKey);
-  showAuth(app,enter,{resetToken,inviteToken,message,googleSetup,onDemo:enterDemo});
-  if(location.hash==='#demo-enter') app.querySelector<HTMLButtonElement>('#demo-enter')?.focus();
-}
-async function signedOut() {
-  await api('/api/logout','POST',{});
-  await loginPage();
-}
-setupDialogs({ state:()=>state, workspace, ui, reminders:()=>reminders, refresh, toast, navigate, switchWorkspace,
-  boardTask, openSharedBoard,
-  selectTaskFolder:(id:string)=>{activeTaskFolder=id;render();},
-  signedOut, loginPage, enter, render, focusReturn:()=>lastFocus });
-app.addEventListener('click',async event=>{
-  const b=(event.target as Element).closest<HTMLButtonElement>('[data-page],[data-action],[data-project],[data-view],[data-list-mode],[data-list-scope],[data-task-folder],[data-metric],[data-unfilter],[data-restore],[data-reminder],[data-shared-task],[data-account-invite]');
-  if(!b||!state) return;
-  event.preventDefault();
-  lastFocus=b;
-  const d=b.dataset;
-  try {
-    if (d.project || (ui.page==='project' && d.page==='overview')) {
-      navigate(d.project?'project':'overview',d.project ?? null);
-      app.querySelector<HTMLElement>('#task-page-title')?.focus({preventScroll:true});
-      return;
-    }
-    if(d.page) return navigate(d.page as WorkspacePage);
-    if(d.sharedTask) {
-      if (state.tasks.some(task=>task.shared && task.id===d.sharedTask)) openTaskBoard(d.sharedTask);
-      return;
-    }
-    if(d.accountInvite){
-      if(b.disabled) return;
-      b.disabled=true;
+      const { taskId } = await api<{ taskId: string }>('/api/task-shares/accept', 'POST', { token });
+      if (inviteToken !== token || state?.user.id !== accountId) return;
+      inviteToken = null;
+      updatePrompt();
       try {
-        const {taskId}=await api<{taskId:string}>('/api/task-shares/accept','POST',{inviteId:d.accountInvite});
         await refresh();
-        openSharedBoard(taskId);
-        toast('รับคำเชิญแล้ว');
-      } finally { b.disabled=false; }
-      return;
-    }
-    if(d.action==='invite-accept') { await acceptTaskInvite(); return; }
-    if(d.action==='invite-switch') { await signedOut(); return; }
-    if(d.action==='invite-dismiss') { inviteToken=null; inviteError=''; render(); return; }
-    const selectedView = subtaskTabs.find(([id])=>id===d.view)?.[0];
-    if (selectedView && boardTask()) {
-      subtaskView=selectedView;
-      render();
-      app.querySelector<HTMLElement>(`[data-view="${selectedView}"]`)?.focus({preventScroll:true});
-      return;
-    }
-    if(d.taskFolder!==undefined){
-      activeTaskFolder=d.taskFolder || null;
-      render();
-      app.querySelector<HTMLElement>(`[data-task-folder="${CSS.escape(d.taskFolder)}"]`)?.focus({preventScroll:true});
-      return;
-    }
-    if(d.listScope){
-      listScope=d.listScope;
-      app.querySelectorAll<HTMLElement>('[data-list-scope]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.listScope===listScope)));
-      drawView();
-      return;
-    }
-    if(d.listMode==='card' || d.listMode==='list'){
-      ui.listMode=d.listMode;
-      app.querySelectorAll<HTMLElement>('[data-list-mode]').forEach(button=>{
-        button.setAttribute('aria-pressed',String(button.dataset.listMode===ui.listMode));
-      });
-      drawView();
-      return;
-    }
-    if(d.metric){
-      if (ui.page==='mine') {
-        ui.metric=ui.metric===d.metric?'':d.metric;
-        ui.status='';
-        render();
-        app.querySelector<HTMLElement>(`[data-metric="${CSS.escape(d.metric)}"]`)?.focus({preventScroll:true});
+      } catch (error) {
+        toast('รับคำเชิญแล้ว แต่โหลดรายการงานไม่ได้ กรุณาลองรีเฟรช');
         return;
       }
-      navigate('tasks',null,d.metric);
-      app.querySelector<HTMLElement>('#task-page-title')?.focus({preventScroll:true});
+      if (state?.user.id === accountId && state.tasks.some(task => task.id === taskId)) openSharedBoard(taskId);
+      toast('รับคำเชิญแล้ว');
+    } catch (error) {
+      if (inviteToken !== token) return;
+      if (error instanceof ApiError && error.status === 401) { await loginPage(); return; }
+      inviteError = error.message;
+    } finally {
+      acceptingInvite = false;
+      if (state) updatePrompt();
+    }
+  }
+  function taskDefaults() {
+    const parent = boardTask();
+    if (parent) return { parentId: parent.id, projectId: parent.projectId, workspaceId: parent.workspaceId };
+    return {
+      ...(ui.page === 'project' ? { projectId: ui.projectId } : {}),
+      ...(ui.page === 'mine' ? { assigneeIds: [state.user.id] } : {}),
+      ...(activeTaskFolder ? { folderId: activeTaskFolder } : {}),
+    };
+  }
+  function createTask(initial = {}) {
+    openTask(taskContext, null, { ...taskDefaults(), ...initial });
+  }
+  async function quickCreateTask(title: string, boardColumn?: string) {
+    await withLoading('กำลังสร้างงาน…', async () => {
+      const { id } = await api<{ id: string }>('/api/tasks', 'POST', { workspaceId: ui.workspaceId, title, boardColumn, ...taskDefaults() });
+      try {
+        await refresh();
+        app.querySelector<HTMLElement>(`.mt-board-open[data-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+        toast('เพิ่มงานแล้ว');
+      } catch {
+        toast('เพิ่มงานแล้ว แต่โหลดบอร์ดล่าสุดไม่สำเร็จ');
+      }
+    });
+  }
+  async function changeTaskBoard(parentId: string, change: Record<string, unknown>) {
+    if (change.action === 'place' && change.sourceColumnId !== change.columnId) {
+      const card = state.tasks.find(task => task.id === change.taskId);
+      if (!card) return;
+      const confirmed = confirmCardResponsibility(card);
+      if (confirmed === null) return;
+      change = { ...change, confirmResponsibility: confirmed };
+    }
+    await withLoading(change.action === 'add' ? 'กำลังสร้างคอลัมน์…' : 'กำลังบันทึกบอร์ด…', async () => {
+      await api('/api/tasks/' + encodeURIComponent(parentId) + '/board', 'PATCH', change);
+      try {
+        await refresh();
+        if (boardTask()?.id !== parentId) return;
+        if (change.action === 'add') {
+          app.querySelector<HTMLElement>('.mt-subtask-board .mt-column:last-child .mt-column-editor summary')?.focus();
+          toast('เพิ่มคอลัมน์แล้ว');
+        }
+        if (change.action === 'rename') toast('เปลี่ยนชื่อคอลัมน์แล้ว');
+      } catch {
+        toast('บันทึกบอร์ดแล้ว แต่โหลดข้อมูลล่าสุดไม่สำเร็จ');
+      }
+    });
+  }
+  function confirmCardResponsibility(task: Task): boolean | null {
+    if (task.shared || task.assigneeIds.includes(state.user.id)) return false;
+    const project = state.projects.find(project => project.id === task.projectId);
+    if (project && !project.memberIds.includes(state.user.id)) {
+      toast('ต้องเป็นสมาชิกโปรเจกต์ก่อนย้ายการ์ด');
+      return null;
+    }
+    return window.confirm(`ยืนยันรับผิดชอบงาน “${task.title}” และย้ายการ์ดหรือไม่?`) ? true : null;
+  }
+  async function moveMainCard(id: string, status: Status) {
+    const t = state.tasks.find(t => t.id === id);
+    if (!t || t.canEdit === false) return;
+    const confirmed = confirmCardResponsibility(t);
+    if (confirmed === null) return;
+    const path = '/api/tasks/' + id + '/board-status';
+    try { await api(path, 'PATCH', { status, version: t.version, confirmResponsibility: confirmed }); await refresh(); toast('ย้ายไป “' + statusLabel[status] + '” แล้ว'); }
+    catch (e) { toast(e.message); await refresh(); }
+  }
+  function simplePage() {
+    const inbox = ui.page === 'inbox';
+    const items = inbox ? reminders.items : state.trash.filter(t => t.workspaceId === ui.workspaceId);
+    const intro = inbox ? 'งานที่คุณรับผิดชอบซึ่งใกล้ครบกำหนดหรือเลยกำหนดส่ง' : 'กู้คืนงานที่ลบในพื้นที่ทำงานนี้ได้ภายในวันที่ระบุ';
+    return `<div class="heading basic"><div><h1>${esc(title())}</h1><p>${intro}</p></div>
+    ${inbox && unread() ? `<button class="secondary" data-action="read-all">${icon('check-check', 16)}อ่านทั้งหมด</button>` : ''}</div>
+    <div class="utility-list">${items.length ? items.map(item => inbox ?
+      `<button class="utility-row reminder-row" data-reminder="${esc(item.taskId)}"><span class="utility-icon ${item.kind}">${icon('alarm-clock', 20)}</span><span class="row-text"><b>${esc(item.title)}</b><small>${esc(item.workspaceName)} · ${item.kind === 'overdue' ? 'เลยกำหนด' : 'ครบกำหนด'} ${dateLabel(item.dueDate)}</small></span>${item.alreadyRead ? '' : '<i class="unread-dot"></i>'}${icon('chevron-right', 16)}</button>` :
+      `<div class="utility-row"><span class="utility-icon">${icon('trash-2', 20)}</span><span class="row-text"><b>${esc(item.title)}</b><small>กู้คืนได้ถึง ${esc(new Date(item.expiresAt).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }))} น. · ${Number(item.deletedCount) || 1} งาน</small></span>${Date.parse(item.expiresAt) <= Date.now() ? '<small>หมดเวลากู้คืน</small>' : `<button class="secondary" data-restore="${esc(item.id)}">${icon('rotate-ccw', 15)}กู้คืน</button>`}</div>`).join('') :
+        `<div class="empty-panel"><span>${icon(inbox ? 'bell' : 'trash-2', 25)}</span><h2>${inbox ? (reminders.enabled ? 'ยังไม่มีการแจ้งเตือน' : 'ปิดการแจ้งเตือนอยู่') : 'ถังขยะว่างอยู่'}</h2><p>${inbox ? 'ปรับการแจ้งเตือนกำหนดส่งได้ในหน้าตั้งค่า' : 'งานที่ย้ายเข้าถังขยะจะปรากฏที่นี่'}</p></div>`}</div>`;
+  }
+  function render() {
+    if (!state) return;
+    if (!workspace()) {
+      setTheme();
+      document.title = 'พื้นที่ทำงาน · MeTeam';
+      app.innerHTML = `<main class="startup"><h1>ยังไม่มีพื้นที่ทำงาน</h1><button type="button" class="primary" data-action="workspaces">${icon('layers', 16)}เปิดเมนูพื้นที่ทำงาน</button></main>`;
       return;
     }
-    if(d.action==='due-week-day' && d.date){
-      selectedDueDate=d.date;
-      render();
-      app.querySelector<HTMLElement>(`[data-action="due-week-day"][data-date="${CSS.escape(d.date)}"]`)?.focus({preventScroll:true});
-      return;
-    }
-    if(d.action==='summary-task'){
-      const task=state.tasks.find(task=>task.id===d.id);
-      if(task?.parentId) openTask(taskContext,task.id);
-      else if(task) openTaskBoard(task.id);
-      return;
-    }
-    if(d.unfilter){ui[d.unfilter]='';render();return;}
-    if(d.restore){
-      const t=state.trash.find(t=>t.id===d.restore);
-      await api('/api/tasks/'+t.id+'/restore','POST',{version:t.version});await refresh();toast('กู้คืนงานแล้ว');return;
-    }
-    if(d.reminder){
-      await api('/api/reminders','PATCH',{taskId:d.reminder});await refresh();
-      if(state.tasks.some(t=>t.id===d.reminder)) openTask(taskContext,d.reminder);
-      return;
-    }
-    if(d.action==='read-all'){await api('/api/reminders','PATCH',{readAll:true});await refresh();return;}
-    if(d.action==='menu'){ui.menu=!ui.menu;render();app.querySelector<HTMLElement>(ui.menu?'.ws-picker':'.mobile-menu')?.focus();return;}
-    if(d.action==='back-task-board'){closeTaskBoard();return;}
-    if(d.action==='task-board-details'){const parent=boardTask();if(parent) openTask(taskContext,parent.id);return;}
-    if(d.action==='board-invite'){const parent=boardTask();if(parent?.canShare) openTaskShares(parent,toast,true);return;}
-    if(d.action==='task-folder-manage'){if(activeTaskFolder)showDialog(d.action,activeTaskFolder);return;}
-    if(d.action==='project-delete'){showDialog('project-delete',d.projectId);return;}
-    if(d.action==='create'){if(boardTask()?.canEdit || ui.page!=='shared') createTask();return;}
-    showDialog(d.action);
-  } catch(e){toast(e.message);}
-},listeners);
-app.addEventListener('input',event=>{
-  if(!(event.target instanceof HTMLInputElement) || event.target.id!=='global-search') return;
-  ui.query=event.target.value;
-  if(['inbox','trash'].includes(ui.page)){
-    ui.page='tasks';syncRouteUrl('push');render();const field=document.querySelector<HTMLInputElement>('#global-search');field.focus();field.setSelectionRange(ui.query.length,ui.query.length);
-  } else if (ui.page==='shared') {
-    app.querySelector<HTMLElement>('[data-shared-list]').innerHTML = sharedTasks();
-  } else drawView();
-},listeners);
-document.addEventListener('keydown',e=>{
-  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'&&state&&!document.querySelector('dialog[open]')){
-    e.preventDefault();
-    if (ui.page==='overview' && !boardTask()) navigate('tasks');
-    document.getElementById('global-search')?.focus();
+    const parent = boardTask();
+    const content = parent ? taskBoardPage(parent)
+      : ui.page === 'overview' ? renderOverview(workspaceTasks(), state.people, workspace(), selectedDueDate)
+        : ui.page === 'shared' ? sharedPageContent()
+          : ['inbox', 'trash'].includes(ui.page) ? simplePage() : taskPage();
+    setTheme();
+    document.title = (parent?.title ?? title()) + ' · MeTeam';
+    app.innerHTML = `<div class="shell ${ui.menu ? 'menu-open' : ''}">${sidebar()}${ui.menu ? '<button class="scrim" data-action="menu" aria-label="ปิดเมนู"></button>' : ''}
+    <div class="workspace">${topbar()}<main id="main">${content}</main></div></div>`;
+    drawView();
+    syncNavigation();
   }
-  if(e.key==='Escape'&&ui.menu&&!document.querySelector('dialog[open]')){ui.menu=false;render();app.querySelector<HTMLElement>('.mobile-menu')?.focus();}
-},listeners);
-// Discard background results if a newer interactive operation has started.
-async function checkChanges() {
-  const ticket=generation;
-  if(!state||document.hidden||loading||checking) return;
-  checking=true;
-  try {
-    const [next,alerts]=await Promise.all([api<AppState>('/api/state'),api<Reminders>('/api/reminders')]);
-    if(ticket!==generation||!state)return;
-    requireWorkspaceAccess(next);
-    if(JSON.stringify(next)!==JSON.stringify(state)||JSON.stringify(alerts)!==JSON.stringify(reminders)) applyState(next,alerts);
-  } catch(e){if(e.status===401 && ticket===generation) await loginPage();}
-  finally { checking=false; }
-}
-const pollTimer=setInterval(checkChanges,15000);
-window.addEventListener('focus',checkChanges,listeners);
-document.addEventListener('visibilitychange',checkChanges,listeners);
-async function start(){
-  const resetToken=readResetToken();
-  if(resetToken) return loginPage(resetToken);
-  const url=new URL(location.href);
-  inviteToken=readTaskInvite();
-  if(new URLSearchParams(url.hash.slice(1)).get(googleContinuation)==='1'){
-    url.hash='';
-    history.replaceState(history.state,'',url);
-    return startGoogleAuth(inviteToken);
+  function syncNavigation() {
+    const sidebar = document.getElementById('sidebar');
+    const content = app.querySelector<HTMLElement>('.workspace');
+    if (sidebar) sidebar.inert = narrowScreen.matches && !ui.menu;
+    if (content) content.inert = narrowScreen.matches && ui.menu;
   }
-  const signInRequested=url.searchParams.get('signin')==='1';
-  const googleResult=url.searchParams.get('auth');
-  if(googleResult==='google-success' || googleResult==='google-error' || googleResult==='google-setup'){
-    const savedInvite=sessionStorage.getItem('meteam-google-invite');
-    if(inviteToken===null && savedInvite!==null)inviteToken=savedInvite;
-    if(googleResult==='google-setup')return loginPage(null,'',true);
-    sessionStorage.removeItem('meteam-google-invite');
-    const reason=url.searchParams.get('reason');
-    url.searchParams.delete('auth');url.searchParams.delete('reason');
-    history.replaceState(history.state,'',url);
-    if(googleResult==='google-error'){
-      const message=reason==='email'?'เลือกบัญชี Gmail หรือ Google Workspace ที่ยืนยันอีเมลแล้ว':
-        reason==='existing'?'Google ที่เลือกเชื่อมกับบัญชี MeTeam นี้ไม่ได้ กรุณาใช้ Google ที่เคยเชื่อมหรือเข้าสู่ระบบด้วยรหัสผ่าน MeTeam':
-        'MeTeam ยืนยันการเข้าสู่ระบบด้วย Google ไม่สำเร็จ กรุณากดปุ่ม Google เพื่อเริ่มใหม่';
-      return loginPage(null,message);
+  narrowScreen.addEventListener('change', () => { if (ui.menu) { ui.menu = false; render(); } else syncNavigation(); }, listeners);
+  function applyState(next, alerts) {
+    const differentUser = state && state.user.id !== next.user.id;
+    const lostWorkspace = ui.workspaceId && !next.workspaces.some(w => w.id === ui.workspaceId);
+    if (differentUser || lostWorkspace) {
+      closeDialog();
+      taskBoardPath.length = 0;
+      activeTaskFolder = null;
+      selectedDueDate = '';
+      ui.page = 'overview'; ui.projectId = null; ui.workspaceId = null; ui.query = ''; ui.menu = false; clearFilters();
+      if (differentUser) syncTaskAccess(null);
+    }
+    state = next;
+    if (activeTaskFolder && !next.taskFolders?.some(folder => folder.id === activeTaskFolder)) activeTaskFolder = null;
+    while (taskBoardPath.length && !boardTask()) taskBoardPath.pop();
+    reminders = alerts;
+    if (!ui.workspaceId && ui.page === 'project' && ui.projectId) {
+      const matchedProject = next.projects.find(p => p.id === ui.projectId);
+      if (matchedProject && next.workspaces.some(w => w.id === matchedProject.workspaceId)) {
+        ui.workspaceId = matchedProject.workspaceId;
+      }
+    }
+    ui.workspaceId ??= state.workspaces[0]?.id;
+    if (next.user.demo && ui.page === 'shared') ui.page = 'overview';
+    if (ui.projectId && !next.projects.some(p => p.id === ui.projectId && p.workspaceId === ui.workspaceId)) {
+      closeDialog();
+      activeTaskFolder = null;
+      selectedDueDate = '';
+      if (ui.page === 'project') ui.page = 'overview';
+      ui.projectId = null;
+      ui.query = '';
+      ui.menu = false;
+      clearFilters();
+    }
+    syncRouteUrl('replace');
+    syncTaskAccess(state);
+    const search = document.activeElement?.id === 'global-search';
+    const position = search ? (document.activeElement as HTMLInputElement).selectionStart : 0;
+    const boardOffset = app.querySelector('.mt-board')?.scrollLeft;
+    render();
+    if (boardOffset !== undefined) app.querySelector('.mt-board')?.scrollTo({ left: boardOffset });
+    if (search) {
+      const field = document.querySelector<HTMLInputElement>('#global-search');
+      field?.focus({ preventScroll: true }); field?.setSelectionRange(position, position);
     }
   }
-  try { await refresh(signInRequested); }
-  catch(e){
-    if(e.status!==401) throw e;
-    return loginPage();
+  function requireWorkspaceAccess(next: AppState, requireAccount = false) {
+    if (next.user.demo && (requireAccount || inviteToken !== null || sessionStorage.getItem(demoAccountKey) !== next.user.id)) {
+      throw new ApiError('กรุณาเข้าสู่ระบบ', 401);
+    }
   }
-  if(!state) return;
-  if(signInRequested) clearSignInRequest();
-  if(inviteToken!==null) navigate('shared');
-}
-window.addEventListener('popstate',()=>{
-  if(!state) return;
-  const route = parseWorkspaceRoute(location.pathname);
-  if(!route) return navigate('overview',null,'','replace');
-  if(route.page==='shared' && state.user.demo) return navigate('overview',null,'','replace');
-  if(route.page==='project' && route.projectId){
-    const matched = state.projects.find(p=>p.id===route.projectId);
-    if(!matched || !state.workspaces.some(w=>w.id===matched.workspaceId)) return navigate('overview',null,'','replace');
-    ui.workspaceId = matched.workspaceId;
-    return navigate('project',matched.id,'','none');
+  async function refresh(requireAccount = false) {
+    const ticket = ++generation;
+    loading = true;
+    try {
+      const [next, alerts] = await Promise.all([api<AppState>('/api/state'), api<Reminders>('/api/reminders')]);
+      if (ticket === generation) {
+        requireWorkspaceAccess(next, requireAccount);
+        applyState(next, alerts);
+      }
+    } finally { if (ticket === generation) loading = false; }
   }
-  navigate(route.page,null,'','none');
-},listeners);
-window.addEventListener('hashchange',()=>{
-  const token=readResetToken();
-  if(token){void loginPage(token);return;}
-  const incoming=readTaskInvite();
-  if(incoming===null) return;
-  inviteToken=incoming;
-  inviteError='';
-  if (!state || state.user.demo) void loginPage();
-  else navigate('shared');
-},listeners);
-start().catch(e=>{
-  if(lifetime.signal.aborted) return;
-  app.innerHTML='<main class="startup"><img src="/mark.svg" alt="" width="40" height="40"><p>'+esc(e.message)+'</p><button class="secondary">ลองใหม่</button></main>';
-  app.querySelector('button').onclick=()=>location.reload();
-});
-return () => {
-  ++generation;
-  lifetime.abort();
-  clearInterval(pollTimer);
-  clearTimeout(toastTimer);
-  syncTaskAccess(null);
-  closeDialog();
-};
+  function clearSignInRequest() {
+    const url = new URL(location.href);
+    if (url.searchParams.get('signin') !== '1') return;
+    url.searchParams.delete('signin');
+    history.replaceState(history.state, '', url);
+  }
+  async function enter() {
+    taskBoardPath.length = 0;
+    listScope = 'all';
+    activeTaskFolder = null;
+    const route = parseWorkspaceRoute(location.pathname) ?? { page: 'overview' as WorkspacePage, projectId: null };
+    Object.assign(ui, { page: route.page, projectId: route.projectId, workspaceId: null, listMode: 'card', query: '', menu: false });
+    clearFilters();
+    await withLoading('กำลังโหลดพื้นที่ทำงาน…', () => refresh());
+    clearSignInRequest();
+    if (inviteToken !== null && !state?.user.demo) navigate('shared', null, '', 'replace');
+  }
+  async function enterDemo() {
+    const { id } = await api<{ id: string }>('/api/demo', 'POST', {});
+    sessionStorage.setItem(demoAccountKey, id);
+    await enter();
+  }
+  async function loginPage(resetToken: string | null = null, message = '', googleSetup = false, forgotPassword = false) {
+    ++generation;
+    state = null;
+    loading = false;
+    syncTaskAccess(null);
+    closeDialog();
+    sessionStorage.removeItem(demoAccountKey);
+    showAuth(app, enter, { resetToken, forgotPassword, inviteToken, message, googleSetup, onDemo: enterDemo });
+    if (location.hash === '#demo-enter') app.querySelector<HTMLButtonElement>('#demo-enter')?.focus();
+  }
+  async function signedOut() {
+    await api('/api/logout', 'POST', {});
+    await loginPage();
+  }
+  setupDialogs({
+    state: () => state, workspace, ui, reminders: () => reminders, refresh, toast, navigate, switchWorkspace,
+    boardTask, openSharedBoard,
+    selectTaskFolder: (id: string) => { activeTaskFolder = id; render(); },
+    signedOut, loginPage, enter, render, focusReturn: () => lastFocus
+  });
+  app.addEventListener('click', async event => {
+    const b = (event.target as Element).closest<HTMLButtonElement>('[data-page],[data-action],[data-project],[data-view],[data-list-mode],[data-list-scope],[data-task-folder],[data-metric],[data-unfilter],[data-restore],[data-reminder],[data-shared-task],[data-account-invite]');
+    if (!b || !state) return;
+    event.preventDefault();
+    lastFocus = b;
+    const d = b.dataset;
+    try {
+      if (d.project || (ui.page === 'project' && d.page === 'overview')) {
+        navigate(d.project ? 'project' : 'overview', d.project ?? null);
+        app.querySelector<HTMLElement>('#task-page-title')?.focus({ preventScroll: true });
+        return;
+      }
+      if (d.page) return navigate(d.page as WorkspacePage);
+      if (d.sharedTask) {
+        if (state.tasks.some(task => task.shared && task.id === d.sharedTask)) openTaskBoard(d.sharedTask);
+        return;
+      }
+      if (d.accountInvite) {
+        if (b.disabled) return;
+        b.disabled = true;
+        try {
+          const { taskId } = await api<{ taskId: string }>('/api/task-shares/accept', 'POST', { inviteId: d.accountInvite });
+          await refresh();
+          openSharedBoard(taskId);
+          toast('รับคำเชิญแล้ว');
+        } finally { b.disabled = false; }
+        return;
+      }
+      if (d.action === 'invite-accept') { await acceptTaskInvite(); return; }
+      if (d.action === 'invite-switch') { await signedOut(); return; }
+      if (d.action === 'invite-dismiss') { inviteToken = null; inviteError = ''; render(); return; }
+      const selectedView = subtaskTabs.find(([id]) => id === d.view)?.[0];
+      if (selectedView && boardTask()) {
+        subtaskView = selectedView;
+        render();
+        app.querySelector<HTMLElement>(`[data-view="${selectedView}"]`)?.focus({ preventScroll: true });
+        return;
+      }
+      if (d.taskFolder !== undefined) {
+        activeTaskFolder = d.taskFolder || null;
+        render();
+        app.querySelector<HTMLElement>(`[data-task-folder="${CSS.escape(d.taskFolder)}"]`)?.focus({ preventScroll: true });
+        return;
+      }
+      if (d.listScope) {
+        listScope = d.listScope;
+        app.querySelectorAll<HTMLElement>('[data-list-scope]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.listScope === listScope)));
+        drawView();
+        return;
+      }
+      if (d.listMode === 'card' || d.listMode === 'list') {
+        ui.listMode = d.listMode;
+        app.querySelectorAll<HTMLElement>('[data-list-mode]').forEach(button => {
+          button.setAttribute('aria-pressed', String(button.dataset.listMode === ui.listMode));
+        });
+        drawView();
+        return;
+      }
+      if (d.metric) {
+        if (ui.page === 'mine') {
+          ui.metric = ui.metric === d.metric ? '' : d.metric;
+          ui.status = '';
+          render();
+          app.querySelector<HTMLElement>(`[data-metric="${CSS.escape(d.metric)}"]`)?.focus({ preventScroll: true });
+          return;
+        }
+        navigate('tasks', null, d.metric);
+        app.querySelector<HTMLElement>('#task-page-title')?.focus({ preventScroll: true });
+        return;
+      }
+      if (d.action === 'due-week-day' && d.date) {
+        selectedDueDate = d.date;
+        render();
+        app.querySelector<HTMLElement>(`[data-action="due-week-day"][data-date="${CSS.escape(d.date)}"]`)?.focus({ preventScroll: true });
+        return;
+      }
+      if (d.action === 'summary-task') {
+        const task = state.tasks.find(task => task.id === d.id);
+        if (task?.parentId) openTask(taskContext, task.id);
+        else if (task) openTaskBoard(task.id);
+        return;
+      }
+      if (d.unfilter) { ui[d.unfilter] = ''; render(); return; }
+      if (d.restore) {
+        const t = state.trash.find(t => t.id === d.restore);
+        if (!t || b.disabled) return;
+        b.disabled = true;
+        try {
+          await withLoading('กำลังกู้คืนงาน…', async () => {
+            await api('/api/tasks/' + t.id + '/restore', 'POST', { version: t.version });
+            await refresh();
+            toast('กู้คืนงานแล้ว');
+          });
+        } finally { b.disabled = false; }
+        return;
+      }
+      if (d.reminder) {
+        if (b.disabled) return;
+        b.disabled = true;
+        try {
+          await withLoading('กำลังโหลดข้อมูล…', async () => {
+            await api('/api/reminders', 'PATCH', { taskId: d.reminder });
+            await refresh();
+          });
+          if (state.tasks.some(t => t.id === d.reminder)) openTask(taskContext, d.reminder);
+        } finally { b.disabled = false; }
+        return;
+      }
+      if (d.action === 'read-all') {
+        if (b.disabled) return;
+        b.disabled = true;
+        try {
+          await withLoading('กำลังบันทึกการแจ้งเตือน…', async () => {
+            await api('/api/reminders', 'PATCH', { readAll: true });
+            await refresh();
+          });
+        } finally { b.disabled = false; }
+        return;
+      }
+      if (d.action === 'menu') { ui.menu = !ui.menu; render(); app.querySelector<HTMLElement>(ui.menu ? '.ws-picker' : '.mobile-menu')?.focus(); return; }
+      if (d.action === 'back-task-board') { closeTaskBoard(); return; }
+      if (d.action === 'task-board-details') { const parent = boardTask(); if (parent) openTask(taskContext, parent.id); return; }
+      if (d.action === 'board-invite') { const parent = boardTask(); if (parent?.canShare) openTaskShares(parent, toast, true); return; }
+      if (d.action === 'task-folder-manage') { if (activeTaskFolder) showDialog(d.action, activeTaskFolder); return; }
+      if (d.action === 'project-delete') { showDialog('project-delete', d.projectId); return; }
+      if (d.action === 'create') { if (boardTask()?.canEdit || ui.page !== 'shared') createTask(); return; }
+      showDialog(d.action);
+    } catch (e) { toast(e.message); }
+  }, listeners);
+  app.addEventListener('input', event => {
+    if (!(event.target instanceof HTMLInputElement) || event.target.id !== 'global-search') return;
+    ui.query = event.target.value;
+    if (['inbox', 'trash'].includes(ui.page)) {
+      ui.page = 'tasks'; syncRouteUrl('push'); render(); const field = document.querySelector<HTMLInputElement>('#global-search'); field.focus(); field.setSelectionRange(ui.query.length, ui.query.length);
+    } else if (ui.page === 'shared') {
+      app.querySelector<HTMLElement>('[data-shared-list]').innerHTML = sharedTasks();
+    } else drawView();
+  }, listeners);
+  document.addEventListener('keydown', e => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k' && state && !document.querySelector('dialog[open]')) {
+      e.preventDefault();
+      if (ui.page === 'overview' && !boardTask()) navigate('tasks');
+      document.getElementById('global-search')?.focus();
+    }
+    if (e.key === 'Escape' && ui.menu && !document.querySelector('dialog[open]')) { ui.menu = false; render(); app.querySelector<HTMLElement>('.mobile-menu')?.focus(); }
+  }, listeners);
+  // Discard background results if a newer interactive operation has started.
+  async function checkChanges() {
+    const ticket = generation;
+    if (!state || document.hidden || loading || checking || pendingActions.size) return;
+    checking = true;
+    try {
+      const [next, alerts] = await Promise.all([api<AppState>('/api/state'), api<Reminders>('/api/reminders')]);
+      if (ticket !== generation || !state || pendingActions.size) return;
+      requireWorkspaceAccess(next);
+      if (JSON.stringify(next) !== JSON.stringify(state) || JSON.stringify(alerts) !== JSON.stringify(reminders)) applyState(next, alerts);
+    } catch (e) { if (e.status === 401 && ticket === generation && !pendingActions.size) await loginPage(); }
+    finally { checking = false; }
+  }
+  const pollTimer = setInterval(checkChanges, 15000);
+  window.addEventListener('focus', checkChanges, listeners);
+  document.addEventListener('visibilitychange', checkChanges, listeners);
+  async function start() {
+    const resetToken = readResetToken();
+    if (resetToken) return loginPage(resetToken);
+    const url = new URL(location.href);
+    if (url.searchParams.get('forgot') === '1') {
+      url.searchParams.delete('forgot');
+      history.replaceState(history.state, '', url);
+      return loginPage(null, '', false, true);
+    }
+    inviteToken = readTaskInvite();
+    if (new URLSearchParams(url.hash.slice(1)).get(googleContinuation) === '1') {
+      url.hash = '';
+      history.replaceState(history.state, '', url);
+      return startGoogleAuth(inviteToken);
+    }
+    const signInRequested = url.searchParams.get('signin') === '1';
+    const googleResult = url.searchParams.get('auth');
+    if (googleResult === 'google-success' || googleResult === 'google-error' || googleResult === 'google-setup') {
+      const savedInvite = sessionStorage.getItem('meteam-google-invite');
+      if (inviteToken === null && savedInvite !== null) inviteToken = savedInvite;
+      if (googleResult === 'google-setup') return loginPage(null, '', true);
+      sessionStorage.removeItem('meteam-google-invite');
+      const reason = url.searchParams.get('reason');
+      url.searchParams.delete('auth'); url.searchParams.delete('reason');
+      history.replaceState(history.state, '', url);
+      if (googleResult === 'google-error') {
+        const message = reason === 'email' ? 'เลือกบัญชี Gmail หรือ Google Workspace ที่ยืนยันอีเมลแล้ว' :
+          reason === 'existing' ? 'Google ที่เลือกเชื่อมกับบัญชี MeTeam นี้ไม่ได้ กรุณาใช้ Google ที่เคยเชื่อมหรือเข้าสู่ระบบด้วยรหัสผ่าน MeTeam' :
+            'MeTeam ยืนยันการเข้าสู่ระบบด้วย Google ไม่สำเร็จ กรุณากดปุ่ม Google เพื่อเริ่มใหม่';
+        return loginPage(null, message);
+      }
+    }
+    try { await refresh(signInRequested); }
+    catch (e) {
+      if (e.status !== 401) throw e;
+      return loginPage();
+    }
+    if (!state) return;
+    if (signInRequested) clearSignInRequest();
+    if (inviteToken !== null) navigate('shared');
+  }
+  window.addEventListener('popstate', () => {
+    if (!state) return;
+    const route = parseWorkspaceRoute(location.pathname);
+    if (!route) return navigate('overview', null, '', 'replace');
+    if (route.page === 'shared' && state.user.demo) return navigate('overview', null, '', 'replace');
+    if (route.page === 'project' && route.projectId) {
+      const matched = state.projects.find(p => p.id === route.projectId);
+      if (!matched || !state.workspaces.some(w => w.id === matched.workspaceId)) return navigate('overview', null, '', 'replace');
+      ui.workspaceId = matched.workspaceId;
+      return navigate('project', matched.id, '', 'none');
+    }
+    navigate(route.page, null, '', 'none');
+  }, listeners);
+  window.addEventListener('hashchange', () => {
+    const token = readResetToken();
+    if (token) { void loginPage(token); return; }
+    const incoming = readTaskInvite();
+    if (incoming === null) return;
+    inviteToken = incoming;
+    inviteError = '';
+    if (!state || state.user.demo) void loginPage();
+    else navigate('shared');
+  }, listeners);
+  start().catch(e => {
+    if (lifetime.signal.aborted) return;
+    app.innerHTML = '<main class="startup"><img src="/api/branding/logo" alt="" width="40" height="40"><p>' + esc(e.message) + '</p><button class="secondary">ลองใหม่</button></main>';
+    app.querySelector('button').onclick = () => location.reload();
+  });
+  return () => {
+    ++generation;
+    lifetime.abort();
+    clearInterval(pollTimer);
+    clearTimeout(toastTimer);
+    setLoadingNotice(progressHost);
+    syncTaskAccess(null);
+    closeDialog();
+  };
 }

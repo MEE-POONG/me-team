@@ -188,6 +188,7 @@ async function groupOwner(store:Store, user:Actor, workspaceId:string) {
 
 export async function invite(store:Store, user:Actor, workspaceId:string) {
   await groupOwner(store,user,workspaceId);
+  await rows(store,'workspaces').updateOne({_id:workspaceId},{$inc:{mutationVersion:1}},{session:store.session});
   const token = randomBytes(18).toString('base64url');
   const tokenDigest = digest(token);
   const now = Date.now();

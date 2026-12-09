@@ -1,4 +1,4 @@
-import { api, avatar, esc, icon } from './ui';
+import { api, avatar, esc, icon, loadingNotice, setLoadingNotice } from './ui';
 import type { Task } from './types';
 
 type ShareRole = 'view' | 'edit';
@@ -49,7 +49,7 @@ export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message
     <p class="form-help" data-delivery-help></p><button class="primary" type="submit" data-invite-submit></button></form>
     <p class="form-error" data-share-error role="alert" hidden></p>
     <div class="share-created" data-share-created hidden></div>
-    <section class="share-access"><h3>ผู้ที่ได้รับสิทธิ์</h3><div data-share-list aria-live="polite"></div></section></div>`;
+    <section class="share-access"><h3>ผู้ที่ได้รับสิทธิ์</h3><div data-share-list aria-live="polite"></div></section></div>${loadingNotice('', true)}`;
   const list = dialog.querySelector<HTMLElement>('[data-share-list]');
   const form = dialog.querySelector<HTMLFormElement>('form');
   const errorBox = dialog.querySelector<HTMLElement>('[data-share-error]');
@@ -204,7 +204,7 @@ export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message
   }
   function setBusy(value: boolean) {
     busy = value;
-    dialog.setAttribute('aria-busy', String(value));
+    form.setAttribute('aria-busy', String(value));
     for (const control of dialog.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLButtonElement>('input, select, button')) {
       control.disabled = value && !control.hasAttribute('data-close-shares');
     }
@@ -235,16 +235,21 @@ export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message
     const focused = document.activeElement as HTMLInputElement | HTMLButtonElement | HTMLSelectElement;
     changing = Boolean(change);
     setBusy(true);
+    setLoadingNotice(dialog, change ? 'กำลังบันทึกข้อมูล…' : 'กำลังโหลดรายการผู้รับ…');
     showError('');
     try {
       if (change) await change();
-      if (dialog.open) await load();
+      if (dialog.open) {
+        setLoadingNotice(dialog, 'กำลังโหลดรายการผู้รับ…');
+        await load();
+      }
     } catch (error) {
       if (!dialog.open) return;
       showError(error.message);
       if (!list.querySelector('.share-people')) list.innerHTML = '<button type="button" class="text-btn" data-retry-shares>โหลดรายการอีกครั้ง</button>';
     } finally {
       setBusy(false);
+      setLoadingNotice(dialog);
       changing = false;
       if (dialog.open && !dialog.contains(document.activeElement)) {
         const shareId = focused?.dataset.shareId;

@@ -49,9 +49,70 @@ async function fixture(t, getShareMail?:()=>TaskShareMail | null) {
       }
       assert.fail('Could not reach requested status');
     }
-    return {call, advance, state:() => call('GET','state'), register:email => call('POST','register',{name:'สมาชิก',email,password:'test-pass-1234'})};
+    return {store, call, advance, state:() => call('GET','state'), register:email => call('POST','register',{name:'สมาชิก',email,password:'test-pass-1234'})};
   };
 }
+
+test('workspace deletion preserves the account workspace and removes access and related data', async t => {
+  const createClient = await fixture(t, () => null);
+  const owner = createClient(), member = createClient(), guest = createClient(), anonymous = createClient();
+  const { id: ownerId } = await owner.register('workspace-owner@example.test');
+  await member.register('workspace-member@example.test');
+  const guestEmail = 'workspace-guest@example.test';
+  await guest.register(guestEmail);
+  const [personal] = (await owner.state()).workspaces;
+  assert.equal(personal.canDelete, false);
+  await owner.call('DELETE', `workspaces/${personal.id}`, undefined, 409);
+
+  const { id: workspaceId } = await owner.call('POST', 'workspaces', { name: 'ทีมสำหรับทดสอบ', type: 'group' }, 201);
+  const path = `workspaces/${workspaceId}`;
+  const { token: memberToken } = await owner.call('POST', `${path}/invites`, {});
+  const { token: unusedToken } = await owner.call('POST', `${path}/invites`, {});
+  await member.call('POST', 'join', { token: memberToken });
+  assert.equal((await owner.state()).workspaces.find(workspace => workspace.id === workspaceId).canDelete, true);
+  assert.equal((await member.state()).workspaces.find(workspace => workspace.id === workspaceId).canDelete, false);
+  await member.call('DELETE', path, undefined, 403);
+  await anonymous.call('DELETE', path, undefined, 401);
+
+  const { id: projectId } = await owner.call('POST', 'projects', { workspaceId, name: 'โปรเจกต์ในทีม' }, 201);
+  const { id: taskId } = await owner.call('POST', 'tasks', { workspaceId, projectId, title: 'งานที่แชร์', assigneeIds: [ownerId] }, 201);
+  const { id: trashId } = await owner.call('POST', 'tasks', { workspaceId, title: 'งานในถังขยะ' }, 201);
+  const { id: keepId } = await owner.call('POST', 'tasks', { workspaceId: personal.id, title: 'งานส่วนตัวที่เก็บไว้' }, 201);
+  const { version } = (await owner.state()).tasks.find(task => task.id === trashId);
+  await owner.call('DELETE', `tasks/${trashId}`, { version });
+  const { id: folderId } = await owner.call('POST', 'task-folders', { name: 'โฟลเดอร์ส่วนตัว' });
+  await owner.call('PATCH', `tasks/${taskId}/folder`, { folderId });
+  await owner.call('POST', `tasks/${taskId}/comments`, { body: 'ความคิดเห็นในทีม' }, 201);
+  const { link } = await owner.call('POST', `tasks/${taskId}/shares`, { email: guestEmail, role: 'view', delivery: 'link' });
+  await guest.call('POST', 'task-shares/accept', { token: link.split('=')[1] });
+  await guest.call('GET', `tasks/${taskId}`);
+
+  await owner.call('DELETE', path);
+  await owner.call('DELETE', path, undefined, 404);
+  await guest.call('POST', 'join', { token: unusedToken }, 404);
+  await guest.call('GET', `tasks/${taskId}`, undefined, 404);
+  const state = await owner.state();
+  assert.deepEqual(state.workspaces.map(workspace => workspace.id), [personal.id]);
+  assert.deepEqual(state.tasks.map(task => task.id), [keepId]);
+  assert.deepEqual(state.taskFolders.map(folder => folder.id), [folderId]);
+  assert.deepEqual(state.trash, []);
+  assert.deepEqual(state.projects, []);
+  assert.ok(!(await member.state()).workspaces.some(workspace => workspace.id === workspaceId));
+  const ids = { taskId: { $in: [taskId, trashId] } };
+  for (const name of ['assignments', 'history', 'comments', 'task_folder_links']) {
+    assert.equal(await rows(owner.store, name).countDocuments(ids), 0, name);
+  }
+
+  for (const type of ['personal', 'organization']) {
+    const { id } = await owner.call('POST', 'workspaces', { name: type, type }, 201);
+    assert.equal((await owner.state()).workspaces.find(workspace => workspace.id === id).canDelete, true);
+    await owner.call('DELETE', `workspaces/${id}`);
+  }
+  const demo = createClient();
+  await demo.call('POST', 'demo', {});
+  assert.ok((await demo.state()).workspaces.every(workspace => !workspace.canDelete));
+  await demo.call('DELETE', `workspaces/${(await demo.state()).workspaces[0].id}`, undefined, 403);
+});
 
 test('external task sharing is scoped, account-bound and revocable in personal and team projects', async t => {
   const createClient = await fixture(t,() => null);

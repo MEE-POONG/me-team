@@ -48,6 +48,7 @@ export async function loadCommentImage(store:Store,req:IncomingMessage,taskId:st
     if (!image) throw new ApiError(404,'ไม่พบรูปแนบนี้');
     return {metadata:image,shared:task.shared};
   });
+  if (metadata.publicUrl) return {publicUrl: String(metadata.publicUrl)};
   const result = await service.readImage(metadata.resourceId);
   if (shared) await atomic(store,async tx => getTask(tx,await actor(tx,req),taskId));
   if (result.mimeType !== metadata.mimeType || result.bytes.length !== metadata.size) throw new ApiError(502,'ข้อมูลไฟล์รูปภาพไม่ตรงกับรูปแนบ');

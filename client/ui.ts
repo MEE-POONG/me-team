@@ -9,6 +9,15 @@ const colors = ['#7c67af', '#3977a4', '#a5684b', '#a35779', '#458567', '#55759a'
 const escapeMap = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const esc = (value) => String(value ?? '').replace(/[&<>"']/g, c => escapeMap[c]);
 
+export function loadingNotice(message = '', popup = false) {
+  return `<div class="loading-notice${popup ? ' loading-popup' : ''}" role="status"><span class="loading-spinner" aria-hidden="true"></span><span data-loading-message>${esc(message)}</span></div>`;
+}
+
+export function setLoadingNotice(host: ParentNode, message = '') {
+  const label = host?.querySelector(':scope > [data-loading-message], :scope > .loading-popup > [data-loading-message]');
+  if (label) label.textContent = message;
+}
+
 export type ImageEntity = 'users' | 'workspaces' | 'projects' | 'tasks';
 export function imagePath(kind: ImageEntity, id: string) { return `/api/${kind}/${encodeURIComponent(id)}/image`; }
 export function entityImageSrc(kind: ImageEntity, id: string, url?: string) {

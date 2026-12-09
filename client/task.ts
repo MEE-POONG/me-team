@@ -1,5 +1,5 @@
-import { api, avatar, esc, icon, priorityLabel } from './ui';
-import { checkImage, entityImageSrc, imageEditor, imageTypes, saveEntityImage, validateImageSelection } from './entity-image';
+import { api, avatar, esc, icon, loadingNotice, priorityLabel, setLoadingNotice } from './ui';
+import { bindImagePreviews, dialogPreviewUrl, checkImage, entityImageSrc, imageEditor, imageTypes, saveEntityImage, validateImageSelection } from './entity-image';
 import { planSummary, statusLabel, workflowNames, workflowSteps } from '../shared/workflow';
 import { handlePlanFieldChange, planFields, updatePlanFields } from './plan-fields';
 import { openTaskShares } from './task-shares';
@@ -177,9 +177,12 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   let tab = 'comments';
   let replyId = null;
   let commentDraft = '';
+  bindImagePreviews(dialog);
+  const commentPreview = dialogPreviewUrl(dialog);
   let selectedImage: File | null = null;
   let retryEditor: HTMLFieldSetElement | null = null;
   let busy = false;
+  let deletedHere = false;
   let loadEpoch = 0;
   let loadError = '';
   let pendingUndo = null;
@@ -211,7 +214,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const entry = target && state?.tasks.find(item => item.id === target);
     const workspaceId = entry?.workspaceId ?? originalWorkspaceId;
     if (!state?.user || state.user.id !== accountId || (!entry?.shared && !state.workspaces.some(item => item.id === workspaceId))
-      || (target && !entry) || (mode === 'delete' && entry?.canDelete === false)
+      || (target && !entry && !deletedHere) || (mode === 'delete' && entry?.canDelete === false)
       || (['create', 'edit', 'cover-retry'].includes(mode) && entry?.canEdit === false)) {
       closeForAccessChange();
       return;
@@ -245,10 +248,11 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     box.scrollIntoView({ block: 'nearest' });
   }
 
-  function setBusy(value) {
+  function setBusy(value: boolean, label = 'กำลังบันทึกข้อมูล…') {
     busy = value;
     dialog.toggleAttribute('data-saving', value);
-    dialog.setAttribute('aria-busy', String(value));
+    dialog.querySelector('.td-scroll')?.setAttribute('aria-busy', String(value));
+    setLoadingNotice(dialog, value ? label : '');
     for (const element of dialog.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLTextAreaElement | HTMLSelectElement>('button, input, select, textarea')) {
       if (value && !element.disabled) {
         element.dataset.pending = 'true';
@@ -279,6 +283,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const epoch = ++loadEpoch;
     const target = protectedId();
     const opening = authorizedId !== target;
+    if (opening && loadError) { loadError = ''; render(); }
     try {
       const result = await api(`/api/tasks/${encodeURIComponent(target)}`);
       if (!current() || epoch !== loadEpoch) return;
@@ -424,7 +429,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     if (!panel) return;
     for (const button of dialog.querySelectorAll<HTMLButtonElement>('[data-act="tab"]')) button.setAttribute('aria-pressed', String(button.dataset.tab === tab));
     if (!details || loadError) {
-      panel.innerHTML = loadError ? `<p class="td-empty-mini" role="alert">${esc(loadError)} ${action('reload-detail', 'ลองอีกครั้ง', '', 'td-btn-plain')}</p>` : '<p class="td-empty-mini" role="status">กำลังโหลด…</p>';
+      panel.innerHTML = loadError ? `<p class="td-empty-mini" role="alert">${esc(loadError)} ${action('reload-detail', 'ลองอีกครั้ง', '', 'td-btn-plain')}</p>` : loadingNotice('กำลังโหลดข้อมูลกิจกรรม…');
       return;
     }
     if (tab === 'history') {
@@ -441,7 +446,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
           <input name="image" type="file" accept="${imageTypes.join(',')}" hidden>
           <button type="submit" class="td-btn td-btn-primary">${icon('send', 14)} <span>ส่งความคิดเห็น</span></button>
         </div>
-        <small id="td-image-help">JPG, PNG, GIF หรือ WebP · ไม่เกิน 20 MB · กว้างและสูงอย่างน้อย 1080 พิกเซล</small>
+        <small id="td-image-help">JPG, PNG, GIF หรือ WebP · ไม่เกิน 20 MB · ระบบปรับขนาดรูปเล็กให้ · ผู้ที่มีลิงก์รูปเปิดดูได้</small>
         <div class="td-image-selection" aria-live="polite"></div>
         <div class="td-comment-error" role="alert" hidden></div>
       </form>`}`;
@@ -449,9 +454,10 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   }
 
   function showSelectedImage() {
+    const url = commentPreview(selectedImage ?? undefined);
     const selection = $('.td-image-selection');
     if (selection) selection.innerHTML = selectedImage
-      ? `<span>${esc(selectedImage.name)}</span>${action('remove-image', 'เอารูปออก', 'x', 'td-btn-plain')}` : '';
+      ? `<img class="entity-image-preview" src="${esc(url)}" alt="ตัวอย่างรูปแนบ"><span>${esc(selectedImage.name)}</span>${action('remove-image', 'เอารูปออก', 'x', 'td-btn-plain')}` : '';
   }
 
   function commentError(text: string) {
@@ -490,7 +496,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const state = ctx.getState();
     if (protectedId() && authorizedId !== protectedId()) {
       dialog.dataset.mode = 'loading';
-      dialog.innerHTML = `<div class="td-scroll"><h2 id="td-title" tabindex="-1">กำลังเปิดงาน</h2>${loadError ? `<p role="alert">${esc(loadError)}</p>${action('reload-detail', 'ลองอีกครั้ง', '', 'td-btn-secondary')}` : ''}</div><footer class="td-footer">${action('close', 'ปิด', '', 'td-btn-secondary')}</footer>`;
+      dialog.innerHTML = `<div class="td-scroll"><h2 id="td-title" tabindex="-1">รายละเอียดงาน</h2>${loadError ? `<p role="alert">${esc(loadError)}</p>${action('reload-detail', 'ลองอีกครั้ง', '', 'td-btn-secondary')}` : loadingNotice('กำลังโหลดรายละเอียดงาน…')}</div><footer class="td-footer">${action('close', 'ปิด', '', 'td-btn-secondary')}</footer>`;
       return;
     }
     task = mode === 'create' ? blankTask(state, originalWorkspaceId, defaults) : state.tasks.find(item => item.id === taskId);
@@ -508,6 +514,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       <div class="td-scroll"><div class="td-alert" role="alert" hidden></div>${isDetail ? detailBody(state) : isDelete ? `<h2 id="td-title" tabindex="-1">ย้ายงานเข้าถังขยะ?</h2><p class="td-delete-note">งาน “${esc(task.title)}” และงานย่อย ${taskFamily(task, state.tasks).descendantCount} งาน รวมถึงความคิดเห็นและประวัติของงานเหล่านี้ จะถูกย้ายไปพร้อมกัน คุณกู้คืนได้จากถังขยะภายในเวลาที่กำหนด</p>` : editBody(state)}</div>
       <footer class="td-footer">${isDetail ? `${task.canDelete === false ? '' : action('delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger-plain')}<div class="td-push"></div>${task.canShare ? action('share', 'แชร์งาน', 'user-plus', 'td-btn-secondary') : ''}${task.canEdit === false ? '' : action('edit', 'แก้ไขงาน', 'pencil', 'td-btn-primary')}` : `${action('cancel', 'ยกเลิก', '', 'td-btn-secondary')} ${isDelete ? action('confirm-delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger') : `<button type="submit" form="td-edit-form" class="td-btn td-btn-primary">${icon(mode === 'create' ? 'plus' : 'check', 16)} ${mode === 'create' ? (task.parentId ? 'สร้างงานย่อย' : 'สร้างงาน') : 'บันทึก'}</button>`}`}</footer>`;
     if (isDetail) renderActivity();
+    dialog.insertAdjacentHTML('beforeend', loadingNotice('', true));
     if (dialog.open) {
       const focus = isDetail || isDelete ? $('#td-title') : $('[name="title"]');
       focus?.focus({ preventScroll:true });
@@ -515,6 +522,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   }
 
   async function synchronizeAfterSave(next: () => void) {
+    setLoadingNotice(dialog, 'กำลังโหลดข้อมูลล่าสุด…');
     try {
       await ctx.refresh();
     } catch (error) {
@@ -536,6 +544,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       <div class="td-alert" role="alert"></div>
       <div data-cover-slot></div></div>
       <footer class="td-footer">${action('finish-cover','กลับไปที่งาน',null,'td-btn-secondary')}${action('retry-cover','ลองบันทึกรูปปกอีกครั้ง',null,'td-btn-primary')}</footer>`;
+    dialog.insertAdjacentHTML('beforeend', loadingNotice('', true));
     $('[data-cover-slot]').append(editor);
     message('บันทึกรูปปกไม่สำเร็จ · '+error.message);
     $('#td-title').focus();
@@ -582,8 +591,11 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       return;
     }
     if (picker instanceof HTMLInputElement && picker.name === 'image') {
-      if (picker.files?.[0]) selectedImage = picker.files[0];
-      commentError('');
+      const file = picker.files?.[0];
+      const error = file ? checkImage(file) : '';
+      selectedImage = error ? null : file ?? null;
+      if (error) picker.value = '';
+      commentError(error);
       showSelectedImage();
       return;
     }
@@ -608,11 +620,11 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       case 'remove-checklist': await saveChecklist({action:'remove',itemId:button.dataset.id}); break;
       case 'cancel': cancel(); break;
       case 'finish-cover':
-        setBusy(true);
+        setBusy(true, 'กำลังโหลดข้อมูลล่าสุด…');
         try { await finishCover(); } finally { setBusy(false); }
         break;
       case 'retry-cover':
-        setBusy(true);
+        setBusy(true, 'กำลังบันทึกรูปปก…');
         try {
           await saveEntityImage('tasks',taskId,retryEditor);
           await finishCover();
@@ -631,7 +643,11 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         break;
       case 'reply':
       case 'cancel-reply': replyId = button.dataset.id || null; renderActivity(); $('#td-comment')?.focus(); break;
-      case 'reload-detail': await loadDetail(); break;
+      case 'reload-detail':
+        if (authorizedId !== protectedId()) { await loadDetail(); break; }
+        setBusy(true, 'กำลังโหลดรายละเอียดงาน…');
+        try { await loadDetail(); } finally { setBusy(false); }
+        break;
       case 'undo':
         pendingUndo = { historyId: button.dataset.history, field: button.dataset.field, version: base.version };
         renderActivity();
@@ -659,18 +675,20 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       case 'edit': mode = 'edit'; render(); break;
       case 'delete': mode = 'delete'; render(); break;
       case 'reload':
-        setBusy(true);
+        setBusy(true, 'กำลังโหลดข้อมูลล่าสุด…');
         try { await ctx.refresh(); if (current()) resetDetail(taskId, mode === 'detail' ? tab : 'comments'); }
         catch (error) { handleError(error, true); }
         finally { setBusy(false); }
         break;
       case 'confirm-delete':
-        setBusy(true);
+        setBusy(true, 'กำลังย้ายงานเข้าถังขยะ…');
         try {
           await api(endpoint(), 'DELETE', { version: base.version });
-          dialog.close();
-          await ctx.refresh();
-          ctx.toast('ย้ายงานเข้าถังขยะแล้ว');
+          deletedHere = true;
+          setLoadingNotice(dialog, 'กำลังโหลดข้อมูลล่าสุด…');
+          try { await ctx.refresh(); ctx.toast('ย้ายงานเข้าถังขยะแล้ว'); }
+          catch { ctx.toast('ย้ายงานเข้าถังขยะแล้ว แต่โหลดข้อมูลล่าสุดไม่สำเร็จ'); }
+          finally { if (dialog.open) dialog.close(); }
         } catch (error) { if (current()) handleError(error, error.status === 409); else ctx.toast(error.message); }
         finally { setBusy(false); }
         break;
@@ -744,7 +762,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       form.reportValidity();
       return;
     }
-    setBusy(true);
+    setBusy(true, mode === 'create' ? (base.parentId ? 'กำลังสร้างงานย่อย…' : 'กำลังสร้างงาน…') : 'กำลังบันทึกงาน…');
     try {
       const editor = form.querySelector<HTMLFieldSetElement>('.entity-image-editor');
       const file = editor.querySelector<HTMLInputElement>('[data-image-file]').files?.[0];

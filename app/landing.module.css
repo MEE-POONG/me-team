@@ -49,6 +49,7 @@
 }
 
 .brand img {
+  object-fit: contain;
   display: block;
   flex: none;
 }

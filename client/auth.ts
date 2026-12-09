@@ -24,17 +24,18 @@ type GoogleOptions = {google:boolean; googleOrigin?:string};
 type GoogleSetupDetails = {email:string;username:string;usesExistingPassword:boolean};
 type AuthOptions = {
   resetToken?: string | null;
+  forgotPassword?: boolean;
   inviteToken?: string | null;
   message?: string;
   googleSetup?: boolean;
   registrationPage?: boolean;
   onDemo?: () => Promise<void>;
 };
-const authCard = (title:string,body:string) => `<main class="auth-page"><section class="auth-card"><div class="brand"><img src="/mark.svg" width="38" height="38" alt=""><span>MeTeam</span></div><h1>${title}</h1>${body}</section></main>`;
+const authCard = (title:string,body:string) => `<main class="auth-page"><section class="auth-card"><div class="brand"><img src="/api/branding/logo" width="38" height="38" alt=""><span>MeTeam</span></div><h1>${title}</h1>${body}</section></main>`;
 
 const loginLayout = (intro: string, body: string) => `<main class="login-page">
   <div class="login-visual" aria-hidden="true"></div>
-  <div class="brand login-brand"><img src="/mark.svg" width="42" height="42" alt=""><span>MeTeam</span></div>
+  <div class="brand login-brand"><img src="/api/branding/logo" width="42" height="42" alt=""><span>MeTeam</span></div>
   <section class="login-form-panel" aria-labelledby="login-title"><div class="login-form-inner">
     <h1 id="login-title">เข้าสู่ระบบ</h1><p class="login-intro">${intro}</p>${body}
   </div></section>
@@ -61,7 +62,7 @@ function checkPasswordConfirmation(form:HTMLFormElement,data:FormData) {
   return false;
 }
 
-export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,inviteToken=null,message='',googleSetup=false,registrationPage=false,onDemo}:AuthOptions) {
+export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,forgotPassword=false,inviteToken=null,message='',googleSetup=false,registrationPage=false,onDemo}:AuthOptions) {
   let mode=registrationPage?'register':'login';
   const taskInvite=inviteToken!==null;
   let googleOptions:Promise<GoogleOptions>;
@@ -254,7 +255,8 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
       catch(error){if(form.isConnected)errorLine(form,error.message);submit.disabled=false;}
     };
   }
-  if(resetToken)renderRecovery(host,login,resetToken);
+  if(forgotPassword)renderRecovery(host,login);
+  else if(resetToken)renderRecovery(host,login,resetToken);
   else if(googleSetup)void showGoogleSetup();
   else draw();
 }

@@ -11,7 +11,7 @@ export default function RegisterPage() {
     <div className="register-page">
       <header className="register-header">
         <a className="brand register-brand" href="/">
-          <img src="/mark.svg" alt="" width={36} height={36} />
+          <img src="/api/branding/logo" alt="" width={36} height={36} />
           <span>MeTeam</span>
         </a>
         <a className="register-back" href={workspacePath}>กลับไปพื้นที่ทำงาน</a>

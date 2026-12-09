@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
+import sharp from 'sharp';
 import { test } from 'node:test';
 import { deleteImage, MAX_IMAGE_BYTES, readImage, uploadImage } from './resource.ts';
 
-test('uses private Resource upload and download routes and keeps the original filename locally', async t => {
+test('uploads small images as PUBLIC Cloudflare images and retains the legacy private download route', async t => {
   const oldEnv = process.env;
   process.env = {...oldEnv, ME_DB_API_BASE_URL: 'https://storage.example.test', ME_DB_API_KEY: 'test-key', ME_DB_PROJECT_CODE: 'ME-TEST'};
   t.after(() => { process.env = oldEnv; });
-  const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13]);
+  const png = new Uint8Array(await sharp({create:{width:60,height:40,channels:4,background:'#318472'}}).png().toBuffer());
+  const publicUrl = 'https://imagedelivery.net/account/test-image/public';
+  let storedSize = 0;
   const id = 'abcdef0123456789abcdef01';
   const request = t.mock.method(globalThis, 'fetch', async (url: URL, options: RequestInit) => {
     assert.equal(url.origin, 'https://storage.example.test');
@@ -18,9 +21,14 @@ test('uses private Resource upload and download routes and keeps the original fi
       const body = options.body as FormData;
       assert.equal(body.get('projectCode'), 'ME-TEST');
       assert.equal(body.get('recordId'), 'comment-1');
-      assert.equal(body.get('visibility'), 'PRIVATE');
+      assert.equal(body.get('visibility'), 'PUBLIC');
       assert.equal((body.get('file') as File).name, 'image.png');
-      return Response.json({file: {id, visibility: 'PRIVATE', mimeType: 'image/png', size: png.length}}, {status: 201});
+      const prepared = body.get('file') as File;
+      storedSize = prepared.size;
+      const metadata = await sharp(await prepared.arrayBuffer()).metadata();
+      assert.deepEqual([metadata.width, metadata.height], [1080,1080]);
+      return Response.json({file: {id, visibility:'PUBLIC', storageProvider:'CLOUDFLARE_IMAGES', url:publicUrl,
+        mimeType:'image/png', size:storedSize}}, {status:201});
     }
     if (options.method === 'GET') {
       assert.equal(url.pathname, '/api/v1/files/' + id + '/content');
@@ -31,7 +39,7 @@ test('uses private Resource upload and download routes and keeps the original fi
     return Response.json({success: true, data: {status: 'DELETED'}});
   });
   const file = new File([png], 'ภาพงาน.png', {type: 'image/png'});
-  assert.deepEqual(await uploadImage(file, 'comment-1'), {resourceId: id, filename: file.name, mimeType: file.type, size: file.size});
+  assert.deepEqual(await uploadImage(file, 'comment-1'), {resourceId: id, filename: file.name, mimeType: file.type, size: storedSize, publicUrl, imageId: 'test-image'});
   assert.deepEqual(await readImage(id), {bytes: Buffer.from(png), mimeType: file.type});
   await deleteImage(id);
   assert.equal(request.mock.callCount(), 3);

@@ -49,6 +49,8 @@ export async function updateReminders(store: Store, userId: string, body: {enabl
   if (body?.readAll !== true && typeof body?.taskId !== 'string') return result;
   const marking = result.items.filter(item => !item.alreadyRead && (body.readAll === true || item.taskId === body.taskId));
   if (marking.length) {
+    const workspaceIds = [...new Set(marking.map(item => item.workspaceId))];
+    await rows(store, 'workspaces').updateMany({ _id: { $in: workspaceIds } }, { $inc: { mutationVersion: 1 } }, options);
     await rows(store, 'reminder_reads').bulkWrite(marking.map(({ taskId, dueDate, kind }) => ({
       updateOne: {
         filter: { _id: reminderKey(userId, taskId, dueDate, kind) },

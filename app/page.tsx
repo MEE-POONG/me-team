@@ -55,7 +55,7 @@ function LandingIcon({ name, size }: { name: keyof typeof paths; size: number })
 function LandingBrand() {
   return (
     <a className={styles.brand} href="/">
-      <Image src="/mark.svg" alt="" width={36} height={36} unoptimized />
+      <Image src="/api/branding/logo" alt="" width={36} height={36} unoptimized />
       MeTeam
     </a>
   );

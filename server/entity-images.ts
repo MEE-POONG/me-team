@@ -4,6 +4,7 @@ import { currentUser, digest, sessionToken } from './accounts.ts';
 import type { ImageService } from './comment-files.ts';
 import { atomic, rows, type Store } from './mongo.ts';
 import { readImageForm } from './request.ts';
+import { redirectImage } from './image-resource.ts';
 import type { UploadedImage } from './resource.ts';
 import { ApiError, getTask, recordEvent } from './tasks.ts';
 import { taskInviteRecipientImage } from './task-invitations.ts';
@@ -71,6 +72,10 @@ export async function cleanupAfterCommit(store:Store, service:ImageService, prev
   }
 }
 
+export async function cleanupQueuedImages(store: Store, service: ImageService, resourceIds: string[]) {
+  for (const id of resourceIds) await cleanup(store, service, id);
+}
+
 async function persistChange(store:Store, req:IncomingMessage, target:Target, userId:string, before:ImageState, replacement:UploadedImage | null, revision:string) {
   const {kind,id} = target;
   const token = sessionToken(req);
@@ -94,6 +99,10 @@ async function persistChange(store:Store, req:IncomingMessage, target:Target, us
 
 async function sendImage(res:ServerResponse, service:ImageService, image?:UploadedImage, authorize?:()=>Promise<void>) {
   if (!image) throw new ApiError(404,'ยังไม่มีรูปภาพ');
+  if (image.publicUrl) {
+    await authorize?.();
+    return redirectImage(res,image.publicUrl);
+  }
   const {bytes,mimeType} = await service.readImage(image.resourceId);
   await authorize?.();
   if (mimeType !== image.mimeType || bytes.length !== image.size) throw new ApiError(502,'ข้อมูลไฟล์รูปภาพไม่ตรงกับข้อมูลที่บันทึกไว้');

@@ -7,7 +7,7 @@ export interface User extends Person {
 }
 export interface Workspace {
   id: string; name: string; type: 'personal' | 'group' | 'organization';
-  role: 'owner' | 'manager' | 'member'; memberIds: string[]; description?: string; imageUrl?: string;
+  role: 'owner' | 'manager' | 'member'; canDelete: boolean; memberIds: string[]; description?: string; imageUrl?: string;
 }
 export interface Project extends Plan {
   id: string; workspaceId: string; name: string; color: string; imageUrl?: string;

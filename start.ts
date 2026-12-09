@@ -5,6 +5,7 @@ import { MongoServerSelectionError } from 'mongodb';
 import { resolve } from 'node:path';
 import next from 'next';
 import { openMongo } from './server/mongo.ts';
+import { deliveryOrigin } from './server/image-resource.ts';
 import { makeApiHandler, redirectSignedInHome } from './server/main.ts';
 
 const root = import.meta.dirname;
@@ -33,7 +34,7 @@ const server = createServer((req,res) => {
   void redirectSignedInHome(store,req,res).then(redirected => {
     if (redirected) return;
     const nonce = randomBytes(18).toString('base64');
-    const policy = `default-src 'self'; script-src 'self' 'nonce-${nonce}'${dev ? " 'unsafe-eval'" : ''}; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'`;
+    const policy = `default-src 'self'; script-src 'self' 'nonce-${nonce}'${dev ? " 'unsafe-eval'" : ''}; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: ${deliveryOrigin()}; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'`;
     req.headers['content-security-policy'] = policy;
     res.setHeader('Content-Security-Policy', policy);
     res.setHeader('X-Content-Type-Options','nosniff');

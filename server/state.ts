@@ -3,6 +3,7 @@ import { rows, type Store } from './mongo.ts';
 import { imageUrlFor } from './image-url.ts';
 import { shareWorkspaceTypes, taskShareRoles } from './task-shares.ts';
 import { listAccountTaskInvites } from './task-invitations.ts';
+import { protectedWorkspaceId, workspaceOrder } from './workspace-deletion.ts';
 
 function groupUsers(links: Document[], key: 'taskId' | 'workspaceId') {
   const groups = new Map<string, string[]>();
@@ -16,7 +17,7 @@ function groupUsers(links: Document[], key: 'taskId' | 'workspaceId') {
 
 export async function getState(store: Store, user: { id: string, demo?: boolean }) {
   const options = { session: store.session };
-  const byCreation = { seq: 1, _id: 1 } as const;
+  const byCreation = workspaceOrder;
   const memberships = await rows(store, 'members').find({ userId: user.id }, options).toArray();
   const workspaceIds = memberships.map(link => link.workspaceId);
   const roles = new Map(memberships.map(link => [link.workspaceId, link.role]));
@@ -25,11 +26,13 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   const taskScope = shareRoles.size ? { $or: [inWorkspace, { _id: { $in: [...shareRoles.keys()] }, deletedBatch: null }] } : inWorkspace;
   const members = await rows(store, 'members').find(inWorkspace, options).sort(byCreation).toArray();
   const memberIds = groupUsers(members, 'workspaceId');
-  const workspaces = (await rows(store, 'workspaces').find({ _id: { $in: workspaceIds } }, {
+  const available = (await rows(store, 'workspaces').find({ _id: { $in: workspaceIds } }, {
     ...options, projection: { _id: 0, id: 1, name: 1, type: 1, description:1, imageUrl:imageUrlFor('workspaces') },
   }).sort(byCreation).toArray()).map(row => ({
     ...row, role: roles.get(row.id), memberIds: memberIds.get(row.id) ?? [],
   }));
+  const protectedId = protectedWorkspaceId(available.map(row => ({ id: row.id, type: row.type, role: row.role })));
+  const workspaces = available.map(row => ({ ...row, canDelete: !user.demo && row.role === 'owner' && row.id !== protectedId }));
   const shareWorkspaces = new Set(workspaces.filter(row => shareWorkspaceTypes.includes(row.type)).map(row => row.id));
   const projects = (await rows(store, 'projects').find(inWorkspace, {
     ...options, projection: { _id: 0, id: 1, workspaceId: 1, name: 1, color: 1, workflow: 1, requiresTest: 1, memberIds:1, imageUrl:imageUrlFor('projects') },

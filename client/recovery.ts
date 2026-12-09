@@ -1,7 +1,7 @@
 import { api, esc, icon } from './ui';
 import { resetCodeLifetimeMinutes, resetCodeResendMinutes, type PasswordResetRequest } from '../shared/password-recovery';
 
-const brand = '<div class="brand"><img src="/mark.svg" width="38" height="38" alt=""><span>MeTeam</span></div>';
+const brand = '<div class="brand"><img src="/api/branding/logo" width="38" height="38" alt=""><span>MeTeam</span></div>';
 const shell = (title:string,content:string) => `<main class="auth-page"><section class="auth-card">${brand}<h1>${title}</h1>${content}</section></main>`;
 const emailField = '<label class="field">อีเมลบัญชี<input name="email" type="email" autocomplete="username" maxlength="254" required></label>';
 const passwordFields = '<label class="field">รหัสผ่านใหม่<input name="password" type="password" minlength="8" maxlength="256" autocomplete="new-password" required></label>'+

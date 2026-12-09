@@ -5,7 +5,7 @@ import '../public/login.css';
 import '../public/views.css';
 import '../public/task.css';
 
-export const metadata: Metadata = {title:'MeTeam · พื้นที่ทำงาน', icons:{icon:'/mark.svg'}};
+export const metadata: Metadata = {title:'MeTeam · พื้นที่ทำงาน', icons:{icon:'/api/branding/logo'}};
 export const viewport: Viewport = {width:'device-width', initialScale:1, themeColor:'#2155d6'};
 
 export default function RootLayout({children}: {children: ReactNode}) {

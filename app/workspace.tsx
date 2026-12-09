@@ -15,7 +15,8 @@ export default function Workspace() {
     return () => { active = false; unmount?.(); };
   }, []);
   return <>
-    <div id="app" ref={root}><main className="startup"><img src="/mark.svg" alt="" width={40} height={40}/><p>กำลังเปิดพื้นที่ทำงาน…</p></main></div>
+    <div id="app" ref={root}><main className="startup"><img src="/api/branding/logo" alt="" width={40} height={40}/><div className="loading-notice" role="status"><span className="loading-spinner" aria-hidden="true"/><span data-loading-message>กำลังโหลดพื้นที่ทำงาน…</span></div></main></div>
+    <div id="workspace-loading" className="loading-notice loading-popup" role="status"><span className="loading-spinner" aria-hidden="true"/><span data-loading-message/></div>
     <div id="messages" role="status" aria-live="polite"/>
   </>;
 }

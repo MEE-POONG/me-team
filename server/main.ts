@@ -10,8 +10,10 @@ import { createDemo } from './seed.ts';
 import { getReminders, updateReminders } from './reminders.ts';
 import { checkOrigin, readJson } from './request.ts';
 import { attachImage, loadCommentImage, type ImageService } from './comment-files.ts';
+import { ImageStorageError, logoPath, redirectImage } from './image-resource.ts';
 import * as resource from './resource.ts';
-import { cleanupAfterCommit, handleEntityImage } from './entity-images.ts';
+import { cleanupAfterCommit, cleanupQueuedImages, handleEntityImage } from './entity-images.ts';
+import { deleteWorkspace } from './workspace-deletion.ts';
 import { handleRecovery, issueRecoveryCodes } from './recovery.ts';
 import { verificationMail } from './recovery-mail.ts';
 import { beginEmailVerification, confirmEmailVerification, resendEmailVerification } from './email-verification.ts';
@@ -144,7 +146,8 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, pa
       return { ok: true };
     }
     if (method === 'PATCH' && action === 'folder') {
-      await getTask(store, user.id, id);
+      const task = await getTask(store, user.id, id);
+      await rows(store, 'workspaces').updateOne({ _id: task.workspaceId }, { $inc: { mutationVersion: 1 } }, { session: store.session });
       return { folderId: await setTaskFolder(store, user.id, id, body.folderId) };
     }
     if (method === 'PATCH' && !action) { await editTask(store, user.id, id, body); return { ok: true }; }
@@ -162,6 +165,10 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       const path = new URL(req.url, 'http://localhost').pathname;
       const method = req.method;
       if (!path.startsWith('/api/')) throw new ApiError(404, 'ไม่พบ API ที่เรียกใช้');
+      if (path === logoPath && (method === 'GET' || method === 'HEAD')) {
+        const logo = await rows(store,'site_branding').findOne({_id:'logo'}, {projection:{publicUrl:1}});
+        return redirectImage(res,logo?.publicUrl);
+      }
       if (path === '/api/health/ready' && (method === 'GET' || method === 'HEAD')) {
         try { await store.db.command({ ping: 1 }, { signal: AbortSignal.timeout(2000) }); }
         catch { return json(res, 503, { ok: false }); }
@@ -178,6 +185,7 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       const imageRoute = /^\/api\/tasks\/([\w-]+)\/comments\/([\w-]+)\/image$/.exec(path);
       if (method === 'GET' && imageRoute) {
         const result = await loadCommentImage(store, req, imageRoute[1], imageRoute[2], service);
+        if ('publicUrl' in result) return redirectImage(res,result.publicUrl);
         res.writeHead(200, { 'Content-Type': result.mimeType, 'Content-Length': result.bytes.length, 'Cache-Control': 'private, no-store' });
         res.end(result.bytes);
         return;
@@ -209,6 +217,16 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
         throttle(req, '/api/tasks/shares');
         return json(res, 200, await inviteToTask(store, req, share[1], body, getShareMail));
       }
+      const workspaceDelete = method === 'DELETE' ? /^\/api\/workspaces\/([\w-]+)$/.exec(path) : null;
+      if (workspaceDelete) {
+        const resourceIds = await atomic(store, async tx => {
+          const user = await currentUser(tx, req);
+          if (!user) throw new ApiError(401, 'กรุณาเข้าสู่ระบบ');
+          return deleteWorkspace(tx, user, workspaceDelete[1]);
+        });
+        void cleanupQueuedImages(store, service, resourceIds);
+        return json(res, 200, { ok: true });
+      }
       const projectDelete = method === 'DELETE' ? /^\/api\/projects\/([\w-]+)$/.exec(path) : null;
       if (projectDelete) {
         const deletedImage = await atomic(store, async tx => {
@@ -224,7 +242,7 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       json(res, created ? 201 : 200, result);
     } catch (error) {
       res.removeHeader('Set-Cookie');
-      if (error instanceof ApiError) return json(res, error.status, { error: error.message });
+      if (error instanceof ApiError || error instanceof ImageStorageError) return json(res, error.status, { error: error.message });
       console.error('MeTeam API error', error.name, error.code);
       json(res, 500, { error: 'เกิดข้อผิดพลาดภายในระบบ' });
     }

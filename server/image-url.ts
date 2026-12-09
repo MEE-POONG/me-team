@@ -2,7 +2,7 @@
 export function imageUrlFor(collection:'users'|'projects'|'workspaces'|'tasks') {
   return {$cond:[
     {$eq:[{$type:'$image.resourceId'},'string']},
-    {$concat:['/api/'+collection+'/','$id','/image?v=','$imageRevision']},
+    {$concat:['/api/'+collection+'/','$id','/image?v=',{ $ifNull:['$imageRevision','original'] }]},
     '$$REMOVE',
   ]};
 }

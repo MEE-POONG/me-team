@@ -1,78 +1,102 @@
-import { api, avatar, esc, icon, priorityLabel, statusLabel } from './ui';
+import { ApiError, api, avatar, esc, icon, loadingNotice, priorityLabel, setLoadingNotice, statusLabel } from './ui';
 import { planFields, handlePlanFieldChange } from './plan-fields';
-import { entityImageSrc, imageEditor, saveEntityImage, validateImageSelection, type ImageEntity } from './entity-image';
+import { bindImagePreviews, entityImageSrc, imageEditor, saveEntityImage, validateImageSelection, type ImageEntity } from './entity-image';
 import type { Project, Task, Workspace } from './types';
 import { usernameHint, usernamePattern } from '../shared/account';
 import { taskBoardColumn, taskBoardColumnIds } from '../shared/task-board';
 
 let context;
 let modal: HTMLDialogElement | null;
-const wsLabel = { personal:'ส่วนตัว', group:'กลุ่ม', organization:'องค์กร' };
-export function setupDialogs(value) { context=value; }
-export function closeDialog() { if(modal?.open) modal.close(); }
+const wsLabel = { personal: 'ส่วนตัว', group: 'กลุ่ม', organization: 'องค์กร' };
+const formLoadingLabels: Record<string, string> = {
+  workspace: 'กำลังสร้างพื้นที่ทำงาน…', team: 'กำลังสร้างทีม…', project: 'กำลังสร้างโปรเจกต์…',
+  'task-folder-create': 'กำลังสร้างโฟลเดอร์…', 'workspace-delete': 'กำลังลบพื้นที่ทำงาน…',
+  'project-delete': 'กำลังลบโปรเจกต์…', 'task-delete': 'กำลังย้ายงานเข้าถังขยะ…',
+  'task-folder-delete': 'กำลังลบโฟลเดอร์…', 'task-board-column-delete': 'กำลังลบคอลัมน์…',
+};
+export function setupDialogs(value) { context = value; }
+export function closeDialog() { if (modal?.open) modal.close(); }
 function errorLine(element, message) {
-  const notice=element.querySelector('[data-error]');
-  if(notice) notice.textContent=message;
+  const notice = element.querySelector('[data-error]');
+  if (notice) notice.textContent = message;
 }
-const input = (label,name,opts='') => `<label class="field">${label}<input name="${name}" ${opts}></label>`;
-const options = (choices,current) => Object.entries(choices).map(([key,val])=>`<option value="${esc(key)}" ${key===current?'selected':''}>${esc(val)}</option>`).join('');
+const input = (label, name, opts = '') => `<label class="field">${label}<input name="${name}" ${opts}></label>`;
+const options = (choices, current) => Object.entries(choices).map(([key, val]) => `<option value="${esc(key)}" ${key === current ? 'selected' : ''}>${esc(val)}</option>`).join('');
 const footer = (text) => `<p class="form-error" data-error role="alert"></p><div class="form-footer"><button type="button" class="secondary" data-close>ยกเลิก</button><button class="primary" type="submit">${text}</button></div>`;
 const bioField = (label: string, name: string, value = '') => `<label class="field">${label}<textarea name="${name}" rows="3" maxlength="500">${esc(value)}</textarea></label>`;
-const currentPassword = () => input('รหัสผ่านปัจจุบัน','currentPassword','type="password" required maxlength="256" autocomplete="current-password"');
-type EditValues = Record<string,string | boolean>;
-const savedValues = new WeakMap<HTMLFormElement,EditValues>();
+const currentPassword = () => input('รหัสผ่านปัจจุบัน', 'currentPassword', 'type="password" required maxlength="256" autocomplete="current-password"');
+type EditValues = Record<string, string | boolean>;
+const savedValues = new WeakMap<HTMLFormElement, EditValues>();
 function editValues(form: HTMLFormElement): EditValues {
-  const data=new FormData(form);
-  if(form.dataset.form==='project-plan')return {workflow:String(data.get('workflow')),requiresTest:data.get('requiresTest')==='true'};
-  if(form.dataset.form==='profile'){
-    const username=String(data.get('username') ?? '').trim();
-    return {name:String(data.get('name') ?? '').trim(),bio:String(data.get('bio') ?? '').trim(),...(username?{username}:{})};
+  const data = new FormData(form);
+  if (form.dataset.form === 'project-plan') return { workflow: String(data.get('workflow')), requiresTest: data.get('requiresTest') === 'true' };
+  if (form.dataset.form === 'profile') {
+    const username = String(data.get('username') ?? '').trim();
+    return { name: String(data.get('name') ?? '').trim(), bio: String(data.get('bio') ?? '').trim(), ...(username ? { username } : {}) };
   }
-  return {name:String(data.get('name') ?? '').trim(),description:String(data.get('description') ?? '').trim()};
+  return { name: String(data.get('name') ?? '').trim(), description: String(data.get('description') ?? '').trim() };
 }
-function content(title,body) {
-  modal.innerHTML=`<div class="dialog-head"><h2>${esc(title)}</h2><button type="button" class="icon-btn" aria-label="ปิด" data-close>${icon('x',18)}</button></div><div class="dialog-body">${body}</div>`;
-  modal.setAttribute('aria-label',title);
-  const form=modal.querySelector<HTMLFormElement>('form[data-form="project-plan"], form[data-form="team-settings"], form[data-form="profile"]');
-  if(form)savedValues.set(form,editValues(form));
+function content(title, body) {
+  modal.innerHTML = `<div class="dialog-head"><h2>${esc(title)}</h2><button type="button" class="icon-btn" aria-label="ปิด" data-close>${icon('x', 18)}</button></div><div class="dialog-body">${body}</div>${loadingNotice('', true)}`;
+  modal.setAttribute('aria-label', title);
+  const form = modal.querySelector<HTMLFormElement>('form[data-form="project-plan"], form[data-form="team-settings"], form[data-form="profile"]');
+  if (form) savedValues.set(form, editValues(form));
 }
 function spaceIcon(w: Workspace) {
   const logo = entityImageSrc('workspaces', w.id, w.imageUrl);
-  return `<span class="utility-icon">${logo ? `<img class="space-logo" src="${esc(logo)}" alt="">` : icon(w.type==='personal'?'user-round':w.type==='organization'?'building-2':'layers',18)}</span>`;
+  return `<span class="utility-icon">${logo ? `<img class="space-logo" src="${esc(logo)}" alt="">` : icon(w.type === 'personal' ? 'user-round' : w.type === 'organization' ? 'building-2' : 'layers', 18)}</span>`;
 }
 function workspaces() {
-  const user=context.state().user;
-  content('พื้นที่ทำงาน', `<div class="picker-list">${context.state().workspaces.map(w=>`<button class="pick-row" data-switch="${esc(w.id)}">${spaceIcon(w)}<span class="row-text"><b>${esc(w.name)}</b><small>${wsLabel[w.type]}</small></span>${w.id===context.workspace().id?icon('check',17):''}</button>`).join('')}</div>
-    <div class="dialog-actions"><button class="primary" data-panel="team">${icon('users',16)}สร้างทีม</button><button class="secondary" data-panel="workspace">${icon('plus',16)}สร้างพื้นที่อื่น</button>${user.demo?'':`<button class="secondary" data-panel="join">${icon('key-round',16)}ใช้รหัสเชิญ</button>`}</div>`);
+  const state = context.state(), user = state.user, currentId = context.workspace()?.id;
+  content('พื้นที่ทำงาน', `<div class="picker-list workspace-picker-list">${state.workspaces.map((w: Workspace) => {
+    const current = w.id === currentId, canEdit = !user.demo && w.role === 'owner';
+    return `<div class="workspace-picker-row${current ? ' current' : ''}">
+      <button type="button" class="pick-row workspace-choice" data-switch="${esc(w.id)}" aria-current="${current ? 'true' : 'false'}">${spaceIcon(w)}<span class="row-text"><b>${esc(w.name)}</b><small>${wsLabel[w.type]}</small></span></button>
+      ${canEdit ? `<button type="button" class="workspace-edit" data-edit-workspace="${esc(w.id)}" aria-label="แก้ไขพื้นที่ทำงาน ${esc(w.name)}" title="แก้ไขพื้นที่ทำงาน">${icon('pencil', 16)}<span>แก้ไข</span></button>` : ''}
+      ${w.canDelete ? `<button type="button" class="workspace-delete" data-delete-workspace="${esc(w.id)}" aria-label="ลบพื้นที่ทำงาน ${esc(w.name)}" title="ลบพื้นที่ทำงาน">${icon('trash-2', 16)}<span>ลบ</span></button>` : ''}
+    </div>`;
+  }).join('')}</div>
+    <div class="dialog-actions"><button class="primary" data-panel="team">${icon('users', 16)}สร้างทีม</button><button class="secondary" data-panel="workspace">${icon('plus', 16)}สร้างพื้นที่อื่น</button>${user.demo ? '' : `<button class="secondary" data-panel="join">${icon('key-round', 16)}ใช้รหัสเชิญ</button>`}</div>`);
+}
+function workspaceDelete(id: string) {
+  const target = context.state().workspaces.find((w: Workspace) => w.id === id);
+  if (!target?.canDelete) return;
+  content('ลบพื้นที่ทำงาน', `<p>ยืนยันการลบพื้นที่ทำงาน <strong>${esc(target.name)}</strong> หรือไม่?</p>
+    <p class="form-help">โปรเจกต์ งาน งานในถังขยะ และข้อมูลในพื้นที่นี้จะถูกลบถาวร สมาชิกและผู้รับลิงก์แชร์จะเสียสิทธิ์เข้าถึง</p>
+    <form data-form="workspace-delete" data-id="${esc(id)}">
+      <p class="form-error" data-error role="alert"></p>
+      <div class="form-footer"><button type="button" class="secondary" data-back-workspaces="${esc(id)}">ยกเลิก</button><button class="danger-btn" type="submit">${icon('trash-2', 15)}ลบพื้นที่ทำงาน</button></div>
+    </form>`);
+  modal?.querySelector<HTMLElement>('[data-back-workspaces]')?.focus();
 }
 function members() {
-  const ws=context.workspace(), state=context.state(), owner=ws.role==='owner' && !state.user.demo && ws.type==='group';
-  const managesLogo=ws.role==='owner' && ws.type!=='group';
+  const ws = context.workspace(), state = context.state(), owner = ws.role === 'owner' && !state.user.demo && ws.type === 'group';
+  const managesLogo = ws.role === 'owner' && ws.type !== 'group';
   content('สมาชิกในพื้นที่ทำงาน', `<div class="account-summary">${spaceIcon(ws)}<div><b>${esc(ws.name)}</b><p>${ws.memberIds.length} คน</p></div></div>
-    ${ws.description?`<p class="team-description">${esc(ws.description)}</p>`:''}
-    <div class="picker-list">${ws.memberIds.map(id=>{
-    const person=state.people.find(p=>p.id===id);
-    return `<div class="pick-row"><button class="member-profile-link" data-person="${esc(id)}">${avatar(person)}<span class="row-text">${esc(person?.name)}${state.user.id===id?' (คุณ)':''}</span></button>${owner && id!==state.user.id?`<button type="button" class="text-btn danger" data-remove="${esc(id)}">นำออก</button>`:''}</div>`;
-  }).join('')}</div>${owner?`<div class="dialog-actions"><button class="primary" data-invite>${icon('user-plus',16)}สร้างรหัสเชิญ</button><button class="secondary" data-panel="team-settings">${icon('settings',16)}ตั้งค่าทีม</button></div>`:''}
-    ${managesLogo?'<div class="dialog-actions"><button class="secondary" data-panel="workspace-logo">รูปพื้นที่ทำงาน</button></div>':''}
-    ${ws.type==='group' && ws.role!=='owner' && !state.user.demo?'<div class="dialog-actions"><button class="text-btn danger" data-panel="leave">ออกจากทีมนี้</button></div>':''}<p class="form-error" data-error role="alert"></p>`);
+    ${ws.description ? `<p class="team-description">${esc(ws.description)}</p>` : ''}
+    <div class="picker-list">${ws.memberIds.map(id => {
+    const person = state.people.find(p => p.id === id);
+    return `<div class="pick-row"><button class="member-profile-link" data-person="${esc(id)}">${avatar(person)}<span class="row-text">${esc(person?.name)}${state.user.id === id ? ' (คุณ)' : ''}</span></button>${owner && id !== state.user.id ? `<button type="button" class="text-btn danger" data-remove="${esc(id)}">นำออก</button>` : ''}</div>`;
+  }).join('')}</div>${owner ? `<div class="dialog-actions"><button class="primary" data-invite>${icon('user-plus', 16)}สร้างรหัสเชิญ</button><button class="secondary" data-panel="team-settings">${icon('settings', 16)}ตั้งค่าทีม</button></div>` : ''}
+    ${managesLogo ? '<div class="dialog-actions"><button class="secondary" data-panel="workspace-logo">รูปพื้นที่ทำงาน</button></div>' : ''}
+    ${ws.type === 'group' && ws.role !== 'owner' && !state.user.demo ? '<div class="dialog-actions"><button class="text-btn danger" data-panel="leave">ออกจากทีมนี้</button></div>' : ''}<p class="form-error" data-error role="alert"></p>`);
 }
 const accountActions = '<div class="dialog-actions"><a class="primary" href="/register">สมัครสมาชิก</a><button class="secondary" data-auth="login">เข้าสู่ระบบ</button></div>';
 function account() {
-  const u=context.state().user;
-  content('บัญชีผู้ใช้',`<div class="account-summary">${avatar(u)}<div><b>${esc(u.name)}</b><p>${u.demo?'บัญชีทดลองส่วนตัว':esc(u.email)}</p>${u.username?`<p>ชื่อผู้ใช้ · ${esc(u.username)}</p>`:''}${u.emailVerified?'<small class="account-verified">ยืนยันอีเมลแล้ว</small>':''}</div></div>${u.demo?`<p class="form-help">ข้อมูลตัวอย่างนี้แยกเฉพาะเบราว์เซอร์ของคุณ สมัครบัญชีเพื่อเริ่มพื้นที่ของตัวเองและเชิญเพื่อนเข้ากลุ่ม</p>${accountActions}`:`
-    ${u.bio?`<p class="team-description">${esc(u.bio)}</p>`:''}
+  const u = context.state().user;
+  content('บัญชีผู้ใช้', `<div class="account-summary">${avatar(u)}<div><b>${esc(u.name)}</b><p>${u.demo ? 'บัญชีทดลองส่วนตัว' : esc(u.email)}</p>${u.username ? `<p>ชื่อผู้ใช้ · ${esc(u.username)}</p>` : ''}${u.emailVerified ? '<small class="account-verified">ยืนยันอีเมลแล้ว</small>' : ''}</div></div>${u.demo ? `<p class="form-help">ข้อมูลตัวอย่างนี้แยกเฉพาะเบราว์เซอร์ของคุณ สมัครบัญชีเพื่อเริ่มพื้นที่ของตัวเองและเชิญเพื่อนเข้ากลุ่ม</p>${accountActions}` : `
+    ${u.bio ? `<p class="team-description">${esc(u.bio)}</p>` : ''}
     <div class="account-menu">
-      <button class="pick-row" data-panel="profile">${icon('user-round',18)}<span class="row-text">แก้ไขโปรไฟล์</span>${icon('chevron-right',16)}</button>
-      ${u.hasPassword?`<button class="pick-row" data-panel="password">${icon('lock-keyhole',18)}<span class="row-text">เปลี่ยนรหัสผ่าน</span>${icon('chevron-right',16)}</button>
-      <button class="pick-row" data-panel="recovery">${icon('key-round',18)}<span class="row-text">สร้างรหัสกู้บัญชีชุดใหม่</span>${icon('chevron-right',16)}</button>`:''}
+      <button class="pick-row" data-panel="profile">${icon('user-round', 18)}<span class="row-text">แก้ไขโปรไฟล์</span>${icon('chevron-right', 16)}</button>
+      ${u.hasPassword ? `<button class="pick-row" data-panel="password">${icon('lock-keyhole', 18)}<span class="row-text">เปลี่ยนรหัสผ่าน</span>${icon('chevron-right', 16)}</button>
+      <button class="pick-row" data-panel="recovery">${icon('key-round', 18)}<span class="row-text">สร้างรหัสกู้บัญชีชุดใหม่</span>${icon('chevron-right', 16)}</button>` : ''}
     </div><div class="dialog-actions"><button class="secondary" data-logout>ออกจากระบบ</button></div>`}<p class="form-error" data-error role="alert"></p>`);
 }
 
 function recoveryResult(codes: string[], passwordChanged: boolean) {
-  content('เก็บรหัสกู้บัญชี', `<p class="form-help">${passwordChanged?'เปลี่ยนรหัสผ่านแล้ว อุปกรณ์อื่นต้องเข้าสู่ระบบใหม่ ':''}เก็บรหัสชุดนี้ไว้ในที่ส่วนตัว ระบบแสดงให้ดูครั้งเดียว รหัสมีอายุ 365 วัน เมื่อใช้รหัสใดรหัสหนึ่งกู้บัญชี รหัสที่เหลือในชุดจะหมดอายุทันที</p>
+  content('เก็บรหัสกู้บัญชี', `<p class="form-help">${passwordChanged ? 'เปลี่ยนรหัสผ่านแล้ว อุปกรณ์อื่นต้องเข้าสู่ระบบใหม่ ' : ''}เก็บรหัสชุดนี้ไว้ในที่ส่วนตัว ระบบแสดงให้ดูครั้งเดียว รหัสมีอายุ 365 วัน เมื่อใช้รหัสใดรหัสหนึ่งกู้บัญชี รหัสที่เหลือในชุดจะหมดอายุทันที</p>
     <label class="field">รหัสกู้บัญชี<textarea id="recovery-codes" class="recovery-codes" rows="6" readonly spellcheck="false">${esc(codes.join('\n'))}</textarea></label>
-    <div class="dialog-actions"><button class="primary" data-copy-codes>${icon('copy',16)}คัดลอกรหัส</button><button class="secondary" data-save-codes>บันทึกไฟล์ .txt</button><button class="text-btn" data-close>ปิด</button></div><p class="form-error" data-error role="alert"></p>`);
+    <div class="dialog-actions"><button class="primary" data-copy-codes>${icon('copy', 16)}คัดลอกรหัส</button><button class="secondary" data-save-codes>บันทึกไฟล์ .txt</button><button class="text-btn" data-close>ปิด</button></div><p class="form-error" data-error role="alert"></p>`);
 }
 
 async function copyText(field: HTMLInputElement | HTMLTextAreaElement) {
@@ -82,53 +106,54 @@ async function copyText(field: HTMLInputElement | HTMLTextAreaElement) {
 }
 
 async function openCreated(form: HTMLFormElement) {
+  setLoadingNotice(form.closest('dialog'), 'กำลังโหลดข้อมูลล่าสุด…');
   await context.refresh();
-  if (form.dataset.form==='project') context.navigate('project',form.dataset.createdId);
+  if (form.dataset.form === 'project') context.navigate('project', form.dataset.createdId);
   else context.switchWorkspace(form.dataset.createdId);
 }
 
-async function createWithImage(form: HTMLFormElement, data: Record<string,FormDataEntryValue>) {
-  const project = form.dataset.form==='project';
-  const noun = project ? 'โปรเจกต์' : form.dataset.form==='team' ? 'ทีม' : 'พื้นที่ทำงาน';
+async function createWithImage(form: HTMLFormElement, data: Record<string, FormDataEntryValue>) {
+  const project = form.dataset.form === 'project';
+  const noun = project ? 'โปรเจกต์' : form.dataset.form === 'team' ? 'ทีม' : 'พื้นที่ทำงาน';
   const kind = project ? 'projects' : 'workspaces';
   if (!form.dataset.createdId) {
-    const payload = project ? { workspaceId:context.workspace().id,...data,requiresTest:data.requiresTest==='true' } :
-      form.dataset.form==='team' ? { ...data,type:'group' } : data;
-    const {id}=await api('/api/'+kind,'POST',payload);
-    form.dataset.createdId=id;
-    for (const field of form.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('[name]')) field.disabled=true;
+    const payload = project ? { workspaceId: context.workspace().id, ...data, requiresTest: data.requiresTest === 'true' } :
+      form.dataset.form === 'team' ? { ...data, type: 'group' } : data;
+    const { id } = await api('/api/' + kind, 'POST', payload);
+    form.dataset.createdId = id;
+    for (const field of form.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('[name]')) field.disabled = true;
   }
-  try { await saveEntityImage(kind,form.dataset.createdId,form); }
+  try { await saveEntityImage(kind, form.dataset.createdId, form); }
   catch (error) {
     const footer = form.querySelector('.form-footer');
-    footer.querySelector<HTMLElement>('[type=submit]').textContent='ลองบันทึกรูปอีกครั้ง';
-    if (!footer.querySelector('[data-open-created]')) footer.insertAdjacentHTML('afterbegin',`<button type="button" data-open-created class="secondary">เปิด${noun}</button>`);
+    footer.querySelector<HTMLElement>('[type=submit]').textContent = 'ลองบันทึกรูปอีกครั้ง';
+    if (!footer.querySelector('[data-open-created]')) footer.insertAdjacentHTML('afterbegin', `<button type="button" data-open-created class="secondary">เปิด${noun}</button>`);
     throw new Error(`สร้าง${noun}แล้ว แต่ยังบันทึกรูปไม่ได้ · ${error.message}`);
   }
   await openCreated(form);
 }
 
 async function updateWithImage(form: HTMLFormElement, kind: ImageEntity, id: string, path: string, label: string) {
-  const values=editValues(form);
-  const saved=savedValues.get(form);
-  const changes=Object.fromEntries(Object.entries(values).filter(([key,value])=>saved?.[key]!==value));
-  if ('workflow' in changes) changes.requiresTest=values.requiresTest;
-  if(Object.keys(changes).length){
-    await api(path,'PATCH',changes);
-    savedValues.set(form,values);
-    form.dataset.metadataSaved='1';
+  const values = editValues(form);
+  const saved = savedValues.get(form);
+  const changes = Object.fromEntries(Object.entries(values).filter(([key, value]) => saved?.[key] !== value));
+  if ('workflow' in changes) changes.requiresTest = values.requiresTest;
+  if (Object.keys(changes).length) {
+    await api(path, 'PATCH', changes);
+    savedValues.set(form, values);
+    form.dataset.metadataSaved = '1';
   }
-  try { await saveEntityImage(kind,id,form); }
-  catch(error){
-    if(form.dataset.metadataSaved)throw new Error(`บันทึก${label}แล้ว แต่ยังบันทึกรูปไม่ได้ · ${error.message}`);
+  try { await saveEntityImage(kind, id, form); }
+  catch (error) {
+    if (form.dataset.metadataSaved) throw new Error(`บันทึก${label}แล้ว แต่ยังบันทึกรูปไม่ได้ · ${error.message}`);
     throw error;
   }
 }
 function settings() {
-  const u=context.state().user;
-  const choices=(key:string,values:Record<string,[string,string?]>)=>Object.entries(values).map(([val,[label,glyph]])=>`<button type="button" class="choice ${u[key]===val?'selected':''}" aria-pressed="${u[key]===val}" data-setting="${key}" data-value="${val}">${glyph?icon(glyph,15):`<i class="color-sample ${val}"></i>`}${label}${u[key]===val?icon('check',13):''}</button>`).join('');
-  content('ตั้งค่า',`<h3>รูปลักษณ์</h3><p class="form-help">บันทึกตัวเลือกไว้กับบัญชีของคุณ</p><div class="setting-row"><h4>สีหลัก</h4><div class="choices">${choices('accent',{green:['เขียว'],blue:['น้ำเงิน']})}</div></div>
-    <div class="setting-row"><h4>โหมดหน้าจอ</h4><div class="choices">${choices('mode',{system:['ตามอุปกรณ์','monitor'],light:['สว่าง','sun'],dark:['มืด','moon']})}</div></div><div class="setting-row reminder-setting"><span><b>แจ้งเตือนกำหนดส่งในเว็บ</b><small>งานที่มอบหมายให้คุณ ภายใน 3 วันและงานเลยกำหนด</small></span><button class="switch" role="switch" aria-label="แจ้งเตือนกำหนดส่งในเว็บ" aria-checked="${context.reminders().enabled}" data-alert-setting><i></i></button></div><p class="form-error" data-error role="alert"></p>`);
+  const u = context.state().user;
+  const choices = (key: string, values: Record<string, [string, string?]>) => Object.entries(values).map(([val, [label, glyph]]) => `<button type="button" class="choice ${u[key] === val ? 'selected' : ''}" aria-pressed="${u[key] === val}" data-setting="${key}" data-value="${val}">${glyph ? icon(glyph, 15) : `<i class="color-sample ${val}"></i>`}${label}${u[key] === val ? icon('check', 13) : ''}</button>`).join('');
+  content('ตั้งค่า', `<h3>รูปลักษณ์</h3><p class="form-help">บันทึกตัวเลือกไว้กับบัญชีของคุณ</p><div class="setting-row"><h4>สีหลัก</h4><div class="choices">${choices('accent', { green: ['เขียว'], blue: ['น้ำเงิน'] })}</div></div>
+    <div class="setting-row"><h4>โหมดหน้าจอ</h4><div class="choices">${choices('mode', { system: ['ตามอุปกรณ์', 'monitor'], light: ['สว่าง', 'sun'], dark: ['มืด', 'moon'] })}</div></div><div class="setting-row reminder-setting"><span><b>แจ้งเตือนกำหนดส่งในเว็บ</b><small>งานที่มอบหมายให้คุณ ภายใน 3 วันและงานเลยกำหนด</small></span><button class="switch" role="switch" aria-label="แจ้งเตือนกำหนดส่งในเว็บ" aria-checked="${context.reminders().enabled}" data-alert-setting><i></i></button></div><p class="form-error" data-error role="alert"></p>`);
 }
 function countDescendants(rootId: string, tasks: Task[]): number {
   const byParent = new Map<string, string[]>();
@@ -165,271 +190,323 @@ function projectDelete(projectId?: string | null) {
   const note = activeCount
     ? `งานทั้งหมด ${activeCount} รายการในโปรเจกต์นี้จะไม่ถูกลบ และจะย้ายกลับไปอยู่ในรายการงานรวมของพื้นที่ทำงาน`
     : 'โปรเจกต์นี้จะถูกลบออกจากพื้นที่ทำงานทันที และไม่สามารถกู้คืนได้';
-  content('ลบโปรเจกต์',`<p>ยืนยันการลบโปรเจกต์ <strong>${esc(project.name)}</strong> หรือไม่?</p>
+  content('ลบโปรเจกต์', `<p>ยืนยันการลบโปรเจกต์ <strong>${esc(project.name)}</strong> หรือไม่?</p>
     <p class="form-help">${note}</p>
     ${trashCount ? '<p class="form-help">งานในถังขยะที่เคยอยู่ในโปรเจกต์นี้จะยังกู้คืนได้ตามปกติโดยไม่ผูกกับโปรเจกต์</p>' : ''}
     <form data-form="project-delete" data-id="${esc(project.id)}" data-task-count="${activeCount}">
       <p class="form-error" data-error role="alert"></p>
-      <div class="form-footer"><button type="button" class="secondary" data-close>ยกเลิก</button><button class="danger-btn" type="submit">${icon('trash-2',15)}ลบโปรเจกต์</button></div>
+      <div class="form-footer"><button type="button" class="secondary" data-close>ยกเลิก</button><button class="danger-btn" type="submit">${icon('trash-2', 15)}ลบโปรเจกต์</button></div>
     </form>`);
 }
 function panel(type) {
-  const ui=context.ui;
-  const user=context.state().user;
-  if(type==='account')return account();
-  if(type==='settings')return settings();
-  if(type==='workspaces')return workspaces();
-  if(type==='members')return members();
-  if(type==='profile' && user.demo)return account();
-  if(type==='profile')return content('แก้ไขโปรไฟล์',`<form data-form="profile">
+  const ui = context.ui;
+  const user = context.state().user;
+  if (type === 'account') return account();
+  if (type === 'settings') return settings();
+  if (type === 'workspaces') return workspaces();
+  if (type === 'members') return members();
+  if (type === 'profile' && user.demo) return account();
+  if (type === 'profile') return content('แก้ไขโปรไฟล์', `<form data-form="profile">
     <p class="form-help profile-email">อีเมล · ${esc(user.email)}</p>
-    ${input('ชื่อที่แสดง','name',`required maxlength="100" autocomplete="name" autofocus value="${esc(user.name)}"`)}
-    ${input('ชื่อผู้ใช้','username',`${user.username?'required':''} minlength="3" maxlength="30" autocomplete="username"
+    ${input('ชื่อที่แสดง', 'name', `required maxlength="100" autocomplete="name" autofocus value="${esc(user.name)}"`)}
+    ${input('ชื่อผู้ใช้', 'username', `${user.username ? 'required' : ''} minlength="3" maxlength="30" autocomplete="username"
       autocapitalize="none" spellcheck="false" pattern="${usernamePattern}" aria-describedby="profile-username-hint" value="${esc(user.username ?? '')}"`)}
     <p class="form-help" id="profile-username-hint">ใช้เข้าสู่ระบบแทนอีเมลได้ ${usernameHint}</p>
-    ${bioField('เกี่ยวกับฉัน','bio',user.bio)}${imageEditor('รูปโปรไฟล์',entityImageSrc('users',user.id,user.imageUrl))}${footer('บันทึกโปรไฟล์')}</form>`);
-  if(type==='password' && !user.demo)return content('เปลี่ยนรหัสผ่าน',`<form data-form="password">${currentPassword()}
-    ${input('รหัสผ่านใหม่','password','type="password" minlength="8" maxlength="256" required autocomplete="new-password"')}
-    ${input('ยืนยันรหัสผ่านใหม่','confirmation','type="password" minlength="8" maxlength="256" required autocomplete="new-password"')}
+    ${bioField('เกี่ยวกับฉัน', 'bio', user.bio)}${imageEditor('รูปโปรไฟล์', entityImageSrc('users', user.id, user.imageUrl))}${footer('บันทึกโปรไฟล์')}</form>`);
+  if (type === 'password' && !user.demo) return content('เปลี่ยนรหัสผ่าน', `<form data-form="password">${currentPassword()}
+    ${input('รหัสผ่านใหม่', 'password', 'type="password" minlength="8" maxlength="256" required autocomplete="new-password"')}
+    ${input('ยืนยันรหัสผ่านใหม่', 'confirmation', 'type="password" minlength="8" maxlength="256" required autocomplete="new-password"')}
     <p class="form-help">อุปกรณ์อื่นต้องเข้าสู่ระบบใหม่ คุณจะได้รับรหัสกู้บัญชีชุดใหม่หลังบันทึก</p>${footer('เปลี่ยนรหัสผ่าน')}</form>`);
-  if(type==='recovery' && !user.demo)return content('สร้างรหัสกู้บัญชีชุดใหม่',`<form data-form="recovery">
+  if (type === 'recovery' && !user.demo) return content('สร้างรหัสกู้บัญชีชุดใหม่', `<form data-form="recovery">
     <p class="form-help profile-email">ใช้รหัสกู้บัญชีกับอีเมลเมื่อลืมรหัสผ่าน รหัสชุดเดิมจะหมดอายุทันทีที่สร้างชุดใหม่</p>${currentPassword()}${footer('สร้างรหัสชุดใหม่')}</form>`);
-  if(type==='team' && user.demo)return content('สร้างทีม',`<p>เข้าสู่ระบบด้วยบัญชีของคุณเพื่อสร้างทีมและเชิญสมาชิก</p>${accountActions}<p class="form-error" data-error role="alert"></p>`);
-  if(type==='team')return content('สร้างทีม',`<form data-form="team">${input('ชื่อทีม','name','required maxlength="100" autocomplete="off" autofocus')}
-    ${bioField('คำอธิบายทีม','description')}${imageEditor('โลโก้ทีม')}${footer('สร้างทีม')}</form>`);
-  if(type==='team-settings'){
-    const ws=context.workspace();
-    if(user.demo || ws.type!=='group' || ws.role!=='owner')return members();
-    return content('ตั้งค่าทีม',`<form data-form="team-settings" data-id="${esc(ws.id)}">${input('ชื่อทีม','name',`required maxlength="100" autofocus value="${esc(ws.name)}"`)}
-      ${bioField('คำอธิบายทีม','description',ws.description)}${imageEditor('โลโก้ทีม',entityImageSrc('workspaces',ws.id,ws.imageUrl))}${footer('บันทึกข้อมูลทีม')}</form>`);
+  if (type === 'team' && user.demo) return content('สร้างทีม', `<p>เข้าสู่ระบบด้วยบัญชีของคุณเพื่อสร้างทีมและเชิญสมาชิก</p>${accountActions}<p class="form-error" data-error role="alert"></p>`);
+  if (type === 'team') return content('สร้างทีม', `<form data-form="team">${input('ชื่อทีม', 'name', 'required maxlength="100" autocomplete="off" autofocus')}
+    ${bioField('คำอธิบายทีม', 'description')}${imageEditor('โลโก้ทีม')}${footer('สร้างทีม')}</form>`);
+  if (type === 'team-settings') {
+    const ws = context.workspace();
+    if (user.demo || ws.type !== 'group' || ws.role !== 'owner') return members();
+    return content('ตั้งค่าทีม', `<form data-form="team-settings" data-id="${esc(ws.id)}">${input('ชื่อทีม', 'name', `required maxlength="100" autofocus value="${esc(ws.name)}"`)}
+      ${bioField('คำอธิบายทีม', 'description', ws.description)}${imageEditor('โลโก้ทีม', entityImageSrc('workspaces', ws.id, ws.imageUrl))}${footer('บันทึกข้อมูลทีม')}</form>`);
   }
-  if(type==='workspace-logo'){
-    const ws=context.workspace();
-    if(ws.role!=='owner')return members();
-    return content('รูปพื้นที่ทำงาน',`<form data-form="workspace-logo" data-id="${esc(ws.id)}">${imageEditor('โลโก้ '+ws.name,entityImageSrc('workspaces',ws.id,ws.imageUrl))}${footer('บันทึกรูป')}</form>`);
+  if (type === 'workspace-logo') {
+    const ws = context.workspace();
+    if (ws.role !== 'owner') return members();
+    return content('รูปพื้นที่ทำงาน', `<form data-form="workspace-logo" data-id="${esc(ws.id)}">${imageEditor('โลโก้ ' + ws.name, entityImageSrc('workspaces', ws.id, ws.imageUrl))}${footer('บันทึกรูป')}</form>`);
   }
-  if(type==='leave') {
-    const ws=context.workspace();
-    return content('ออกจากทีม',`<form data-form="leave" data-id="${esc(ws.id)}"><p>ยืนยันการออกจาก ${esc(ws.name)}? คุณจะเข้าถึงงานของทีมนี้ได้อีกครั้งเมื่อเข้าร่วมด้วยรหัสเชิญใหม่</p>${footer('ยืนยันออกจากทีม')}</form>`);
+  if (type === 'leave') {
+    const ws = context.workspace();
+    return content('ออกจากทีม', `<form data-form="leave" data-id="${esc(ws.id)}"><p>ยืนยันการออกจาก ${esc(ws.name)}? คุณจะเข้าถึงงานของทีมนี้ได้อีกครั้งเมื่อเข้าร่วมด้วยรหัสเชิญใหม่</p>${footer('ยืนยันออกจากทีม')}</form>`);
   }
-  if(type==='workspace')return content('สร้างพื้นที่ทำงาน',`<form data-form="workspace">${input('ชื่อพื้นที่ทำงาน','name','required maxlength="100" autocomplete="off" autofocus')}<label class="field">ประเภทพื้นที่<select name="type">${options({personal:'ส่วนตัว',organization:'องค์กร'},'personal')}</select></label>${imageEditor('โลโก้พื้นที่ทำงาน')}${footer('สร้างพื้นที่')}</form>`);
-  if(type==='project')return content('สร้างโปรเจกต์',`<form data-form="project">${input('ชื่อโปรเจกต์','name','required maxlength="100" autocomplete="off" autofocus')}<label class="field">สีประจำโปรเจกต์<select name="color">${options({'#599b88':'เขียว','#638ec5':'น้ำเงิน','#9271bf':'ม่วง','#c9894e':'ส้ม','#c47689':'ชมพู'},'#599b88')}</select></label>${planFields()}${imageEditor('ภาพปกโปรเจกต์')}${footer('สร้างโปรเจกต์')}</form>`);
-  if(type==='project-plan'){
+  if (type === 'workspace') return content('สร้างพื้นที่ทำงาน', `<form data-form="workspace">${input('ชื่อพื้นที่ทำงาน', 'name', 'required maxlength="100" autocomplete="off" autofocus')}<label class="field">ประเภทพื้นที่<select name="type">${options({ personal: 'ส่วนตัว', organization: 'องค์กร' }, 'personal')}</select></label>${imageEditor('โลโก้พื้นที่ทำงาน')}${footer('สร้างพื้นที่')}</form>`);
+  if (type === 'project') return content('สร้างโปรเจกต์', `<form data-form="project">${input('ชื่อโปรเจกต์', 'name', 'required maxlength="100" autocomplete="off" autofocus')}<label class="field">สีประจำโปรเจกต์<select name="color">${options({ '#599b88': 'เขียว', '#638ec5': 'น้ำเงิน', '#9271bf': 'ม่วง', '#c9894e': 'ส้ม', '#c47689': 'ชมพู' }, '#599b88')}</select></label>${planFields()}${imageEditor('ภาพปกโปรเจกต์')}${footer('สร้างโปรเจกต์')}</form>`);
+  if (type === 'project-plan') {
     const project = findOwnedProject(ui.projectId);
-    if(!project)return;
-    return content('ตั้งค่าโปรเจกต์',`<form data-form="project-plan" data-id="${esc(project.id)}"><p class="form-help plan-note">แผนเริ่มต้นสำหรับงานที่สร้างใหม่ใน ${esc(project.name)} ผู้สร้างงานเลือกแผนเฉพาะงานได้</p>${planFields(project.workflow,project.requiresTest)}${imageEditor('ภาพปกโปรเจกต์',entityImageSrc('projects',project.id,project.imageUrl))}${footer('บันทึกโปรเจกต์')}</form>
-      <div class="dialog-actions"><button type="button" class="secondary" data-panel="project-members">${icon('users',16)}สมาชิกโปรเจกต์</button>
-      ${user.demo?'':`<button type="button" class="secondary" data-panel="project-move">${icon('arrow-right',16)}ย้ายโปรเจกต์</button>`}<button type="button" class="text-btn danger" data-panel="project-delete">${icon('trash-2',16)}ลบโปรเจกต์</button></div>`);
+    if (!project) return;
+    return content('ตั้งค่าโปรเจกต์', `<form data-form="project-plan" data-id="${esc(project.id)}"><p class="form-help plan-note">แผนเริ่มต้นสำหรับงานที่สร้างใหม่ใน ${esc(project.name)} ผู้สร้างงานเลือกแผนเฉพาะงานได้</p>${planFields(project.workflow, project.requiresTest)}${imageEditor('ภาพปกโปรเจกต์', entityImageSrc('projects', project.id, project.imageUrl))}${footer('บันทึกโปรเจกต์')}</form>
+      <div class="dialog-actions"><button type="button" class="secondary" data-panel="project-members">${icon('users', 16)}สมาชิกโปรเจกต์</button>
+      ${user.demo ? '' : `<button type="button" class="secondary" data-panel="project-move">${icon('arrow-right', 16)}ย้ายโปรเจกต์</button>`}<button type="button" class="text-btn danger" data-panel="project-delete">${icon('trash-2', 16)}ลบโปรเจกต์</button></div>`);
   }
-  if(type==='project-members'){
-    const state=context.state(), ws:Workspace=context.workspace();
-    const project:Project = state.projects.find(p=>p.id===ui.projectId && p.workspaceId===ws.id);
-    if (!project || ws.role!=='owner') return;
-    const people = state.people.filter(p=>ws.memberIds.includes(p.id));
-    const members = people.filter(p=>project.memberIds.includes(p.id));
-    const available = people.filter(p=>!project.memberIds.includes(p.id));
-    return content('สมาชิกโปรเจกต์',`<p class="form-help">เลือกผู้รับผิดชอบการ์ดได้จากสมาชิกโปรเจกต์ เมื่อนำสมาชิกออก ระบบจะนำชื่อออกจากงานที่มอบหมายในโปรเจกต์นี้ด้วย</p>
-      <div class="picker-list">${members.map(person=>`<div class="pick-row">${avatar(person)}<span class="row-text">${esc(person.name)}</span>
+  if (type === 'project-members') {
+    const state = context.state(), ws: Workspace = context.workspace();
+    const project: Project = state.projects.find(p => p.id === ui.projectId && p.workspaceId === ws.id);
+    if (!project || ws.role !== 'owner') return;
+    const people = state.people.filter(p => ws.memberIds.includes(p.id));
+    const members = people.filter(p => project.memberIds.includes(p.id));
+    const available = people.filter(p => !project.memberIds.includes(p.id));
+    return content('สมาชิกโปรเจกต์', `<p class="form-help">เลือกผู้รับผิดชอบการ์ดได้จากสมาชิกโปรเจกต์ เมื่อนำสมาชิกออก ระบบจะนำชื่อออกจากงานที่มอบหมายในโปรเจกต์นี้ด้วย</p>
+      <div class="picker-list">${members.map(person => `<div class="pick-row">${avatar(person)}<span class="row-text">${esc(person.name)}</span>
         <form data-form="project-member" data-id="${esc(project.id)}"><input type="hidden" name="action" value="remove"><input type="hidden" name="userId" value="${esc(person.id)}">
           <button type="submit" class="text-btn danger" aria-label="นำ ${esc(person.name)} ออกจากโปรเจกต์">นำออก</button></form></div>`).join('') || '<p class="form-help">ยังไม่มีสมาชิกโปรเจกต์</p>'}</div>
       ${available.length ? `<form data-form="project-member" data-id="${esc(project.id)}"><input type="hidden" name="action" value="add">
         <label class="field">เพิ่มสมาชิกจากพื้นที่ทำงาน<select name="userId" required><option value="">เลือกสมาชิก</option>
-        ${available.map(person=>`<option value="${esc(person.id)}">${esc(person.name)}</option>`).join('')}</select></label><button class="primary" type="submit">เพิ่มสมาชิก</button></form>` : ''}
+        ${available.map(person => `<option value="${esc(person.id)}">${esc(person.name)}</option>`).join('')}</select></label><button class="primary" type="submit">เพิ่มสมาชิก</button></form>` : ''}
       <p class="form-error" data-error role="alert"></p>`);
   }
-  if(type==='project-move'){
+  if (type === 'project-move') {
     const project = findOwnedProject(ui.projectId);
-    const source:Workspace = context.workspace();
-    if (!project || source.role!=='owner' || user.demo) return;
-    const destinations = context.state().workspaces.filter((w:Workspace)=>w.role==='owner' && w.id!==source.id && (w.type==='organization' || source.type==='organization'));
-    return content('ย้ายโปรเจกต์',destinations.length ? `<form data-form="project-move-preview" data-id="${esc(project.id)}">
+    const source: Workspace = context.workspace();
+    if (!project || source.role !== 'owner' || user.demo) return;
+    const destinations = context.state().workspaces.filter((w: Workspace) => w.role === 'owner' && w.id !== source.id && (w.type === 'organization' || source.type === 'organization'));
+    return content('ย้ายโปรเจกต์', destinations.length ? `<form data-form="project-move-preview" data-id="${esc(project.id)}">
       <p class="form-help">ย้าย ${esc(project.name)} จาก ${esc(source.name)} พร้อมงาน งานย่อย และเช็กลิสต์</p>
       <label class="field">พื้นที่ปลายทาง<select name="destinationId" required autofocus><option value="">เลือกพื้นที่</option>
-      ${destinations.map((w:Workspace)=>`<option value="${esc(w.id)}">${esc(w.name)} · ${wsLabel[w.type]}</option>`).join('')}</select></label>
+      ${destinations.map((w: Workspace) => `<option value="${esc(w.id)}">${esc(w.name)} · ${wsLabel[w.type]}</option>`).join('')}</select></label>
       ${footer('ตรวจสอบก่อนย้าย')}</form>` : '<p>ยังไม่มีพื้นที่ปลายทางที่ย้ายได้ คุณต้องเป็นเจ้าของทั้งสองพื้นที่ และอย่างน้อยหนึ่งพื้นที่ต้องเป็นพื้นที่บริษัท</p>');
   }
-  if(type==='project-delete')return projectDelete(ui.projectId);
-  if(type==='join')return content('ใช้รหัสเชิญ',`<form data-form="join">${input('รหัสเชิญ','token','required maxlength="128" spellcheck="false" autocomplete="off" autofocus')}${footer('เข้าร่วม')}</form>`);
-  if(type==='filters')return content('ตัวกรองงาน',`<form data-form="filters"><label class="field">สถานะ<select name="status">${options({'':'ทุกสถานะ',...statusLabel},ui.status)}</select></label><label class="field">ความสำคัญ<select name="priority">${options({'':'ทุกระดับ',...priorityLabel},ui.priority)}</select></label><div class="form-footer"><button type="button" class="secondary" data-clear>ล้างตัวกรอง</button><button class="primary" type="submit">แสดงงาน</button></div></form>`);
+  if (type === 'project-delete') return projectDelete(ui.projectId);
+  if (type === 'join') return content('ใช้รหัสเชิญ', `<form data-form="join">${input('รหัสเชิญ', 'token', 'required maxlength="128" spellcheck="false" autocomplete="off" autofocus')}${footer('เข้าร่วม')}</form>`);
+  if (type === 'filters') return content('ตัวกรองงาน', `<form data-form="filters"><label class="field">สถานะ<select name="status">${options({ '': 'ทุกสถานะ', ...statusLabel }, ui.status)}</select></label><label class="field">ความสำคัญ<select name="priority">${options({ '': 'ทุกระดับ', ...priorityLabel }, ui.priority)}</select></label><div class="form-footer"><button type="button" class="secondary" data-clear>ล้างตัวกรอง</button><button class="primary" type="submit">แสดงงาน</button></div></form>`);
 }
 export function showDialog(type, itemId?: string) {
-  if(!['account','settings','workspaces','workspace','team','team-settings','profile','project','project-plan','project-delete','join','filters','members','task-folder-create','task-folder-move','task-folder-manage','task-project-move','task-delete','task-board-column-delete'].includes(type))return;
-  const targetProject = type==='project-delete' ? findOwnedProject(itemId ?? context.ui.projectId)
-    : type==='project-plan' ? findOwnedProject(context.ui.projectId) : null;
-  if((type==='project-delete' || type==='project-plan') && !targetProject) return;
-  const task = ['task-folder-move','task-project-move','task-delete'].includes(type) ? context.state().tasks.find(item=>item.id===itemId) : null;
-  const folder = type==='task-folder-manage' ? context.state().taskFolders?.find(item=>item.id===itemId) : null;
-  const boardParent = type==='task-board-column-delete' ? context.boardTask() : null;
-  const columnName = boardParent ? boardParent.board?.names?.[itemId] ?? boardParent.board?.columns?.find(column=>column.id===itemId)?.title ?? statusLabel[itemId] : null;
-  if(type==='task-folder-move' && !task) return;
-  if(type==='task-project-move' && (!task || task.parentId || task.shared || task.canEdit === false)) return;
-  if(type==='task-delete' && (!task || !task.canDelete)) return;
-  if(type==='task-folder-manage' && !folder) return;
-  if(type==='task-board-column-delete' && !columnName) return;
+  if (!['account', 'settings', 'workspaces', 'workspace', 'team', 'team-settings', 'profile', 'project', 'project-plan', 'project-delete', 'join', 'filters', 'members', 'task-folder-create', 'task-folder-move', 'task-folder-manage', 'task-project-move', 'task-delete', 'task-board-column-delete'].includes(type)) return;
+  const targetProject = type === 'project-delete' ? findOwnedProject(itemId ?? context.ui.projectId)
+    : type === 'project-plan' ? findOwnedProject(context.ui.projectId) : null;
+  if ((type === 'project-delete' || type === 'project-plan') && !targetProject) return;
+  const task = ['task-folder-move', 'task-project-move', 'task-delete'].includes(type) ? context.state().tasks.find(item => item.id === itemId) : null;
+  const folder = type === 'task-folder-manage' ? context.state().taskFolders?.find(item => item.id === itemId) : null;
+  const boardParent = type === 'task-board-column-delete' ? context.boardTask() : null;
+  const columnName = boardParent ? boardParent.board?.names?.[itemId] ?? boardParent.board?.columns?.find(column => column.id === itemId)?.title ?? statusLabel[itemId] : null;
+  if (type === 'task-folder-move' && !task) return;
+  if (type === 'task-project-move' && (!task || task.parentId || task.shared || task.canEdit === false)) return;
+  if (type === 'task-delete' && (!task || !task.canDelete)) return;
+  if (type === 'task-folder-manage' && !folder) return;
+  if (type === 'task-board-column-delete' && !columnName) return;
   closeDialog();
-  const el=document.createElement('dialog');
-  modal=el;
-  el.className='app-dialog';
+  const el = document.createElement('dialog');
+  modal = el;
+  el.className = 'app-dialog';
   document.body.append(el);
-  if(columnName){
+  if (columnName) {
     const board = boardParent.board ?? {};
     const ids = taskBoardColumnIds(board);
-    const count = context.state().tasks.filter(task=>task.parentId===boardParent.id && taskBoardColumn(task,ids)===itemId).length;
-    const destinations = ids.filter(id=>id!==itemId).map(id=>{
-      const name = board.names?.[id] ?? board.columns?.find(column=>column.id===id)?.title ?? statusLabel[id];
+    const count = context.state().tasks.filter(task => task.parentId === boardParent.id && taskBoardColumn(task, ids) === itemId).length;
+    const destinations = ids.filter(id => id !== itemId).map(id => {
+      const name = board.names?.[id] ?? board.columns?.find(column => column.id === id)?.title ?? statusLabel[id];
       return `<option value="${esc(id)}">${esc(name)}</option>`;
     }).join('');
-    content('ลบคอลัมน์',`<p>ลบคอลัมน์ <strong>${esc(columnName)}</strong> หรือไม่?</p>
+    content('ลบคอลัมน์', `<p>ลบคอลัมน์ <strong>${esc(columnName)}</strong> หรือไม่?</p>
       <form data-form="task-board-column-delete" data-id="${esc(boardParent.id)}" data-column-id="${esc(itemId)}">
         ${count ? `<p class="form-help">การ์ด ${count} ใบจะย้ายไปคอลัมน์ที่เลือกและคงสถานะเดิม</p>
           <label class="field">ย้ายการ์ดไปที่<select name="destinationId" required autofocus><option value="">เลือกคอลัมน์ปลายทาง</option>${destinations}</select></label>` : ''}
         ${footer(count ? 'ย้ายการ์ดและลบคอลัมน์' : 'ลบคอลัมน์')}</form>`);
-  } else if(type==='task-folder-create'){
-    content('สร้างโฟลเดอร์',`<form data-form="task-folder-create">${input('ชื่อโฟลเดอร์','name','required maxlength="80" autofocus')}${footer('สร้างโฟลเดอร์')}</form>`);
-  } else if(folder){
-    content('จัดการโฟลเดอร์',`<form data-form="task-folder-rename" data-id="${esc(folder.id)}">
-      ${input('ชื่อโฟลเดอร์','name',`required maxlength="80" autofocus value="${esc(folder.name)}"`)}
+  } else if (type === 'task-folder-create') {
+    content('สร้างโฟลเดอร์', `<form data-form="task-folder-create">${input('ชื่อโฟลเดอร์', 'name', 'required maxlength="80" autofocus')}${footer('สร้างโฟลเดอร์')}</form>`);
+  } else if (folder) {
+    content('จัดการโฟลเดอร์', `<form data-form="task-folder-rename" data-id="${esc(folder.id)}">
+      ${input('ชื่อโฟลเดอร์', 'name', `required maxlength="80" autofocus value="${esc(folder.name)}"`)}
       ${footer('บันทึกชื่อ')}</form>
-      <div class="dialog-actions"><button type="button" class="text-btn danger" data-confirm-folder-delete>${icon('trash-2',16)}ลบโฟลเดอร์</button></div>`);
-  } else if(type==='task-project-move' && task){
+      <div class="dialog-actions"><button type="button" class="text-btn danger" data-confirm-folder-delete>${icon('trash-2', 16)}ลบโฟลเดอร์</button></div>`);
+  } else if (type === 'task-project-move' && task) {
     const state = context.state();
     const projects = state.projects.filter((p: Project) => p.workspaceId === task.workspaceId);
     const ws = state.workspaces.find((w: Workspace) => w.id === task.workspaceId);
     if (!projects.length) {
-      content('ย้ายงานเข้าโปรเจกต์',`<p class="form-help">${esc(task.title)}</p><p>ยังไม่มีโปรเจกต์ในพื้นที่ทำงานนี้</p>
-        <div class="dialog-actions">${ws?.role==='owner'?`<button type="button" class="primary" data-panel="project">${icon('plus',16)}สร้างโปรเจกต์</button>`:''}<button type="button" class="secondary" data-close>ปิด</button></div>`);
+      content('ย้ายงานเข้าโปรเจกต์', `<p class="form-help">${esc(task.title)}</p><p>ยังไม่มีโปรเจกต์ในพื้นที่ทำงานนี้</p>
+        <div class="dialog-actions">${ws?.role === 'owner' ? `<button type="button" class="primary" data-panel="project">${icon('plus', 16)}สร้างโปรเจกต์</button>` : ''}<button type="button" class="secondary" data-close>ปิด</button></div>`);
     } else {
       const selected = task.projectId ?? '';
-      const destinations = Object.fromEntries([['','ไม่ระบุโปรเจกต์'],...projects.map((p: Project)=>[p.id,p.name])]);
-      content('ย้ายงานเข้าโปรเจกต์',`<p class="form-help">${esc(task.title)}</p><form data-form="task-project-move" data-id="${esc(task.id)}">
-        <label class="field">โปรเจกต์<select name="projectId" autofocus>${options(destinations,selected)}</select></label>${footer('บันทึก')}
+      const destinations = Object.fromEntries([['', 'ไม่ระบุโปรเจกต์'], ...projects.map((p: Project) => [p.id, p.name])]);
+      content('ย้ายงานเข้าโปรเจกต์', `<p class="form-help">${esc(task.title)}</p><form data-form="task-project-move" data-id="${esc(task.id)}">
+        <label class="field">โปรเจกต์<select name="projectId" autofocus>${options(destinations, selected)}</select></label>${footer('บันทึก')}
       </form>`);
     }
-  } else if(type==='task-delete' && task){
+  } else if (type === 'task-delete' && task) {
     const descendants = countDescendants(task.id, context.state().tasks);
     const summary = descendants
       ? `งาน <strong>${esc(task.title)}</strong> และงานย่อย ${descendants} งาน รวมถึงความคิดเห็นและประวัติของงานเหล่านี้ จะถูกย้ายเข้าถังขยะพร้อมกัน`
       : `ยืนยันการย้ายงาน <strong>${esc(task.title)}</strong> เข้าถังขยะหรือไม่?`;
-    content('ย้ายงานเข้าถังขยะ',`<p>${summary}</p><p class="form-help">คุณสามารถกู้คืนงานได้จากหน้าถังขยะภายใน 30 วัน</p>
+    content('ย้ายงานเข้าถังขยะ', `<p>${summary}</p><p class="form-help">คุณสามารถกู้คืนงานได้จากหน้าถังขยะภายใน 30 วัน</p>
       <form data-form="task-delete" data-id="${esc(task.id)}">
         <p class="form-error" data-error role="alert"></p>
-        <div class="form-footer"><button type="button" class="secondary" data-close>ยกเลิก</button><button class="danger-btn" type="submit">${icon('trash-2',15)}ย้ายเข้าถังขยะ</button></div>
+        <div class="form-footer"><button type="button" class="secondary" data-close>ยกเลิก</button><button class="danger-btn" type="submit">${icon('trash-2', 15)}ย้ายเข้าถังขยะ</button></div>
       </form>`);
-  } else if(task){
-    const state=context.state();
-    const selected=state.taskFolderIds?.[task.id] ?? '';
-    const destinations=Object.fromEntries([['','ไม่มีโฟลเดอร์'],...(state.taskFolders ?? []).map(folder=>[folder.id,folder.name])]);
-    content('ย้ายงานเข้าโฟลเดอร์',`<p class="form-help">${esc(task.title)}</p><form data-form="task-folder-move" data-id="${esc(task.id)}">
-      <label class="field">โฟลเดอร์<select name="folderId" autofocus>${options(destinations,selected)}</select></label>${footer('บันทึก')}
+  } else if (task) {
+    const state = context.state();
+    const selected = state.taskFolderIds?.[task.id] ?? '';
+    const destinations = Object.fromEntries([['', 'ไม่มีโฟลเดอร์'], ...(state.taskFolders ?? []).map(folder => [folder.id, folder.name])]);
+    content('ย้ายงานเข้าโฟลเดอร์', `<p class="form-help">${esc(task.title)}</p><form data-form="task-folder-move" data-id="${esc(task.id)}">
+      <label class="field">โฟลเดอร์<select name="folderId" autofocus>${options(destinations, selected)}</select></label>${footer('บันทึก')}
     </form>`);
-  } else if(type==='project-delete' && targetProject){
+  } else if (type === 'project-delete' && targetProject) {
     projectDelete(targetProject.id);
   } else panel(type);
-  el.setAttribute('aria-label',el.querySelector('h2').textContent);
+  el.setAttribute('aria-label', el.querySelector('h2').textContent);
+  bindImagePreviews(el);
   el.showModal();
-  if(type==='project-delete' || type==='task-delete') el.querySelector<HTMLElement>('[data-close]')?.focus();
-  el.addEventListener('change',handlePlanFieldChange);
-  el.addEventListener('cancel',e=>{ if(el.dataset.saving) e.preventDefault(); });
-  el.addEventListener('close',()=>{el.remove(); if(modal===el)modal=null;});
-  el.addEventListener('click',async e=>{
-    if(el.dataset.saving)return;
-    if(e.target===el){const r=el.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)el.close();return;}
-    const b=(e.target as Element).closest('button');
-    if(!b)return;
-    const d=b.dataset;
-    if(b.form && b.type==='submit')return;
+  if (type === 'project-delete' || type === 'task-delete') el.querySelector<HTMLElement>('[data-close]')?.focus();
+  el.addEventListener('change', handlePlanFieldChange);
+  el.addEventListener('cancel', e => { if (el.dataset.saving) e.preventDefault(); });
+  el.addEventListener('close', () => { el.remove(); if (modal === el) modal = null; });
+  el.addEventListener('click', async e => {
+    if (el.dataset.saving) return;
+    if (e.target === el) { const r = el.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) el.close(); return; }
+    const b = (e.target as Element).closest('button');
+    if (!b) return;
+    const d = b.dataset;
+    if (b.form && b.type === 'submit') return;
     try {
-      if('close' in d){el.close();return;}
-      if('confirmFolderDelete' in d && folder){
-        content('ลบโฟลเดอร์',`<p>ลบโฟลเดอร์ <strong>${esc(folder.name)}</strong> หรือไม่? งานในโฟลเดอร์จะกลับไปอยู่ในรายการรวม</p>
+      if ('close' in d) { el.close(); return; }
+      if ('confirmFolderDelete' in d && folder) {
+        content('ลบโฟลเดอร์', `<p>ลบโฟลเดอร์ <strong>${esc(folder.name)}</strong> หรือไม่? งานในโฟลเดอร์จะกลับไปอยู่ในรายการรวม</p>
           <form data-form="task-folder-delete" data-id="${esc(folder.id)}">${footer('ลบโฟลเดอร์')}</form>`);
         el.querySelector<HTMLElement>('[data-close]')?.focus();
         return;
       }
-      if('openCreated' in d){await openCreated(b.form);return;}
-      if(d.person){
-        const person=context.state().people.find(p=>p.id===d.person);
-        if(!person || !context.workspace().memberIds.includes(person.id))return;
-        content('โปรไฟล์สมาชิก',`<div class="account-summary member-profile">${avatar(person)}<div><b>${esc(person.name)}</b></div></div>
-          <p class="team-description">${esc(person.bio || 'ยังไม่ได้เขียนแนะนำตัว')}</p><div class="dialog-actions"><button class="secondary" data-panel="members">กลับไปที่สมาชิก</button>${person.id===context.state().user.id && !context.state().user.demo?'<button class="primary" data-panel="profile">แก้ไขโปรไฟล์</button>':''}</div>`);
+      if ('openCreated' in d) {
+        el.dataset.saving = '1';
+        b.disabled = true;
+        errorLine(el, '');
+        try { await openCreated(b.form); }
+        finally { b.disabled = false; delete el.dataset.saving; setLoadingNotice(el); }
         return;
       }
-      if('copyCodes' in d){await copyText(el.querySelector<HTMLTextAreaElement>('#recovery-codes'));context.toast('คัดลอกรหัสกู้บัญชีแล้ว');return;}
-      if('saveCodes' in d){
-        const field=el.querySelector<HTMLTextAreaElement>('#recovery-codes');
-        const url=URL.createObjectURL(new Blob([field.value+'\n'],{type:'text/plain;charset=utf-8'}));
-        const download=document.createElement('a');download.href=url;download.download='meteam-recovery-codes.txt';
-        el.append(download);download.click();download.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);return;
-      }
-      if(d.panel){panel(d.panel);el.setAttribute('aria-label',el.querySelector('h2').textContent);el.querySelector<HTMLElement>(d.panel==='project-delete'?'[data-close]':'[autofocus]')?.focus();return;}
-      if(d.switch){context.switchWorkspace(d.switch);return;}
-      if('clear' in d){Object.assign(context.ui,{status:'',priority:'',metric:''});el.close();context.render();return;}
-      if(d.auth || 'logout' in d){await context.signedOut();return;}
-      if(d.setting||'alertSetting' in d){
-        if(el.dataset.saving) return;
-        el.dataset.saving='1';
-        try{
-          if(d.setting)await api('/api/settings','PATCH',{[d.setting]:d.value});
-          else await api('/api/reminders','PATCH',{enabled:!context.reminders().enabled});
-          await context.refresh();if(el.open){settings();el.querySelector<HTMLElement>(d.setting?'[data-setting="'+d.setting+'"][data-value="'+d.value+'"]':'[data-alert-setting]')?.focus();}context.toast('บันทึกการตั้งค่าแล้ว');
-        }finally{delete el.dataset.saving;}
+      if (d.person) {
+        const person = context.state().people.find(p => p.id === d.person);
+        if (!person || !context.workspace().memberIds.includes(person.id)) return;
+        content('โปรไฟล์สมาชิก', `<div class="account-summary member-profile">${avatar(person)}<div><b>${esc(person.name)}</b></div></div>
+          <p class="team-description">${esc(person.bio || 'ยังไม่ได้เขียนแนะนำตัว')}</p><div class="dialog-actions"><button class="secondary" data-panel="members">กลับไปที่สมาชิก</button>${person.id === context.state().user.id && !context.state().user.demo ? '<button class="primary" data-panel="profile">แก้ไขโปรไฟล์</button>' : ''}</div>`);
         return;
       }
-      if('invite' in d){
-        b.disabled=true;
-        const {token,expiresAt}=await api('/api/workspaces/'+context.workspace().id+'/invites','POST',{});
-        if(!el.open)return;
-        content('รหัสเชิญเข้ากลุ่ม',`<p class="form-help">ผู้ใช้รหัสจะเข้าถึงงานทั้งหมดในกลุ่ม ${esc(context.workspace().name)} รหัสใช้ได้หนึ่งครั้ง ถึง ${esc(new Date(expiresAt).toLocaleString('th-TH',{timeZone:'Asia/Bangkok'}))} น.</p><label class="field">รหัสเชิญ<input id="invite-code" readonly value="${esc(token)}"></label><div class="dialog-actions"><button class="primary" data-copy>${icon('copy',16)}คัดลอกรหัส</button></div><p class="form-error" data-error role="alert"></p>`);return;
+      if ('copyCodes' in d) { await copyText(el.querySelector<HTMLTextAreaElement>('#recovery-codes')); context.toast('คัดลอกรหัสกู้บัญชีแล้ว'); return; }
+      if ('saveCodes' in d) {
+        const field = el.querySelector<HTMLTextAreaElement>('#recovery-codes');
+        const url = URL.createObjectURL(new Blob([field.value + '\n'], { type: 'text/plain;charset=utf-8' }));
+        const download = document.createElement('a'); download.href = url; download.download = 'meteam-recovery-codes.txt';
+        el.append(download); download.click(); download.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); return;
       }
-      if('copy' in d){
+      if (d.panel) { panel(d.panel); el.setAttribute('aria-label', el.querySelector('h2').textContent); el.querySelector<HTMLElement>(d.panel === 'project-delete' ? '[data-close]' : '[autofocus]')?.focus(); return; }
+      if (d.switch) { context.switchWorkspace(d.switch); return; }
+      if ('clear' in d) { Object.assign(context.ui, { status: '', priority: '', metric: '' }); el.close(); context.render(); return; }
+      if (d.auth || 'logout' in d) { await context.signedOut(); return; }
+      if (d.setting || 'alertSetting' in d) {
+        if (el.dataset.saving) return;
+        el.dataset.saving = '1';
+        setLoadingNotice(el, 'กำลังบันทึกการตั้งค่า…');
+        try {
+          if (d.setting) await api('/api/settings', 'PATCH', { [d.setting]: d.value });
+          else await api('/api/reminders', 'PATCH', { enabled: !context.reminders().enabled });
+          await context.refresh(); if (el.open) { settings(); el.querySelector<HTMLElement>(d.setting ? '[data-setting="' + d.setting + '"][data-value="' + d.value + '"]' : '[data-alert-setting]')?.focus(); } context.toast('บันทึกการตั้งค่าแล้ว');
+        } finally { delete el.dataset.saving; setLoadingNotice(el); }
+        return;
+      }
+      if ('invite' in d) {
+        b.disabled = true;
+        el.dataset.saving = '1';
+        setLoadingNotice(el, 'กำลังสร้างรหัสเชิญ…');
+        try {
+          const { token, expiresAt } = await api('/api/workspaces/' + context.workspace().id + '/invites', 'POST', {});
+          if (!el.open) return;
+          content('รหัสเชิญเข้ากลุ่ม', `<p class="form-help">ผู้ใช้รหัสจะเข้าถึงงานทั้งหมดในกลุ่ม ${esc(context.workspace().name)} รหัสใช้ได้หนึ่งครั้ง ถึง ${esc(new Date(expiresAt).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }))} น.</p><label class="field">รหัสเชิญ<input id="invite-code" readonly value="${esc(token)}"></label><div class="dialog-actions"><button class="primary" data-copy>${icon('copy', 16)}คัดลอกรหัส</button></div><p class="form-error" data-error role="alert"></p>`);
+        } finally { delete el.dataset.saving; setLoadingNotice(el); }
+        return;
+      }
+      if ('copy' in d) {
         await copyText(el.querySelector<HTMLInputElement>('#invite-code'));
-        context.toast('คัดลอกรหัสเชิญแล้ว');return;
+        context.toast('คัดลอกรหัสเชิญแล้ว'); return;
       }
-      if(d.remove){
-        const person=context.state().people.find(p=>p.id===d.remove);
-        content('นำสมาชิกออกจากกลุ่ม',`<p>ยืนยันการนำ ${esc(person?.name)} ออกจาก ${esc(context.workspace().name)}? สมาชิกจะเสียสิทธิ์เข้าถึงงานของกลุ่มทันที</p><form data-form="remove"><input type="hidden" name="userId" value="${esc(d.remove)}">${footer('นำออกจากกลุ่ม')}</form>`);
+      if (d.editWorkspace) {
+        const target = context.state().workspaces.find((w: Workspace) => w.id === d.editWorkspace);
+        if (!target || context.state().user.demo || target.role !== 'owner') return;
+        context.switchWorkspace(target.id);
+        showDialog(target.type === 'group' ? 'team-settings' : 'workspace-logo');
+        return;
       }
-    } catch(error){b.disabled=false;errorLine(el,error.message);}
+      if (d.deleteWorkspace) { workspaceDelete(d.deleteWorkspace); return; }
+      if (d.backWorkspaces) {
+        workspaces();
+        el.querySelector<HTMLElement>(`[data-delete-workspace="${CSS.escape(d.backWorkspaces)}"]`)?.focus();
+        return;
+      }
+      if (d.remove) {
+        const person = context.state().people.find(p => p.id === d.remove);
+        content('นำสมาชิกออกจากกลุ่ม', `<p>ยืนยันการนำ ${esc(person?.name)} ออกจาก ${esc(context.workspace().name)}? สมาชิกจะเสียสิทธิ์เข้าถึงงานของกลุ่มทันที</p><form data-form="remove"><input type="hidden" name="userId" value="${esc(d.remove)}">${footer('นำออกจากกลุ่ม')}</form>`);
+      }
+    } catch (error) { b.disabled = false; errorLine(el, error.message); }
   });
-  el.addEventListener('submit',async e=>{
+  el.addEventListener('submit', async e => {
     e.preventDefault();
-    if(el.dataset.saving)return;
-    const f=e.target as HTMLFormElement, data=Object.fromEntries(new FormData(f));
-    el.dataset.saving='1';f.inert=true;f.setAttribute('aria-busy','true');errorLine(el,'');
-    const button=f.querySelector<HTMLButtonElement>('[type="submit"]');button.disabled=true;
-    try{
+    if (el.dataset.saving) return;
+    const f = e.target as HTMLFormElement, data = Object.fromEntries(new FormData(f));
+    el.dataset.saving = '1'; f.inert = true; f.setAttribute('aria-busy', 'true'); errorLine(el, '');
+    const button = f.querySelector<HTMLButtonElement>('[type="submit"]'); button.disabled = true;
+    const closeButton = el.querySelector<HTMLButtonElement>('.dialog-head [data-close]'); closeButton.disabled = true;
+    setLoadingNotice(el, f.dataset.deleted ? 'กำลังโหลดข้อมูลล่าสุด…' : f.dataset.createdId ? 'กำลังบันทึกรูป…' : formLoadingLabels[f.dataset.form] ?? 'กำลังบันทึกข้อมูล…');
+    try {
       await validateImageSelection(f);
-      switch(f.dataset.form){
+      switch (f.dataset.form) {
+        case 'workspace-delete': {
+          if (!f.dataset.deleted) {
+            try {
+              await api('/api/workspaces/' + encodeURIComponent(f.dataset.id), 'DELETE');
+              f.dataset.deleted = '1';
+            } catch (error) {
+              if (!(error instanceof ApiError) || error.status !== 404) throw error;
+              f.dataset.deleted = 'missing';
+            }
+          }
+          setLoadingNotice(el, 'กำลังโหลดข้อมูลล่าสุด…');
+          try { await context.refresh(); }
+          catch {
+            button.textContent = 'โหลดรายการอีกครั้ง';
+            throw new Error('ลบพื้นที่ทำงานแล้ว แต่โหลดรายการล่าสุดไม่ได้ กรุณาลองโหลดรายการอีกครั้ง');
+          }
+          if (el.open) {
+            workspaces();
+            el.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
+          }
+          context.toast(f.dataset.deleted === 'missing' ? 'ไม่พบพื้นที่ทำงานนี้ในรายการแล้ว' : 'ลบพื้นที่ทำงานแล้ว');
+          break;
+        }
         case 'project-member':
-          if(data.action==='remove' && !window.confirm('นำสมาชิกออกจากโปรเจกต์และจากงานที่มอบหมายให้คนนี้หรือไม่?')) break;
-          await api('/api/projects/'+encodeURIComponent(f.dataset.id)+'/members','PATCH',data);
+          if (data.action === 'remove' && !window.confirm('นำสมาชิกออกจากโปรเจกต์และจากงานที่มอบหมายให้คนนี้หรือไม่?')) break;
+          await api('/api/projects/' + encodeURIComponent(f.dataset.id) + '/members', 'PATCH', data);
           await context.refresh();
-          if(el.open)panel('project-members');
-          context.toast(data.action==='add'?'เพิ่มสมาชิกโปรเจกต์แล้ว':'นำสมาชิกออกจากโปรเจกต์แล้ว');
+          if (el.open) panel('project-members');
+          context.toast(data.action === 'add' ? 'เพิ่มสมาชิกโปรเจกต์แล้ว' : 'นำสมาชิกออกจากโปรเจกต์แล้ว');
           break;
         case 'project-move-preview': {
-          const destination:Workspace = context.state().workspaces.find(w=>w.id===data.destinationId);
-          const {review,tasks,subtasks,removedAssignees,removedAssignments,revokedShares} = await api<{
-            review:string;tasks:number;subtasks:number;removedAssignees:string[];removedAssignments:number;revokedShares:number
-          }>('/api/projects/'+encodeURIComponent(f.dataset.id)+'/move','POST',data);
+          const destination: Workspace = context.state().workspaces.find(w => w.id === data.destinationId);
+          const { review, tasks, subtasks, removedAssignees, removedAssignments, revokedShares } = await api<{
+            review: string; tasks: number; subtasks: number; removedAssignees: string[]; removedAssignments: number; revokedShares: number
+          }>('/api/projects/' + encodeURIComponent(f.dataset.id) + '/move', 'POST', data);
           if (!el.open) return;
-          content('ยืนยันย้ายโปรเจกต์',`<form data-form="project-move-confirm" data-id="${esc(f.dataset.id)}">
+          content('ยืนยันย้ายโปรเจกต์', `<form data-form="project-move-confirm" data-id="${esc(f.dataset.id)}">
             <input type="hidden" name="destinationId" value="${esc(destination.id)}"><input type="hidden" name="review" value="${esc(review)}">
             <p>ย้ายไป <strong>${esc(destination.name)}</strong> พร้อมงานหลัก ${tasks} งาน งานย่อย ${subtasks} งาน และเช็กลิสต์ทั้งหมด</p>
             <p class="form-help">สมาชิกพื้นที่ปลายทางจะเข้าถึงโปรเจกต์นี้ตามสิทธิ์ของพื้นที่</p>
             ${removedAssignments ? `<p class="form-help">นำผู้รับผิดชอบที่อยู่นอกพื้นที่ปลายทางออกจากงาน ${removedAssignments} การมอบหมาย${removedAssignees.length ? ` (${esc(removedAssignees.join(', '))})` : ''}</p>` : ''}
             ${revokedShares ? `<p class="form-help">ยกเลิกสิทธิ์แชร์และคำเชิญเดิมรวม ${revokedShares} รายการ</p>` : ''}
             ${footer('ยืนยันการย้าย')}<button type="button" class="text-btn" data-panel="project-move">เลือกพื้นที่อีกครั้ง</button></form>`);
-          el.setAttribute('aria-label','ยืนยันย้ายโปรเจกต์');
+          el.setAttribute('aria-label', 'ยืนยันย้ายโปรเจกต์');
           el.querySelector<HTMLElement>('[data-close]')?.focus();
           break;
         }
         case 'project-move-confirm': {
-          const projectId=f.dataset.id;
-          await api('/api/projects/'+encodeURIComponent(projectId)+'/move','POST',data);
+          const projectId = f.dataset.id;
+          await api('/api/projects/' + encodeURIComponent(projectId) + '/move', 'POST', data);
           await context.refresh();
           context.switchWorkspace(data.destinationId);
-          context.navigate('project',projectId);
+          context.navigate('project', projectId);
           context.toast('ย้ายโปรเจกต์แล้ว');
           break;
         }
@@ -437,69 +514,69 @@ export function showDialog(type, itemId?: string) {
           const projectId = f.dataset.id;
           const hadTasks = Number(f.dataset.taskCount) > 0;
           if (!f.dataset.deleted) {
-            await api('/api/projects/'+encodeURIComponent(projectId),'DELETE');
-            f.dataset.deleted='1';
+            await api('/api/projects/' + encodeURIComponent(projectId), 'DELETE');
+            f.dataset.deleted = '1';
           }
           await context.refresh();
-          if(el.open)el.close();
+          if (el.open) el.close();
           context.toast(hadTasks ? 'ลบโปรเจกต์แล้ว งานในโปรเจกต์ย้ายไปรายการรวม' : 'ลบโปรเจกต์แล้ว');
           break;
         }
         case 'task-folder-create': {
           if (!f.dataset.createdId) {
-            const result=await api<{id:string}>('/api/task-folders','POST',data);
-            f.dataset.createdId=result.id;
+            const result = await api<{ id: string }>('/api/task-folders', 'POST', data);
+            f.dataset.createdId = result.id;
           }
           await context.refresh();
-          if(el.open){el.close();context.selectTaskFolder(f.dataset.createdId);}
+          if (el.open) { el.close(); context.selectTaskFolder(f.dataset.createdId); }
           context.toast('สร้างโฟลเดอร์แล้ว');
           break;
         }
         case 'task-folder-move':
-          await api('/api/tasks/'+encodeURIComponent(f.dataset.id)+'/folder','PATCH',{folderId:data.folderId || null});
-          await context.refresh();el.close();context.toast(data.folderId?'ย้ายงานเข้าโฟลเดอร์แล้ว':'นำงานออกจากโฟลเดอร์แล้ว');break;
+          await api('/api/tasks/' + encodeURIComponent(f.dataset.id) + '/folder', 'PATCH', { folderId: data.folderId || null });
+          await context.refresh(); el.close(); context.toast(data.folderId ? 'ย้ายงานเข้าโฟลเดอร์แล้ว' : 'นำงานออกจากโฟลเดอร์แล้ว'); break;
         case 'task-project-move': {
           const current = context.state().tasks.find((item: Task) => item.id === f.dataset.id);
           if (!current) throw new Error('ไม่พบงานนี้แล้ว กรุณาลองอีกครั้ง');
-          await api('/api/tasks/'+encodeURIComponent(current.id),'PATCH',{version:current.version,projectId:data.projectId || null});
+          await api('/api/tasks/' + encodeURIComponent(current.id), 'PATCH', { version: current.version, projectId: data.projectId || null });
           await context.refresh();
-          if(el.open)el.close();
-          context.toast(data.projectId?'ย้ายงานเข้าโปรเจกต์แล้ว':'นำงานออกจากโปรเจกต์แล้ว');
+          if (el.open) el.close();
+          context.toast(data.projectId ? 'ย้ายงานเข้าโปรเจกต์แล้ว' : 'นำงานออกจากโปรเจกต์แล้ว');
           break;
         }
         case 'task-delete': {
           if (!f.dataset.deleted) {
             const current = context.state().tasks.find((item: Task) => item.id === f.dataset.id);
             if (!current) throw new Error('ไม่พบงานนี้แล้ว กรุณาลองอีกครั้ง');
-            await api('/api/tasks/'+encodeURIComponent(current.id),'DELETE',{version:current.version});
-            f.dataset.deleted='1';
+            await api('/api/tasks/' + encodeURIComponent(current.id), 'DELETE', { version: current.version });
+            f.dataset.deleted = '1';
           }
           await context.refresh();
-          if(el.open)el.close();
+          if (el.open) el.close();
           context.toast('ย้ายงานเข้าถังขยะแล้ว');
           break;
         }
         case 'task-folder-rename':
-          await api('/api/task-folders/'+encodeURIComponent(f.dataset.id),'PATCH',{name:data.name});
-          await context.refresh();el.close();context.toast('เปลี่ยนชื่อโฟลเดอร์แล้ว');break;
+          await api('/api/task-folders/' + encodeURIComponent(f.dataset.id), 'PATCH', { name: data.name });
+          await context.refresh(); el.close(); context.toast('เปลี่ยนชื่อโฟลเดอร์แล้ว'); break;
         case 'task-folder-delete':
           if (!f.dataset.deleted) {
-            await api('/api/task-folders/'+encodeURIComponent(f.dataset.id),'DELETE');
-            f.dataset.deleted='1';
+            await api('/api/task-folders/' + encodeURIComponent(f.dataset.id), 'DELETE');
+            f.dataset.deleted = '1';
           }
-          await context.refresh();el.close();context.toast('ลบโฟลเดอร์แล้ว งานกลับไปอยู่ในรายการรวม');break;
+          await context.refresh(); el.close(); context.toast('ลบโฟลเดอร์แล้ว งานกลับไปอยู่ในรายการรวม'); break;
         case 'task-board-column-delete':
           if (!f.dataset.deleted) {
-            await api('/api/tasks/'+encodeURIComponent(f.dataset.id)+'/board','PATCH',{action:'delete',columnId:f.dataset.columnId,destinationId:data.destinationId});
-            f.dataset.deleted='1';
+            await api('/api/tasks/' + encodeURIComponent(f.dataset.id) + '/board', 'PATCH', { action: 'delete', columnId: f.dataset.columnId, destinationId: data.destinationId });
+            f.dataset.deleted = '1';
           }
-          await context.refresh();el.close();context.toast('ลบคอลัมน์แล้ว');break;
+          await context.refresh(); el.close(); context.toast('ลบคอลัมน์แล้ว'); break;
         case 'filters':
-          Object.assign(context.ui,{status:data.status,priority:data.priority,metric:''});el.close();context.render();break;
+          Object.assign(context.ui, { status: data.status, priority: data.priority, metric: '' }); el.close(); context.render(); break;
         case 'join': {
-          const result=await api('/api/join','POST',data);
+          const result = await api('/api/join', 'POST', data);
           await context.refresh();
-          if(result.taskId){
+          if (result.taskId) {
             context.openSharedBoard(result.taskId);
             context.toast('เข้าร่วมงานแล้ว');
           } else context.switchWorkspace(result.id);
@@ -507,36 +584,45 @@ export function showDialog(type, itemId?: string) {
         }
         case 'workspace':
         case 'team':
-        case 'project': await createWithImage(f,data);break;
+        case 'project': await createWithImage(f, data); break;
         case 'workspace-logo':
-          await saveEntityImage('workspaces',f.dataset.id,f);
-          await context.refresh();if(el.open)members();context.toast('บันทึกรูปพื้นที่ทำงานแล้ว');break;
+          await saveEntityImage('workspaces', f.dataset.id, f);
+          await context.refresh(); if (el.open) members(); context.toast('บันทึกรูปพื้นที่ทำงานแล้ว'); break;
         case 'project-plan':
-          await updateWithImage(f,'projects',f.dataset.id,'/api/projects/'+f.dataset.id,'แผนโปรเจกต์');
-          await context.refresh();el.close();context.toast('บันทึกโปรเจกต์แล้ว');break;
+          await updateWithImage(f, 'projects', f.dataset.id, '/api/projects/' + f.dataset.id, 'แผนโปรเจกต์');
+          await context.refresh(); el.close(); context.toast('บันทึกโปรเจกต์แล้ว'); break;
         case 'team-settings':
-          await updateWithImage(f,'workspaces',f.dataset.id,'/api/workspaces/'+f.dataset.id,'ข้อมูลทีม');
-          await context.refresh();if(el.open)members();context.toast('บันทึกข้อมูลทีมแล้ว');break;
+          await updateWithImage(f, 'workspaces', f.dataset.id, '/api/workspaces/' + f.dataset.id, 'ข้อมูลทีม');
+          await context.refresh(); if (el.open) members(); context.toast('บันทึกข้อมูลทีมแล้ว'); break;
         case 'leave':
-          await api('/api/workspaces/'+f.dataset.id+'/leave','POST',{});
-          await context.refresh();el.close();context.toast('ออกจากทีมแล้ว');break;
+          await api('/api/workspaces/' + f.dataset.id + '/leave', 'POST', {});
+          await context.refresh(); el.close(); context.toast('ออกจากทีมแล้ว'); break;
         case 'profile':
-          await updateWithImage(f,'users',context.state().user.id,'/api/profile','ข้อมูลโปรไฟล์');
-          await context.refresh();if(el.open)account();context.toast('บันทึกโปรไฟล์แล้ว');break;
+          await updateWithImage(f, 'users', context.state().user.id, '/api/profile', 'ข้อมูลโปรไฟล์');
+          await context.refresh(); if (el.open) account(); context.toast('บันทึกโปรไฟล์แล้ว'); break;
         case 'password': {
-          if(data.password!==data.confirmation)throw new Error('รหัสผ่านใหม่ทั้งสองช่องไม่ตรงกัน');
-          const result=await api('/api/profile/password','POST',{currentPassword:data.currentPassword,password:data.password});
-          if(el.open)recoveryResult(result.recoveryCodes,true);
+          if (data.password !== data.confirmation) throw new Error('รหัสผ่านใหม่ทั้งสองช่องไม่ตรงกัน');
+          const result = await api('/api/profile/password', 'POST', { currentPassword: data.currentPassword, password: data.password });
+          if (el.open) recoveryResult(result.recoveryCodes, true);
           break;
         }
         case 'recovery': {
-          const {codes}=await api('/api/profile/recovery-codes','POST',{password:data.currentPassword});
-          if(el.open)recoveryResult(codes,false);
+          const { codes } = await api('/api/profile/recovery-codes', 'POST', { password: data.currentPassword });
+          if (el.open) recoveryResult(codes, false);
           break;
         }
         case 'remove':
-          await api('/api/workspaces/'+context.workspace().id+'/remove-member','POST',data);await context.refresh();members();context.toast('นำสมาชิกออกแล้ว');break;
+          await api('/api/workspaces/' + context.workspace().id + '/remove-member', 'POST', data); await context.refresh(); members(); context.toast('นำสมาชิกออกแล้ว'); break;
       }
-    }catch(error){errorLine(el,error.message);}finally{button.disabled=false;delete el.dataset.saving;f.inert=false;f.removeAttribute('aria-busy');}
+    } catch (error) { errorLine(el, error.message); }
+    finally {
+      setLoadingNotice(el);
+      delete el.dataset.saving;
+      f.inert = false;
+      f.removeAttribute('aria-busy');
+      button.disabled = false;
+      closeButton.disabled = false;
+      if (el.open && f.isConnected && !el.contains(document.activeElement)) button.focus({ preventScroll: true });
+    }
   });
 }
