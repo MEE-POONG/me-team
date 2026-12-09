@@ -72,18 +72,19 @@ export async function requestPasswordReset(store:Store,value:unknown,mail:MailSe
   const reference = `${randomBytes(3).toString('hex')}-${randomBytes(3).toString('hex')}`.toUpperCase();
   const code = String(randomInt(100_000_000)).padStart(8,'0');
   const codeHash = await hashPassword(code);
-  const now = Date.now();
+  const now = new Date();
   const requests = resetRequests(store);
   const key = {_id:digest(email)};
   const challenge:ResetChallenge = {reference,codeHash,accountKey:accountKey(account),
-    attempts:0,deliveryPending:true,resendAt:new Date(now+resendInterval),expiresAt:new Date(now+resetLifetime)};
-  const {challenge:current} = await requests.findOneAndUpdate(key,[{$set:{challenge:{$cond:[
-    {$and:[{$gt:['$challenge.resendAt',new Date(now)]},{$eq:['$challenge.accountKey',challenge.accountKey]}]},
+    attempts:0,deliveryPending:true,resendAt:new Date(now.getTime()+resendInterval),expiresAt:new Date(now.getTime()+resetLifetime)};
+  const previous = (await requests.findOneAndUpdate(key,[{$set:{challenge:{$cond:[
+    {$and:[{$gt:['$challenge.resendAt',now]},{$eq:['$challenge.accountKey',challenge.accountKey]}]},
     '$challenge',{$literal:challenge}
-  ]}}}],{upsert:true,returnDocument:'after',projection:{'challenge.reference':1,'challenge.deliveryPending':1}});
-  if (current.reference !== reference) {
-    if (current.deliveryPending) throw new ApiError(409,'ระบบกำลังส่งรหัสไปยังอีเมลนี้ กรุณารอสักครู่แล้วลองอีกครั้ง');
-    return {ok:true,emailAvailable:true,reference:current.reference};
+  ]}}}],{upsert:true,returnDocument:'before'}))?.challenge;
+  const sameAccount = previous?.accountKey === challenge.accountKey;
+  if (sameAccount && previous.resendAt > now) {
+    if (previous.deliveryPending) throw new ApiError(409,'ระบบกำลังส่งรหัสไปยังอีเมลนี้ กรุณารอสักครู่แล้วลองอีกครั้ง');
+    return {ok:true,emailAvailable:true,reference:previous.reference};
   }
 
   const active = {...key,'challenge.reference':reference};
@@ -91,7 +92,11 @@ export async function requestPasswordReset(store:Store,value:unknown,mail:MailSe
     await sendPasswordResetCode(mail,email,reference,code);
   } catch {
     console.error('MeTeam password recovery email delivery failed');
-    await requests.deleteOne(active);
+    if (sameAccount && !previous.deliveryPending && previous.expiresAt > new Date()) {
+      await requests.updateOne(active,{$set:{challenge:previous}});
+    } else {
+      await requests.deleteOne(active);
+    }
     throw new ApiError(502,'ส่งอีเมลตั้งรหัสผ่านใหม่ไม่สำเร็จ กรุณาลองอีกครั้งหรือใช้รหัสกู้คืน');
   }
   const {matchedCount} = await requests.updateOne(active,{$unset:{'challenge.deliveryPending':''}});
