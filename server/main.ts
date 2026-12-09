@@ -1,10 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { atomic, rows, type Store } from './mongo.ts';
 import { currentUser, startSession, signOut, authenticate, createAccount, registrationCredentials, checkRegistrationAvailability, invite, joinGroup, removeMember, leaveTeam, editProfile, changePassword } from './accounts.ts';
 import { createWorkspace, editTeam, createProject, editProject, editProjectMember, createTask, editTask, editTaskBoard, editChecklist, deleteTask, restoreTask, addComment, taskDetails, undoField, getTask, deleteProject } from './tasks.ts';
 import { createTaskFolder, deleteTaskFolder, renameTaskFolder, setTaskFolder } from './task-folders.ts';
 import { moveProject } from './project-move.ts';
-import { ApiError, choice } from './tasks.ts';
+import { ApiError, choice, stringField } from './tasks.ts';
 import { getState } from './state.ts';
 import { createDemo } from './seed.ts';
 import { getReminders, updateReminders } from './reminders.ts';
@@ -181,6 +182,18 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
         return json(res, 200, { received: true });
       }
       if (method !== 'GET') checkOrigin(req);
+      if (method === 'POST' && path === '/api/feedback') {
+        const user = await currentUser(store, req);
+        if (!user) throw new ApiError(401, 'กรุณาเข้าสู่ระบบ');
+        if (user.demo) throw new ApiError(403, 'กรุณาเข้าสู่ระบบด้วยบัญชีจริงเพื่อส่งข้อเสนอแนะ');
+        throttle(req, `${path}/${user.id}`, 10);
+        const body = await readJson(req);
+        const subject = stringField(body.subject, 'หัวข้อ', 120, true);
+        const message = stringField(body.message, 'รายละเอียด', 4000, true);
+        const id = randomUUID();
+        await rows(store, 'feedback').insertOne({ _id: id, accountId: user.id, subject, message, createdAt: new Date().toISOString() });
+        return json(res, 201, { id });
+      }
       const checkout = method === 'POST' && path === '/api/billing/checkout';
       if (checkout || (method === 'GET' && path === '/api/billing')) {
         const user = await currentUser(store, req);

@@ -33,7 +33,8 @@ const indexes:Record<string,IndexDescription[]> = {
   history_changes:[{key:{eventId:1,field:1},unique:true}], task_transitions:[],
   reminder_settings:[],reminder_reads:[{key:{userId:1,taskId:1}}],
   comment_images:[],image_cleanup:[],me_team_migrations:[],
-  billing_orders:[{key:{sessionId:1},unique:true,sparse:true}]
+  billing_orders:[{key:{sessionId:1},unique:true,sparse:true}],
+  feedback:[{key:{createdAt:-1,_id:-1}}]
 };
 
 export async function openMongo(uri:string) {

@@ -14,6 +14,7 @@ const formLoadingLabels: Record<string, string> = {
   'task-folder-create': 'กำลังสร้างโฟลเดอร์…', 'workspace-delete': 'กำลังลบพื้นที่ทำงาน…',
   'project-delete': 'กำลังลบโปรเจกต์…', 'task-delete': 'กำลังย้ายงานเข้าถังขยะ…',
   'task-folder-delete': 'กำลังลบโฟลเดอร์…', 'task-board-column-delete': 'กำลังลบคอลัมน์…',
+  feedback: 'กำลังส่งข้อเสนอแนะ…',
 };
 export function setupDialogs(value) { context = value; }
 export function closeDialog() { if (modal?.open) modal.close(); }
@@ -206,6 +207,15 @@ function panel(type, returned?: BillingReturn) {
   const user = context.state().user;
   if (type === 'account') return account();
   if (type === 'settings') return settings();
+  if (type === 'feedback') {
+    if (user.demo) return account();
+    return content('ส่งข้อเสนอแนะ', `<p class="form-help">เสนอฟีเจอร์ แจ้งปัญหา หรือบอกสิ่งที่อยากให้ทีมพัฒนาปรับปรุง</p>
+    <form data-form="feedback">
+      ${input('หัวข้อ', 'subject', 'required maxlength="120" autofocus')}
+      <label class="field">รายละเอียด<textarea name="message" rows="5" maxlength="4000" required></textarea></label>
+      ${footer('ส่งข้อเสนอแนะ')}
+    </form>`);
+  }
   if (type === 'billing') {
     if (user.demo) return account();
     content('แพ็กเกจและโควตาโปรเจกต์', billingMarkup);
@@ -287,7 +297,7 @@ function panel(type, returned?: BillingReturn) {
   if (type === 'filters') return content('ตัวกรองงาน', `<form data-form="filters"><label class="field">สถานะ<select name="status">${options({ '': 'ทุกสถานะ', ...statusLabel }, ui.status)}</select></label><label class="field">ความสำคัญ<select name="priority">${options({ '': 'ทุกระดับ', ...priorityLabel }, ui.priority)}</select></label><div class="form-footer"><button type="button" class="secondary" data-clear>ล้างตัวกรอง</button><button class="primary" type="submit">แสดงงาน</button></div></form>`);
 }
 export function showDialog(type, itemId?: string, returned?: BillingReturn) {
-  if (!['account', 'settings', 'billing', 'workspaces', 'workspace', 'team', 'team-settings', 'profile', 'project', 'project-plan', 'project-delete', 'join', 'filters', 'members', 'task-folder-create', 'task-folder-move', 'task-folder-manage', 'task-project-move', 'task-delete', 'task-board-column-delete'].includes(type)) return;
+  if (!['account', 'settings', 'billing', 'feedback', 'workspaces', 'workspace', 'team', 'team-settings', 'profile', 'project', 'project-plan', 'project-delete', 'join', 'filters', 'members', 'task-folder-create', 'task-folder-move', 'task-folder-manage', 'task-project-move', 'task-delete', 'task-board-column-delete'].includes(type)) return;
   const targetProject = type === 'project-delete' ? findOwnedProject(itemId ?? context.ui.projectId)
     : type === 'project-plan' ? findOwnedProject(context.ui.projectId) : null;
   if ((type === 'project-delete' || type === 'project-plan') && !targetProject) return;
@@ -365,7 +375,15 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
   if (type === 'project-delete' || type === 'task-delete') el.querySelector<HTMLElement>('[data-close]')?.focus();
   el.addEventListener('change', handlePlanFieldChange);
   el.addEventListener('cancel', e => { if (el.dataset.saving) e.preventDefault(); });
-  el.addEventListener('close', () => { el.remove(); returned?.clear(); if (modal === el) modal = null; });
+  el.addEventListener('close', () => {
+    el.remove();
+    returned?.clear();
+    if (modal !== el) return;
+    modal = null;
+    if (type === 'feedback' && document.activeElement === document.body) {
+      document.querySelector<HTMLElement>('[data-action="feedback"]')?.focus({ preventScroll: true });
+    }
+  });
   el.addEventListener('click', async e => {
     if (el.dataset.saving) return;
     if (e.target === el) { const r = el.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) el.close(); return; }
@@ -463,6 +481,9 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
     try {
       await validateImageSelection(f);
       switch (f.dataset.form) {
+        case 'feedback':
+          await api('/api/feedback', 'POST', { subject: data.subject, message: data.message });
+          el.close(); context.toast('ส่งข้อเสนอแนะถึงทีมพัฒนาแล้ว'); break;
         case 'workspace-delete': {
           if (!f.dataset.deleted) {
             try {

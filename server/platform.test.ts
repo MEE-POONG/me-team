@@ -54,6 +54,26 @@ async function fixture(t, getShareMail?:()=>TaskShareMail | null) {
   };
 }
 
+test('feedback accepts valid submissions from real accounts and has no member read route', async t => {
+  const createClient = await fixture(t);
+  const anonymous = createClient(), demo = createClient(), member = createClient();
+  const suggestion = { subject: 'เพิ่มมุมมองงาน', message: 'อยากเลือกดูงานตามสัปดาห์\nและบันทึกตัวกรองไว้ได้' };
+  await anonymous.call('POST', 'feedback', suggestion, 401);
+  await demo.call('POST', 'demo');
+  await demo.call('POST', 'feedback', suggestion, 403);
+  const account = await member.register('suggestion@example.test');
+  await member.call('POST', 'feedback', { ...suggestion, subject: ' ' }, 400);
+  await member.call('POST', 'feedback', { ...suggestion, message: 'x'.repeat(4001) }, 400);
+  const { id } = await member.call('POST', 'feedback', { ...suggestion, accountId: 'different-account' }, 201);
+  const saved = await rows(member.store, 'feedback').findOne({ _id: id });
+  assert.ok(saved);
+  const { createdAt, ...content } = saved;
+  assert.deepEqual(content, { _id: id, accountId: account.id, ...suggestion });
+  assert.equal(new Date(createdAt).toISOString(), createdAt);
+  assert.equal(await rows(member.store, 'feedback').countDocuments(), 1);
+  await member.call('GET', 'feedback', undefined, 404);
+});
+
 test('free project slots are account-wide, race-safe and unaffected by joining another owner', async t => {
   const createClient = await fixture(t);
   const free = createClient(), paid = createClient();

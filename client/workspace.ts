@@ -131,7 +131,8 @@ export function mountWorkspace(app: HTMLElement): () => void {
     return `<header class="topbar"><button class="mobile-menu icon-btn" data-action="menu" aria-label="เปิดเมนู" aria-expanded="${ui.menu}">${icon('menu')}</button>
     <div class="breadcrumbs">${navigation}</div>
     <div class="top-actions">${boardTask() || ['overview', 'mine', 'tasks', 'project'].includes(ui.page) ? '' : taskSearch()}
-    <button class="notify icon-btn" data-page="inbox" aria-label="การแจ้งเตือน ${count} รายการที่ยังไม่อ่าน">${icon('bell', 19)}${count ? '<i></i>' : ''}</button></div></header>`;
+    <button class="notify icon-btn" data-page="inbox" aria-label="การแจ้งเตือน ${count} รายการที่ยังไม่อ่าน">${icon('bell', 19)}${count ? '<i></i>' : ''}</button>
+    ${state.user.demo ? '' : `<button type="button" class="icon-btn" data-action="feedback" aria-label="ส่งข้อเสนอแนะ" aria-haspopup="dialog" title="ส่งข้อเสนอแนะ">${icon('message-square', 19)}</button>`}</div></header>`;
   }
   function taskSearch(inList = false) {
     return `<label class="global-search${inList ? ' task-list-search' : ''}">${icon('search', 16)}<input id="global-search" value="${esc(ui.query)}" placeholder="ค้นหางาน..." aria-label="${ui.page === 'project' ? 'ค้นหางานในโปรเจกต์' : 'ค้นหางาน'}"><kbd>Ctrl K</kbd></label>`;
