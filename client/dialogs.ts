@@ -424,7 +424,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
       if (d.panel) { panel(d.panel); el.setAttribute('aria-label', el.querySelector('h2').textContent); el.querySelector<HTMLElement>(['project-delete', 'billing'].includes(d.panel) ? '[data-close]' : '[autofocus]')?.focus(); return; }
       if (d.switch) { context.switchWorkspace(d.switch); return; }
       if ('clear' in d) { Object.assign(context.ui, { status: '', priority: '', metric: '' }); el.close(); context.render(); return; }
-      if (d.auth || 'logout' in d) { await context.signedOut(); return; }
+      if (d.auth || 'logout' in d) { await context.signedOut({ goHome: 'logout' in d }); return; }
       if (d.setting || 'alertSetting' in d) {
         if (el.dataset.saving) return;
         el.dataset.saving = '1';

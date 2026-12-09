@@ -603,9 +603,10 @@ export function mountWorkspace(app: HTMLElement): () => void {
     showAuth(app, enter, { resetToken, forgotPassword, inviteToken, message, googleSetup, onDemo: enterDemo });
     if (location.hash === '#demo-enter') app.querySelector<HTMLButtonElement>('#demo-enter')?.focus();
   }
-  async function signedOut() {
+  async function signedOut({ goHome = false } = {}) {
     await api('/api/logout', 'POST', {});
     await loginPage();
+    if (goHome) location.replace('/');
   }
   setupDialogs({
     state: () => state, workspace, ui, reminders: () => reminders, refresh, toast, navigate, switchWorkspace,

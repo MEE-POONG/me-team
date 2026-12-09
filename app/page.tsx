@@ -130,7 +130,7 @@ export default function Home() {
       <footer className={styles.footer}>
         <div className={styles.footerInner}>
           <LandingBrand />
-          <a className={styles.textLink} href={`${workspacePath}#demo-enter`}>ลองใช้เดโม</a>
+          <span className={styles.textLink} >V1.1</span>
         </div>
       </footer>
     </div>
