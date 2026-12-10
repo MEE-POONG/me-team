@@ -22,6 +22,7 @@ export type BillingStatus = {
     createdProjects: number;
     projectLimit: number;
     paidUntil: string | null;
+    lifetime: boolean;
     canCheckout: boolean;
   };
   checkoutConfirmed?: boolean;

@@ -110,16 +110,17 @@ export function bindBillingPanel(
     if (paidUntil) expiry.textContent = `ใช้ได้ถึง ${date.format(new Date(paidUntil))} น.`;
     details.hidden = false;
 
-    if (selectedTeam?.paidUntil) {
+    if (selectedTeam?.lifetime || selectedTeam?.paidUntil) {
       teamStatus.textContent = `โปรเจกต์ที่ยังไม่เสร็จ ${selectedTeam.createdProjects} จาก ${selectedTeam.projectLimit} โปรเจกต์`;
     } else if (selectedTeam) {
       teamStatus.textContent = 'ทีมนี้ยังไม่ได้ใช้แพ็กเกจทีม';
     } else {
       teamStatus.textContent = teams.length ? '' : 'สร้างทีมก่อนซื้อแพ็กเกจทีม';
     }
-    teamExpiry.hidden = !selectedTeam?.paidUntil;
-    if (selectedTeam?.paidUntil) teamExpiry.textContent = `ใช้ได้ถึง ${date.format(new Date(selectedTeam.paidUntil))} น.`;
-    if (checkoutEnabled && selectedTeam && !selectedTeam.canCheckout) {
+    teamExpiry.hidden = !selectedTeam?.lifetime && !selectedTeam?.paidUntil;
+    if (selectedTeam?.lifetime) teamExpiry.textContent = 'Pro ถาวร · ไม่มีวันหมดอายุ';
+    else if (selectedTeam?.paidUntil) teamExpiry.textContent = `ใช้ได้ถึง ${date.format(new Date(selectedTeam.paidUntil))} น.`;
+    if (checkoutEnabled && selectedTeam && !selectedTeam.lifetime && !selectedTeam.canCheckout) {
       teamStatus.textContent += ' · เจ้าของทีมเป็นผู้จัดการแพ็กเกจ';
     }
     unavailable.hidden = checkoutEnabled;

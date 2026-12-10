@@ -198,7 +198,7 @@ test('team quota is per subscribed workspace and blocks moves that exceed either
   })));
   const {id:lastProject} = await create(team,'โปรเจกต์ที่ 50');
   const teamQuota = () => teamProjectQuota(owner.store,{_id:team,paidUntil});
-  assert.deepEqual(await teamQuota(),{createdProjects:50,projectLimit:50,paidUntil});
+  assert.deepEqual(await teamQuota(),{createdProjects:50,projectLimit:50,paidUntil,lifetime:false});
   await create(team,'โปรเจกต์ที่ 51',409);
   const move = async (projectId:string,destinationId:string,expected:number) => {
     const path = `projects/${projectId}/move`;
@@ -216,6 +216,11 @@ test('team quota is per subscribed workspace and blocks moves that exceed either
   await workspaces.updateOne({_id:team},{$set:{paidUntil:new Date(Date.now()-1000).toISOString()}});
   assert.ok((await projectQuota(owner.store,ownerId)).createdProjects > 50);
   await create(team,'หลังทีมหมดอายุ',409);
+  await workspaces.updateOne({_id:team},{$set:{teamProLifetime:true}});
+  assert.equal((await projectQuota(owner.store,ownerId)).createdProjects,2);
+  await create(team,'เต็มโควตาทีม Pro ถาวร',409);
+  await create(otherTeam,'โควตาคงเหลือของบัญชี');
+  await create(otherTeam,'เกินโควตาทีมอื่น',409);
   assert.equal((await owner.state()).projects.find(project => project.id === companyProject).workspaceId,team);
 });
 

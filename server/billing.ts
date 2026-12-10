@@ -18,7 +18,7 @@ const bangkokOffsetMilliseconds = 7 * 60 * 60 * 1000;
 const sessionIdPattern = /^cs_(?:test|live)_[a-zA-Z0-9]{1,200}$/;
 
 type Actor = { id: string; demo: boolean };
-type TeamWorkspace = { _id: string; name: string; paidUntil?: string };
+type TeamWorkspace = { _id: string; name: string; paidUntil?: string; teamProLifetime?: boolean };
 type CheckoutOrder = {
   _id: string;
   userId: string;
@@ -57,7 +57,7 @@ async function teamWorkspace(store: Store, userId: string, workspaceId: string) 
   const member = await rows(store, 'members').findOne({ userId, workspaceId }, { session, projection: { role: 1 } });
   if (!member) return null;
   const workspace = await rows(store, 'workspaces').findOne<TeamWorkspace>({ _id: workspaceId, type: 'group' },
-    { session, projection: { name: 1, paidUntil: 1 } });
+    { session, projection: { name: 1, paidUntil: 1, teamProLifetime: 1 } });
   return workspace ? { workspace, owner: member.role === 'owner' } : null;
 }
 
@@ -70,7 +70,8 @@ export async function billingStatus(store: Store, user: Actor, config: BillingCo
     const team = await teamWorkspace(store, user.id, idField(workspaceId));
     if (team) status.team = {
       ...await teamProjectQuota(store, team.workspace),
-      workspaceId: team.workspace._id, name: team.workspace.name, canCheckout: checkoutEnabled && team.owner,
+      workspaceId: team.workspace._id, name: team.workspace.name,
+      canCheckout: checkoutEnabled && team.owner && team.workspace.teamProLifetime !== true,
     };
   }
   if (sessionId === null) return status;
@@ -93,6 +94,7 @@ async function reserveCheckout(store: Store, user: Actor, config: BillingConfig,
     if (workspaceId) {
       const team = await teamWorkspace(tx, user.id, workspaceId);
       if (!team?.owner) throw new ApiError(403, 'เฉพาะเจ้าของพื้นที่ทีมเท่านั้นที่ชำระค่าแพ็กเกจทีมได้');
+      if (team.workspace.teamProLifetime === true) throw new ApiError(409, 'ทีมนี้ได้รับสิทธิ์ Pro ถาวรแล้ว');
     } else if (accountBillingPlan(account).plan === 'legacy_plus') {
       throw new ApiError(409, 'บัญชียังมีสิทธิ์ MeTeam Plus กรุณาเลือกแพ็กเกจรายบุคคลหลังสิทธิ์เดิมหมดอายุ');
     }

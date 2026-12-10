@@ -5,7 +5,11 @@ import { projectShareAccess, projectShareScopes } from './project-share-access.t
 import { ApiError } from './task-validation.ts';
 
 type ProjectAccount = { _id:string; demo?:boolean | number; individualPaidUntil?:string; paidUntil?:string; projectQuotaVersion?:number };
-type QuotaWorkspace = { _id:string; type?:string; paidUntil?:string };
+type QuotaWorkspace = { _id:string; type?:string; paidUntil?:string; teamProLifetime?:boolean };
+
+function hasTeamPlan(workspace:QuotaWorkspace, now:number) {
+  return workspace.teamProLifetime === true || Boolean(activeBillingExpiry(workspace.paidUntil,now));
+}
 
 async function projectAccount(store:Store, userId:string, lock = false) {
   const users = store.db.collection<ProjectAccount>('users');
@@ -29,9 +33,9 @@ async function ownProjectFilter(store:Store, userId:string, demo:ProjectAccount[
   const options = {session:store.session};
   const owned = await ownedWorkspaceIds(store,userId);
   const groups = await rows(store,'workspaces').find<QuotaWorkspace>({
-    _id:{$in:owned},type:'group',paidUntil:{$type:'string'},
-  },{...options,projection:{paidUntil:1}}).toArray();
-  const teamIds = groups.filter(group => activeBillingExpiry(group.paidUntil,now)).map(group => group._id);
+    _id:{$in:owned},type:'group',$or:[{teamProLifetime:true},{paidUntil:{$type:'string'}}],
+  },{...options,projection:{teamProLifetime:1,paidUntil:1}}).toArray();
+  const teamIds = groups.filter(group => hasTeamPlan(group,now)).map(group => group._id);
   return {
     demoSeed:{$ne:true},
     workspaceId:{$nin:teamIds},
@@ -91,7 +95,7 @@ const teamProjectFilter = (workspaceId:string) => ({workspaceId,demoSeed:{$ne:tr
 export async function teamProjectQuota(store:Store, workspace:QuotaWorkspace) {
   const {projectLimit,excludesCompleted} = billingPlans.team;
   return {
-    projectLimit,paidUntil:activeBillingExpiry(workspace.paidUntil),
+    projectLimit,paidUntil:activeBillingExpiry(workspace.paidUntil),lifetime:workspace.teamProLifetime === true,
     createdProjects:await countProjects(store,teamProjectFilter(workspace._id),excludesCompleted),
   };
 }
@@ -99,12 +103,12 @@ export async function teamProjectQuota(store:Store, workspace:QuotaWorkspace) {
 export async function requireProjectSlot(
   store:Store, userId:string, workspaceId:string, movingProjectId?:string,
 ) {
-  const options = {session:store.session,projection:{type:1,paidUntil:1}};
+  const options = {session:store.session,projection:{type:1,paidUntil:1,teamProLifetime:1}};
   const workspaces = rows(store,'workspaces');
   const workspace = await workspaces.findOne<QuotaWorkspace>({_id:workspaceId},options);
   const account = await projectAccount(store,userId,true);
   const now = Date.now();
-  const team = workspace?.type === 'group' && activeBillingExpiry(workspace.paidUntil,now);
+  const team = workspace?.type === 'group' && hasTeamPlan(workspace,now);
   const plan = team ? 'team' : accountBillingPlan(account,now).plan;
   const {projectLimit,excludesCompleted,label} = billingPlans[plan];
   if (projectLimit === null) return;

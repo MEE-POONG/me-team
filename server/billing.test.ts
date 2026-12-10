@@ -143,7 +143,7 @@ test('MeTeam billing verifies the payment, extends once, and isolates checkout s
   const otherHeaders = { ...post.headers, ...other.headers };
   const otherGet = { headers: other.headers };
   const teamBefore = (await request(`billing?${teamQuery}`, 200, get)).body.team;
-  assert.deepEqual(teamBefore, { workspaceId, name: 'Team billing fixture', createdProjects: 0, projectLimit: 50, paidUntil: null, canCheckout: true });
+  assert.deepEqual(teamBefore, { workspaceId, name: 'Team billing fixture', createdProjects: 0, projectLimit: 50, paidUntil: null, lifetime: false, canCheckout: true });
   assert.equal((await request(`billing?${teamQuery}`, 200, otherGet)).body.team, undefined);
   await request('billing/checkout', 403, { ...teamPost, headers: otherHeaders });
   await rows(store, 'members').insertOne({
@@ -172,6 +172,17 @@ test('MeTeam billing verifies the payment, extends once, and isolates checkout s
   assert.equal(teamMember.plan, 'free');
   assert.equal(teamMember.team.paidUntil, teamPaid.team.paidUntil);
   assert.equal(teamMember.checkoutConfirmed, false);
+
+  await rows(store, 'workspaces').updateOne({ _id: workspaceId }, { $set: { teamProLifetime: true } });
+  const lifetimeTeam = (await request(`billing?${teamQuery}`, 200, get)).body.team;
+  assert.equal(lifetimeTeam.lifetime, true);
+  assert.equal(lifetimeTeam.canCheckout, false);
+  assert.equal(lifetimeTeam.paidUntil, teamPaid.team.paidUntil);
+  const checkoutCount = sessions.size;
+  await request('billing/checkout', 409, teamPost);
+  assert.equal(sessions.size, checkoutCount);
+  await rows(store, 'workspaces').updateOne({ _id: workspaceId }, { $unset: { teamProLifetime: '' } });
+  assert.equal((await request(`billing?${teamQuery}`, 200, get)).body.team.canCheckout, true);
 
   const removedTeamPayment = await testTeamSession();
   await rows(store, 'workspaces').deleteOne({ _id: workspaceId });
