@@ -12,6 +12,9 @@ export const metadata: Metadata = {
   description: 'วิธีเริ่มต้นใช้งาน MeTeam ตั้งแต่สร้างงาน จัดโปรเจกต์ และแชร์งาน พร้อมกฏการใช้งานสำหรับการทำงานร่วมกัน',
 };
 
+// The custom server sets a per-request CSP nonce for Next.js hydration scripts.
+export const dynamic = 'force-dynamic';
+
 type IconName = keyof typeof paths;
 
 function GuideIcon({ name, size = 20 }: { name: IconName; size?: number }) {
