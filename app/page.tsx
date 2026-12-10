@@ -1,8 +1,8 @@
 import type { Metadata } from 'next';
 import Image from 'next/image';
 import { paths } from '../client/icons';
-import { workspacePath } from '../shared/routes';
 import LegacyWorkspaceLink from './legacy-workspace-link';
+import SiteHeader from './site-header';
 import styles from './landing.module.css';
 
 export const metadata: Metadata = {
@@ -11,8 +11,6 @@ export const metadata: Metadata = {
 };
 
 export const dynamic = 'force-dynamic';
-
-const signInPath = workspacePath + '?signin=1';
 
 const features = [
   {
@@ -52,31 +50,11 @@ function LandingIcon({ name, size }: { name: keyof typeof paths; size: number })
   );
 }
 
-function LandingBrand() {
-  return (
-    <a className={styles.brand} href="/">
-      <Image src="/api/branding/logo" alt="" width={36} height={36} unoptimized />
-      MeTeam
-    </a>
-  );
-}
-
 export default function Home() {
   return (
     <div className={styles.landing}>
       <LegacyWorkspaceLink />
-      <header className={styles.header}>
-        <div className={styles.headerInner}>
-          <LandingBrand />
-          <nav className={styles.headerActions} aria-label="บัญชีผู้ใช้">
-            <a className={styles.textLink} href="/guide">คู่มือการใช้งาน</a>
-            <a className={styles.textLink} href={signInPath}>เข้าสู่ระบบ</a>
-            <a className={`${styles.button} ${styles.primary} ${styles.headerButton}`} href="/register">
-              เริ่มใช้งาน
-            </a>
-          </nav>
-        </div>
-      </header>
+      <SiteHeader currentPage="home" />
 
       <main>
         <section className={styles.hero} aria-labelledby="landing-title">
@@ -128,10 +106,13 @@ export default function Home() {
         </ul>
       </main>
 
-      <footer className={styles.footer}>
+      <footer>
         <div className={styles.footerInner}>
-          <LandingBrand />
-          <div className={styles.headerActions}>
+          <a className={styles.brand} href="/">
+            <Image src="/api/branding/logo" alt="" width={27} height={27} unoptimized />
+            MeTeam
+          </a>
+          <div className={styles.footerActions}>
             <a className={styles.textLink} href="/guide">คู่มือการใช้งาน</a>
             <span className={styles.textLink}>V1.1</span>
           </div>

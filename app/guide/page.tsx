@@ -2,6 +2,7 @@ import type { Metadata } from 'next';
 import Image from 'next/image';
 import { paths } from '../../client/icons';
 import { workspacePath } from '../../shared/routes';
+import SiteHeader from '../site-header';
 import { FaqAccordion, ViewExplorer, WorkflowExplorer } from './guide-interactive';
 import styles from './guide.module.css';
 
@@ -199,32 +200,7 @@ const taskFeatures = [
 export default function GuidePage() {
   return (
     <div className={styles.guide}>
-      <header className={styles.header}>
-        <div className={styles.headerInner}>
-          <div className={styles.brandGroup}>
-            <a className={styles.brand} href="/">
-              <Image src="/api/branding/logo" alt="" width={32} height={32} unoptimized />
-              MeTeam
-            </a>
-            <span className={styles.brandBadge}>
-              <GuideIcon name="book-open" size={13} />
-              คู่มือการใช้งาน
-            </span>
-          </div>
-
-          <nav className={styles.headerActions} aria-label="การนำทางคู่มือ">
-            <a className={styles.textLink} href="/">
-              หน้าแรก
-            </a>
-            <a className={`${styles.button} ${styles.secondary} ${styles.buttonSm}`} href={workspacePath}>
-              เข้าพื้นที่ทำงาน
-            </a>
-            <a className={`${styles.button} ${styles.primary} ${styles.buttonSm}`} href="/register">
-              สมัครใช้งาน
-            </a>
-          </nav>
-        </div>
-      </header>
+      <SiteHeader currentPage="guide" />
 
       <main>
         {/* Hero */}
