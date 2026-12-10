@@ -42,8 +42,7 @@
   content: "";
   display: block;
   height: 100%;
-  background: url('/login-folds.webp') center / cover no-repeat;
-  filter: hue-rotate(75deg) saturate(1.2);
+  background: url('/login-artwork.webp') center / cover no-repeat;
 }
 
 .login-page .login-brand {
@@ -57,17 +56,9 @@
   letter-spacing: -0.035em;
 }
 
-.login-brand img {
-  filter: grayscale(1) invert(1) contrast(5);
-}
-
 @media (min-width: 821px) {
   .login-visual:not(.login-visual-default) + .login-brand {
     text-shadow: 0 1px 4px #000, 0 1px 8px #000;
-  }
-
-  .login-visual:not(.login-visual-default) + .login-brand img {
-    filter: grayscale(1) invert(1) contrast(5) drop-shadow(0 1px 3px #000);
   }
 }
 

@@ -2,15 +2,22 @@ import { api, ApiError, avatar, dateLabel, entityImageSrc, esc, icon, projectCol
 import { readResetToken } from './recovery';
 import { openTask, syncTaskAccess } from './task';
 import { openProjectShares, openTaskShares, readShareInvite, restoreGoogleShareInvite, type ShareInvite } from './task-shares';
+import { openMcpConnections } from './mcp-connections';
 import { renderViews, type ViewContext } from './views';
 import { matchesOverviewMetric, overviewMetrics, renderOverview } from './workspace-summary';
 import { showDialog, closeDialog, setupDialogs } from './dialogs';
 import { googleContinuation, showAuth, startGoogleAuth } from './auth';
 import { statusLabel, workflowNames, type Status, type Plan } from '../shared/workflow';
 import { parseWorkspaceRoute, workspaceRoutePath, type WorkspacePage } from '../shared/routes';
-import type { AppState, Reminders, Task, TaskContext } from './types';
+import type { AppState, Project, Reminders, Task, TaskContext } from './types';
 
 const demoAccountKey = 'meteam-selected-demo';
+
+function canConnectMcp(state: AppState, project: Project | undefined) {
+  if (!project || state.user.demo) return false;
+  const workspace = state.workspaces.find(item => item.id === project.workspaceId);
+  return Boolean(workspace && (workspace.role === 'owner' || project.memberIds.includes(state.user.id)));
+}
 
 export function mountWorkspace(app: HTMLElement): () => void {
   const lifetime = new AbortController();
@@ -40,6 +47,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
   let inviteError = '';
   let acceptingInvite = false;
   let shareDialog: { close: () => void; projectId?: string; taskId?: string } | undefined;
+  let mcpDialog: { close: () => void; projectId: string } | undefined;
   const narrowScreen = matchMedia('(max-width: 900px)');
   let lastFocus;
   const taskContext: TaskContext = { getState: () => state, getWorkspaceId: () => ui.workspaceId, refresh, toast };
@@ -91,8 +99,13 @@ export function mountWorkspace(app: HTMLElement): () => void {
     shareDialog?.close();
     shareDialog = undefined;
   }
+  function closeMcpDialog() {
+    mcpDialog?.close();
+    mcpDialog = undefined;
+  }
   function navigate(page: WorkspacePage = 'overview', projectId: string | null = null, metric = '', historyMode: 'push' | 'replace' | 'none' = 'push') {
     closeShareDialog();
+    closeMcpDialog();
     taskBoardPath.length = 0;
     listScope = 'all';
     activeTaskFolder = null;
@@ -215,13 +228,15 @@ export function mountWorkspace(app: HTMLElement): () => void {
       const percent = tasks.length ? Math.floor(100 * done / tasks.length) : 0;
       const planControl = ws.role === 'owner'
         ? `<button class="secondary project-plan-button" data-action="project-plan" aria-label="ตั้งค่าโปรเจกต์และแผน ${workflowNames[p.workflow] || 'Normal'}">${icon('settings', 15)}ตั้งค่าโปรเจกต์</button><button class="secondary danger project-delete-button" data-action="project-delete" data-project-id="${esc(p.id)}" aria-label="ลบโปรเจกต์ ${esc(p.name)}">${icon('trash-2', 15)}ลบโปรเจกต์</button>` : '';
+      const mcpControl = canConnectMcp(state, p)
+        ? `<button type="button" class="secondary" data-action="project-mcp">${icon('sparkles', 16)}เชื่อม AI</button>` : '';
       header = `<header class="project-heading"><div class="project-identity">
       <span class="project-symbol" style="--project:${projectColor(p.color)}">${cover ? `<img src="${esc(cover)}" alt="">` : icon('folder', 22)}</span>
       <div><h1 id="task-page-title" tabindex="-1">${esc(p.name)}</h1>
       <div class="project-completion"><span>เสร็จ ${done} จาก ${tasks.length} งาน</span><strong>${percent}%</strong>
         ${tasks.length ? `<progress aria-label="งานในโปรเจกต์ที่เสร็จแล้ว" value="${done}" max="${tasks.length}"></progress>` : ''}
       </div></div></div>
-      <div class="heading-actions">${p.canShare ? `<button type="button" class="secondary" data-action="project-share">${icon('user-round-plus', 16)}แชร์โปรเจกต์</button>` : ''}${planControl}${createButton}</div></header>`;
+      <div class="heading-actions">${p.canShare ? `<button type="button" class="secondary" data-action="project-share">${icon('user-round-plus', 16)}แชร์โปรเจกต์</button>` : ''}${mcpControl}${planControl}${createButton}</div></header>`;
     } else if (ui.page === 'mine') {
       const day = new Intl.DateTimeFormat('th-TH', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Bangkok' }).format(new Date());
       header = `<div class="heading"><div><div class="day">${icon('calendar-days', 15)}${esc(day)}</div>
@@ -543,6 +558,8 @@ export function mountWorkspace(app: HTMLElement): () => void {
     if (shareDialog && (differentUser || lostWorkspace || (shareDialog.projectId
       ? !next.projects.some(p => p.id === shareDialog.projectId && p.canShare)
       : !next.tasks.some(task => task.id === shareDialog.taskId && task.canShare)))) closeShareDialog();
+    if (mcpDialog && (differentUser || lostWorkspace || !canConnectMcp(next,
+      next.projects.find(p => p.id === mcpDialog.projectId && p.workspaceId === ui.workspaceId)))) closeMcpDialog();
     if (differentUser || lostWorkspace) {
       closeDialog();
       taskBoardPath.length = 0;
@@ -653,6 +670,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     loading = false;
     syncTaskAccess(null);
     closeShareDialog();
+    closeMcpDialog();
     closeDialog();
     sessionStorage.removeItem(demoAccountKey);
     showAuth(app, enter, { resetToken, forgotPassword, invite: shareInvite, message, googleSetup, onDemo: enterDemo });
@@ -803,6 +821,14 @@ export function mountWorkspace(app: HTMLElement): () => void {
         }
         return;
       }
+      if (d.action === 'project-mcp') {
+        const selected = project();
+        if (selected && canConnectMcp(state, selected)) {
+          closeMcpDialog();
+          mcpDialog = { projectId: selected.id, close: openMcpConnections(selected) };
+        }
+        return;
+      }
       if (d.action === 'board-invite') {
         const parent = boardTask();
         if (parent?.canShare) {
@@ -933,6 +959,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     setLoadingNotice(progressHost);
     syncTaskAccess(null);
     closeShareDialog();
+    closeMcpDialog();
     closeDialog();
   };
 }

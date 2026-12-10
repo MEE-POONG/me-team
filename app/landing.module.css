@@ -309,6 +309,10 @@
     --gutter: 12px;
   }
 
+  .footerInner {
+    flex-wrap: wrap;
+  }
+
   .footerActions {
     flex-wrap: nowrap;
     gap: 8px;

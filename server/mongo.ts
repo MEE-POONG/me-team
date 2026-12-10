@@ -37,6 +37,8 @@ const indexes:Record<string,IndexDescription[]> = {
   comment_images:[],image_cleanup:[],me_team_migrations:[],
   billing_orders:[{key:{sessionId:1},unique:true,sparse:true},{key:{userId:1,plan:1,workspaceId:1,status:1}}],
   mcp_project_grants:[{key:{issuer:1,subject:1,projectId:1},unique:true}],
+  mcp_project_tokens:[{key:{digest:1},unique:true},{key:{userId:1,projectId:1,workspaceId:1,resource:1,createdAt:-1,_id:1}},
+    {key:{expiresAt:1},expireAfterSeconds:0}],
   feedback:[{key:{createdAt:-1,_id:-1}}]
 };
 

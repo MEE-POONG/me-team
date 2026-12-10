@@ -5,8 +5,9 @@ import test, { type TestContext } from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
+import { createAccount, hashPassword } from './accounts.ts';
 import { makeApiHandler } from './main.ts';
-import { rows } from './mongo.ts';
+import { atomic, rows } from './mongo.ts';
 import { testStore } from './test-mongo.ts';
 
 async function listen(t:TestContext, handler:RequestListener) {
@@ -19,14 +20,18 @@ async function listen(t:TestContext, handler:RequestListener) {
   return 'http://127.0.0.1:' + address.port;
 }
 
-test('MCP serves stateless SDK requests with a scoped access token and publishes resource metadata',async t => {
-  const names = ['APP_BASE_URL','MCP_OAUTH_ISSUER','MCP_OAUTH_JWKS_URL'];
+function clearMcpEnvironment(t:TestContext) {
+  const names = ['APP_BASE_URL','MCP_OAUTH_ISSUER','MCP_OAUTH_JWKS_URL','MCP_PROJECT_TOKENS_ENABLED'];
   const previous = names.map(name => process.env[name]);
   for (const name of names) delete process.env[name];
   t.after(() => names.forEach((name,index) => {
     if (previous[index] === undefined) delete process.env[name];
     else process.env[name] = previous[index];
   }));
+}
+
+test('MCP serves stateless SDK requests with a scoped access token and publishes resource metadata',async t => {
+  clearMcpEnvironment(t);
   const store = await testStore(t);
   const origin = await listen(t,makeApiHandler(store));
   const endpoint = origin+'/api/mcp';
@@ -122,4 +127,114 @@ test('MCP serves stateless SDK requests with a scoped access token and publishes
   } finally {
     await client.close();
   }
+});
+
+test('MeTeam login can issue, use and revoke a project MCP token over HTTP', async t => {
+  clearMcpEnvironment(t);
+  const store = await testStore(t);
+  const origin = await listen(t, makeApiHandler(store));
+  const endpoint = origin + '/api/mcp';
+  process.env.APP_BASE_URL = origin;
+  const password = 'mcp-fixture-password-17';
+  const passwordHash = await hashPassword(password);
+  const createUser = (email: string) => atomic(store, tx => createAccount(tx, { name: email, email, passwordHash }));
+  const member = await createUser('member@example.test');
+  const owner = await createUser('owner@example.test');
+  const outsider = await createUser('outsider@example.test');
+  const workspace = await rows(store, 'members').findOne({ userId: owner });
+  assert.ok(workspace?.workspaceId);
+  const workspaceId = workspace.workspaceId;
+  const projectId = 'selected-project';
+  const otherId = 'another-project';
+  await rows(store, 'members').insertOne({ _id: 'fixture-member', userId: member, workspaceId, role: 'member' });
+  await rows(store, 'projects').insertMany([
+    { _id: projectId, workspaceId, name: 'Project for AI', memberIds: [member] },
+    { _id: otherId, workspaceId, name: 'Another project in the same workspace', memberIds: [member] },
+  ]);
+  await rows(store, 'tasks').insertOne({
+    _id: 'visible-task', workspaceId, projectId, title: 'Visible summary', status: 'todo', description: 'Hidden details',
+  });
+  async function login(email: string) {
+    const response = await fetch(origin + '/api/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify({ email, password }),
+    });
+    assert.equal(response.status, 200);
+    const cookie = response.headers.get('set-cookie')?.split(';')[0];
+    assert.ok(cookie);
+    await response.json();
+    return cookie;
+  }
+  const [memberCookie, ownerCookie, outsiderCookie] = await Promise.all([
+    login('member@example.test'), login('owner@example.test'), login('outsider@example.test'),
+  ]);
+  const adminApi = `/api/projects/${projectId}/mcp-tokens`;
+  const manage = (cookie: string, method: string, id = '', requestOrigin = origin) => fetch(origin + adminApi + id, {
+    method, headers: { Cookie: cookie, Origin: requestOrigin, 'Content-Type': 'application/json' },
+    body: method === 'POST' ? JSON.stringify({ name: 'Codex fixture' }) : undefined,
+  });
+  assert.equal((await manage(memberCookie, 'GET')).status, 503);
+  process.env.MCP_PROJECT_TOKENS_ENABLED = 'true';
+  assert.equal((await manage(outsiderCookie, 'POST')).status, 404);
+  assert.equal((await manage(memberCookie, 'POST', '', 'https://other.example.test')).status, 403);
+  assert.equal((await fetch(endpoint, { headers: { Cookie: memberCookie } })).status, 401);
+  async function issue() {
+    const response = await manage(memberCookie, 'POST');
+    assert.equal(response.status, 201);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    return response.json();
+  }
+  const { connection, token } = await issue();
+  assert.match(token, /^meteam_mcp_[A-Za-z0-9_-]{43}$/);
+  const record = await rows(store, 'mcp_project_tokens').findOne({ _id: connection.id });
+  assert.match(record?.digest, /^[a-f0-9]{64}$/);
+  assert.equal(JSON.stringify(record).includes(token), false);
+  assert.equal(Date.parse(connection.expiresAt) - Date.parse(connection.createdAt), 30 * 24 * 60 * 60 * 1000);
+  assert.deepEqual(await (await manage(memberCookie, 'GET')).json(), { endpoint, connections: [connection] });
+  assert.deepEqual(await (await manage(ownerCookie, 'GET')).json(), { endpoint, connections: [] });
+  assert.equal((await manage(ownerCookie, 'DELETE', '/' + connection.id)).status, 200);
+  assert.ok(await rows(store, 'mcp_project_tokens').findOne({ _id: connection.id }));
+
+  const headers = { Authorization: `Bearer ${token}` };
+  const otherOrigin = await listen(t, makeApiHandler(store));
+  process.env.APP_BASE_URL = otherOrigin;
+  assert.equal((await fetch(otherOrigin + '/api/mcp', { headers })).status, 401);
+  process.env.APP_BASE_URL = origin;
+  const transport = new StreamableHTTPClientTransport(new URL(endpoint), { requestInit: { headers } });
+  const client = new Client({ name: 'MeTeam project token test', version: '1.0.0' });
+  const callTasks = (id: string) => client.callTool({ name: 'list_project_tasks', arguments: { projectId: id } });
+  try {
+    await client.connect(transport);
+    assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), ['list_project_tasks', 'list_projects']);
+    assert.deepEqual((await client.callTool({ name: 'list_projects' })).structuredContent, {
+      projects: [{ id: projectId, workspaceId, name: 'Project for AI' }], nextCursor: null,
+    });
+    assert.deepEqual((await callTasks(projectId)).structuredContent, {
+      project: { id: projectId, workspaceId, name: 'Project for AI' },
+      tasks: [{ id: 'visible-task', title: 'Visible summary', status: 'todo' }], nextCursor: null,
+    });
+    assert.equal((await callTasks(otherId)).isError, true);
+    await rows(store, 'projects').updateOne({ _id: projectId }, { $set: { memberIds: [] } });
+    assert.equal((await callTasks(projectId)).isError, true);
+    await rows(store, 'projects').updateOne({ _id: projectId }, { $set: { memberIds: [member] } });
+    await rows(store, 'members').insertOne({ _id: 'second-membership', userId: member, workspaceId: 'other-workspace', role: 'member' });
+    await rows(store, 'projects').updateOne({ _id: projectId }, { $set: { workspaceId: 'other-workspace' } });
+    assert.equal((await callTasks(projectId)).isError, true);
+    assert.deepEqual(await (await manage(memberCookie, 'GET')).json(), { endpoint, connections: [] });
+    await rows(store, 'projects').updateOne({ _id: projectId }, { $set: { workspaceId } });
+    assert.equal((await manage(memberCookie, 'DELETE', '/' + connection.id)).status, 200);
+    assert.equal((await fetch(endpoint, { headers })).status, 401);
+  } finally {
+    await client.close();
+  }
+
+  const expired = await issue();
+  await rows(store, 'mcp_project_tokens').updateOne({ _id: expired.connection.id }, { $set: { expiresAt: new Date(0) } });
+  assert.equal((await fetch(endpoint, { headers: { Authorization: `Bearer ${expired.token}` } })).status, 401);
+  const beforePasswordChange = await issue();
+  const changed = await fetch(origin + '/api/profile/password', {
+    method: 'POST', headers: { Cookie: memberCookie, Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ currentPassword: password, password: 'replacement-fixture-password' }),
+  });
+  assert.equal(changed.status, 200);
+  assert.equal((await fetch(endpoint, { headers: { Authorization: `Bearer ${beforePasswordChange.token}` } })).status, 401);
 });

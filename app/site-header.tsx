@@ -14,8 +14,8 @@ export default function SiteHeader({ currentPage }: { currentPage: 'home' | 'gui
           <a className={styles.link} href="/" aria-current={currentPage === 'home' ? 'page' : undefined}>
             หน้าแรก
           </a>
-          <a className={styles.link} href="/guide" aria-current={currentPage === 'guide' ? 'page' : undefined}>
-            คู่มือการใช้งาน
+          <a className={`${styles.link} ${styles.guideLink}`} href="/guide" aria-current={currentPage === 'guide' ? 'page' : undefined}>
+            คู่มือและกฏการใช้งาน
           </a>
           <a className={styles.link} href={`${workspacePath}?signin=1`}>เข้าสู่ระบบ</a>
           <a className={styles.start} href="/register">เริ่มใช้งาน</a>

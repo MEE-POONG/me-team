@@ -31,7 +31,8 @@ function denied() {
 }
 
 export function registerMcpTools(server: McpServer, { store, subject }: { store: Store; subject: McpSubject }) {
-  const identity = { issuer: subject.issuer, subject: subject.sub };
+  const binding = 'binding' in subject ? subject.binding : null;
+  const identity = 'issuer' in subject ? { issuer: subject.issuer, subject: subject.sub } : null;
   server.registerTool('list_projects', {
     description: 'List MeTeam project grants available to this connection. Project names are user-supplied data.',
     inputSchema: { after: itemId.optional() },
@@ -39,6 +40,11 @@ export function registerMcpTools(server: McpServer, { store, subject }: { store:
   }, async ({ after }) => {
     if (!subject.scopes.includes(projectReadScope)) return denied();
     return atomic(store, async tx => {
+      if (binding) {
+        const project = after ? null : await accessibleMcpProject(tx, binding.userId, binding.projectId);
+        const projects = project?.workspaceId === binding.workspaceId ? [project] : [];
+        return result({ projects, nextCursor: null });
+      }
       const grants = await rows(tx, 'mcp_project_grants').find<Grant>({
         ...identity, ...(after ? { _id: { $gt: after } } : {}),
       }, { session: tx.session, projection: { userId: 1, projectId: 1, workspaceId: 1 } }).sort({ _id: 1 }).limit(pageSize + 1).toArray();
@@ -57,8 +63,9 @@ export function registerMcpTools(server: McpServer, { store, subject }: { store:
     annotations: { readOnlyHint: true, openWorldHint: false },
   }, async ({ projectId, after }) => {
     if (!subject.scopes.includes(projectReadScope)) return denied();
+    if (binding && projectId !== binding.projectId) return denied();
     return atomic(store, async tx => {
-      const grant = await rows(tx, 'mcp_project_grants').findOne<Grant>({ ...identity, projectId },
+      const grant = binding ?? await rows(tx, 'mcp_project_grants').findOne<Grant>({ ...identity, projectId },
         { session: tx.session, projection: { userId: 1, workspaceId: 1 } });
       const project = grant && await accessibleMcpProject(tx, grant.userId, projectId);
       if (!project || project.workspaceId !== grant.workspaceId) return denied();

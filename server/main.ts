@@ -23,12 +23,14 @@ import { googleSetupPath } from '../shared/account.ts';
 import { workspacePath } from '../shared/routes.ts';
 import { brandingImageDefaults, parseBrandingImagePath } from '../shared/branding.ts';
 import { beginCheckout, billingConfig, billingStatus, receiveStripeEvent } from './billing.ts';
-import { handleMcp } from './mcp.ts';
+import { handleMcp, mcpProjectTokenEndpoint } from './mcp.ts';
+import { createProjectMcpConnection, listProjectMcpConnections, revokeProjectMcpConnection } from './mcp-project-tokens.ts';
 import { acceptProjectInvite, inviteToProject, listProjectShares, revokeProjectShare } from './project-invitations.ts';
 import { acceptTaskInvite, findTaskInviteRecipients, inviteToTask, listTaskShares, redeemTaskInviteCode, revokeTaskInviteCode, revokeTaskShare, taskShareMail, updateTaskShare } from './task-invitations.ts';
 
 const taskSharePath = /^\/api\/tasks\/([\w-]+)\/shares(?:\/([\w-]+))?$/;
 const projectSharePath = /^\/api\/projects\/([\w-]+)\/shares(?:\/([\w-]+))?$/;
+const projectMcpPath = /^\/api\/projects\/([\w-]+)\/mcp-tokens(?:\/([\w-]+))?$/;
 const inviteRecipientPath = /^\/api\/tasks\/([\w-]+)\/invite-recipients$/;
 
 function json(res: ServerResponse, status: number, data: unknown) {
@@ -246,6 +248,23 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
         return json(res, 201, await attachImage(store, req, comments[1], service));
       }
       const body = method === 'GET' ? {} : await readJson(req);
+      const projectMcp = projectMcpPath.exec(path);
+      if (projectMcp) {
+        const [, projectId, tokenId] = projectMcp;
+        if (method === 'POST') throttle(req, '/api/projects/mcp-tokens', 60);
+        const result = await atomic(store, async tx => {
+          const user = await currentUser(tx, req);
+          if (!user) throw new ApiError(401, 'กรุณาเข้าสู่ระบบ');
+          if (user.demo) throw new ApiError(403, 'กรุณาเข้าสู่ระบบด้วยบัญชีจริงเพื่อเชื่อม AI');
+          if (method === 'DELETE' && tokenId) return revokeProjectMcpConnection(tx, user.id, projectId, tokenId);
+          const endpoint = mcpProjectTokenEndpoint();
+          if (!endpoint) throw new ApiError(503, 'ระบบเชื่อม AI ยังไม่เปิดใช้งาน');
+          if (method === 'GET' && !tokenId) return { endpoint, connections: await listProjectMcpConnections(tx, user.id, projectId, endpoint) };
+          if (method === 'POST' && !tokenId) return createProjectMcpConnection(tx, user.id, projectId, endpoint, body.name);
+          throw new ApiError(405, 'วิธีเรียก API นี้ไม่ถูกต้อง');
+        });
+        return json(res, method === 'POST' ? 201 : 200, result);
+      }
       if (method === 'POST' && path === '/api/register') {
         const credentials = await registrationCredentials(body);
         await checkRegistrationAvailability(store, credentials);

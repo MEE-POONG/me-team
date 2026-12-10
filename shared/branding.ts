@@ -1,6 +1,6 @@
 export const brandingImageDefaults = {
   logo: '/mark.svg',
-  'workspace-signin-image': '/login-folds.webp',
+  'workspace-signin-image': '/login-artwork.webp',
   'landing-workspace-image': '/landing-workspace.webp',
   'guide-workspace-image': '/landing-workspace.webp',
 } as const;

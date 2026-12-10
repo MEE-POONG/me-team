@@ -6,6 +6,7 @@ import { rows, nextSeq, type Store } from './mongo.ts';
 import { ApiError, createWorkspace, stringField } from './tasks.ts';
 import { imageUrlFor } from './image-url.ts';
 import { normalizeUsername, usernameHint } from '../shared/account.ts';
+import { revokeAccountMcpConnections } from './mcp-project-tokens.ts';
 
 const deriveKey = promisify(scrypt) as (password:string, salt:string, size:number) => Promise<Buffer>;
 export const digest = (value:string) => createHash('sha256').update(value).digest('hex');
@@ -174,6 +175,7 @@ export async function changePassword(store:Store,user:Actor,input:{currentPasswo
   const passwordHash = await hashPassword(input.password);
   await users.updateOne({_id:user.id},{$set:{passwordHash},$unset:{passwordReset:'',recoveryCodes:''}},options);
   await rows(store,'sessions').deleteMany({userId:user.id},options);
+  await revokeAccountMcpConnections(store,user.id);
 }
 
 async function groupOwner(store:Store, user:Actor, workspaceId:string) {

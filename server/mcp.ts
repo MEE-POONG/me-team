@@ -4,13 +4,15 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { createRemoteJWKSet, jwtVerify } from 'jose';
 import type { Store } from './mongo.ts';
 import { projectReadScope, registerMcpTools } from './mcp-tools.ts';
+import { readProjectMcpBinding, type McpProjectBinding } from './mcp-project-tokens.ts';
 
 const mcpPath = '/api/mcp';
 const metadataPath = '/.well-known/oauth-protected-resource' + mcpPath;
 const loopback = new Set(['localhost','127.0.0.1','[::1]']);
 let remoteKeys: { url:string; resolve:ReturnType<typeof createRemoteJWKSet> } | undefined;
 
-export type McpSubject = { issuer:string; sub:string; scopes:string[] };
+type OAuthSubject = { issuer:string; sub:string; scopes:string[] };
+export type McpSubject = OAuthSubject | { binding:McpProjectBinding; scopes:string[] };
 type Throttle = (req:IncomingMessage, path:string, limit:number) => void;
 
 export function isMcpPath(pathname:string) {
@@ -24,9 +26,7 @@ function serviceUrl(value:string, allowLoopback:boolean) {
   return null;
 }
 
-function configuration() {
-  const base = serviceUrl(process.env.APP_BASE_URL?.trim() ?? '',true);
-  if (!base) return null;
+function oauthConfiguration(base:URL) {
   const isLocal = base.protocol === 'http:';
   const issuer = process.env.MCP_OAUTH_ISSUER?.trim() ?? '';
   const issuerUrl = serviceUrl(issuer,isLocal);
@@ -35,21 +35,24 @@ function configuration() {
   if (remoteKeys?.url !== jwks.href) {
     remoteKeys = {url:jwks.href,resolve:createRemoteJWKSet(jwks,{timeoutDuration:3000})};
   }
-  return {
-    host:base.host,origin:base.origin,issuer,keys:remoteKeys.resolve,
-    resource:base.origin+mcpPath,metadata:base.origin+metadataPath,
-  };
+  return {issuer,keys:remoteKeys.resolve};
 }
 
-type Configuration = NonNullable<ReturnType<typeof configuration>>;
+function publicBase() {
+  return serviceUrl(process.env.APP_BASE_URL?.trim() ?? '',true);
+}
 
-async function authenticate(req:IncomingMessage, config:Configuration):Promise<McpSubject | null> {
-  const authorization = req.headers.authorization;
-  const token = authorization && authorization.length <= 8192 ? /^Bearer ([\w.-]+)$/i.exec(authorization)?.[1] : null;
-  if (!token) return null;
+export function mcpProjectTokenEndpoint() {
+  const base = publicBase();
+  return base && process.env.MCP_PROJECT_TOKENS_ENABLED === 'true' ? base.origin+mcpPath : null;
+}
+
+type OAuthConfiguration = NonNullable<ReturnType<typeof oauthConfiguration>>;
+
+async function authenticateOAuth(token:string, config:OAuthConfiguration, resource:string):Promise<OAuthSubject | null> {
   try {
     const {payload} = await jwtVerify(token,config.keys,{
-      issuer:config.issuer,audience:config.resource,algorithms:['RS256','PS256','ES256'],
+      issuer:config.issuer,audience:resource,algorithms:['RS256','PS256','ES256'],
       typ:'at+jwt',requiredClaims:['exp','sub'],
     });
     if (typeof payload.sub !== 'string' || !payload.sub.trim() || payload.sub.length > 255) return null;
@@ -69,13 +72,17 @@ export async function handleMcp(
   store:Store, req:IncomingMessage, res:ServerResponse, path:string, throttle?:Throttle,
 ):Promise<boolean> {
   if (!isMcpPath(path)) return false;
-  const config = configuration();
+  const base = publicBase();
+  const oauth = base && oauthConfiguration(base);
+  const projectTokens = process.env.MCP_PROJECT_TOKENS_ENABLED === 'true';
   res.setHeader('Cache-Control','no-store');
-  if (!config) {
+  if (!base || (path === metadataPath ? !oauth : !oauth && !projectTokens)) {
     sendJson(res,404,{error:'Not found'});
     return true;
   }
-  const {host,origin,issuer,resource,metadata} = config;
+  const {host,origin} = base;
+  const resource = origin+mcpPath;
+  const metadata = origin+metadataPath;
   if (req.headers.host?.toLowerCase() !== host ||
       (req.headers.origin !== undefined && req.headers.origin !== origin)) {
     sendJson(res,403,{error:'Forbidden'});
@@ -83,7 +90,7 @@ export async function handleMcp(
   }
   if (path === metadataPath) {
     if (req.method === 'GET' || req.method === 'HEAD') {
-      sendJson(res,200,{resource,authorization_servers:[issuer],scopes_supported:[projectReadScope],bearer_methods_supported:['header']});
+      sendJson(res,200,{resource,authorization_servers:[oauth.issuer],scopes_supported:[projectReadScope],bearer_methods_supported:['header']});
     } else {
       res.setHeader('Allow','GET, HEAD');
       sendJson(res,405,{error:'Method not allowed'});
@@ -91,8 +98,15 @@ export async function handleMcp(
     return true;
   }
   throttle?.(req,mcpPath,1200);
-  const subject = await authenticate(req,config);
-  const challenge = `Bearer resource_metadata="${metadata}", scope="${projectReadScope}"`;
+  const authorization = req.headers.authorization;
+  const token = authorization && authorization.length <= 8192 ? /^Bearer ([\w.-]+)$/i.exec(authorization)?.[1] : null;
+  let subject:McpSubject | null = null;
+  if (token && projectTokens) {
+    const binding = await readProjectMcpBinding(store,token,resource);
+    if (binding) subject = {binding,scopes:[projectReadScope]};
+  }
+  if (token && !subject && oauth) subject = await authenticateOAuth(token,oauth,resource);
+  const challenge = oauth ? `Bearer resource_metadata="${metadata}", scope="${projectReadScope}"` : 'Bearer realm="MeTeam MCP"';
   if (!subject) {
     res.setHeader('WWW-Authenticate',challenge + (req.headers.authorization ? ', error="invalid_token"' : ''));
     sendJson(res,401,{error:'Unauthorized'});
@@ -108,7 +122,8 @@ export async function handleMcp(
     sendJson(res,405,{error:'Method not allowed'});
     return true;
   }
-  throttle?.(req,`${mcpPath}/${subject.sub}`,300);
+  const caller = 'binding' in subject ? `account/${subject.binding.userId}` : `oauth/${subject.sub}`;
+  throttle?.(req,`${mcpPath}/${caller}`,300);
   const server = new McpServer({name:'MeTeam',version:'0.1.0'});
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator:undefined,enableJsonResponse:true,maxRequestBodySize:65536,

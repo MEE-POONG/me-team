@@ -117,8 +117,16 @@
 
   .actions {
     width: 100%;
+    flex-wrap: nowrap;
     justify-content: space-between;
     gap: 4px 10px;
+  }
+
+  .guideLink {
+    justify-content: center;
+    text-align: center;
+    white-space: normal;
+    line-height: 1.25;
   }
 
   .anchor {

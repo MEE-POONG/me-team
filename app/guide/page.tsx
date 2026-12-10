@@ -8,8 +8,8 @@ import { FaqAccordion, ViewExplorer, WorkflowExplorer } from './guide-interactiv
 import styles from './guide.module.css';
 
 export const metadata: Metadata = {
-  title: 'คู่มือการใช้งาน · MeTeam',
-  description: 'วิธีใช้งาน MeTeam แบบเข้าใจง่ายสำหรับมือใหม่ ตั้งแต่เริ่มต้นสร้างงาน จัดโปรเจกต์ แชร์งาน จนถึงทำงานร่วมกับทีม',
+  title: 'คู่มือและกฏการใช้งาน · MeTeam',
+  description: 'วิธีเริ่มต้นใช้งาน MeTeam ตั้งแต่สร้างงาน จัดโปรเจกต์ และแชร์งาน พร้อมกฏการใช้งานสำหรับการทำงานร่วมกัน',
 };
 
 type IconName = keyof typeof paths;
@@ -44,6 +44,7 @@ const tocItems = [
   { href: '#team-share', num: '7', label: 'ทีมและการแชร์งาน' },
   { href: '#tips', num: '8', label: 'เคล็ดลับใช้งานไว' },
   { href: '#faq', num: '9', label: 'คำถามที่พบบ่อย' },
+  { href: '#usage-rules', num: '10', label: 'กฏการใช้งาน' },
 ] as const;
 
 const hierarchyLevels = [
@@ -198,6 +199,45 @@ const taskFeatures = [
   },
 ];
 
+const usageRules = [
+  {
+    title: 'ดูแลบัญชีของตัวเอง',
+    body: 'ใช้บัญชีของคุณเองและเก็บรหัสผ่าน รหัสยืนยัน และโทเค็นไว้เป็นส่วนตัว ออกจากระบบเมื่อใช้เครื่องร่วมกับผู้อื่น',
+    icon: 'lock-keyhole',
+    tone: styles.toneBlue,
+  },
+  {
+    title: 'ตรวจสอบสิทธิ์ก่อนเชิญหรือแชร์งาน',
+    body: 'ตรวจชื่อผู้รับและสิทธิ์ที่ให้ก่อนส่งคำเชิญ แชร์ลิงก์หรือรหัสเชิญเฉพาะกับคนที่เกี่ยวข้อง และให้เจ้าของพื้นที่ทำงานตรวจสิทธิ์อีกครั้งเมื่อมีคนออกจากทีม',
+    icon: 'user-plus',
+    tone: styles.toneGreen,
+  },
+  {
+    title: 'ปกป้องข้อมูลส่วนตัวและไฟล์ของทีม',
+    body: 'เก็บข้อมูลส่วนตัวของผู้อื่นและข้อมูลลับของทีมไว้ในพื้นที่ที่จำกัดผู้เข้าถึง ใช้ข้อมูลหรือไฟล์ที่คุณมีสิทธิ์นำมาใช้ และขออนุญาตก่อนเผยแพร่ข้อมูลของทีมออกนอกพื้นที่ทำงาน',
+    icon: 'shield-check',
+    tone: styles.tonePurple,
+  },
+  {
+    title: 'สื่อสารกับเพื่อนร่วมทีมอย่างสุภาพ',
+    body: 'ใช้ความคิดเห็นและการกล่าวถึงเพื่อคุยเรื่องงาน ห้ามคุกคาม ดูหมิ่น ปลอมตัวเป็นผู้อื่น หรือส่งข้อความรบกวนซ้ำ ๆ',
+    icon: 'message-square',
+    tone: styles.toneAmber,
+  },
+  {
+    title: 'ใช้งานโดยไม่รบกวนระบบหรือผู้อื่น',
+    body: 'ห้ามแนบไฟล์อันตราย ส่งลิงก์หลอกลวง หรือพยายามเข้าถึงบัญชีและพื้นที่ทำงานที่คุณไม่มีสิทธิ์',
+    icon: 'shield-check',
+    tone: styles.toneTeal,
+  },
+  {
+    title: 'แจ้งปัญหาผ่านช่องทางในระบบ',
+    body: 'เมื่อพบการใช้งานผิดปกติ ให้แจ้งเจ้าของพื้นที่ทำงาน หรือเข้าสู่ระบบแล้วกดไอคอนส่งข้อเสนอแนะที่มุมขวาบนเพื่อแจ้งทีมพัฒนา ระบุสิ่งที่พบและเวลาที่เกิดเหตุ โดยเว้นข้อมูลลับและข้อมูลส่วนตัวที่ไม่เกี่ยวข้อง',
+    icon: 'flag',
+    tone: styles.toneBlue,
+  },
+] as const;
+
 export default function GuidePage() {
   return (
     <div className={styles.guide}>
@@ -212,11 +252,10 @@ export default function GuidePage() {
               คู่มือฉบับมือใหม่ · อ่านจบใน 5 นาที
             </span>
             <h1 id="guide-title">
-              วิธีใช้งาน MeTeam <span>แบบเข้าใจง่าย</span>
+              คู่มือและกฏการใช้งาน <span>MeTeam</span>
             </h1>
             <p className={styles.heroLede}>
-              ไม่เคยใช้เว็บจัดการงานมาก่อนก็เริ่มได้ทันที คู่มือนี้สรุปครบทุกขั้นตอนด้วยภาษาเข้าใจง่าย
-              ตั้งแต่สร้างงานแรก จัดการทีม ไปจนถึงเคล็ดลับที่ช่วยให้ทำงานไวขึ้น
+              เรียนรู้วิธีสร้างงานแรก จัดการโปรเจกต์ และแชร์งานกับทีม พร้อมกฏที่ช่วยให้ทุกคนทำงานร่วมกันได้อย่างปลอดภัย
             </p>
             <div className={styles.heroActions}>
               <a className={`${styles.button} ${styles.primary}`} href="#concept">
@@ -579,6 +618,26 @@ export default function GuidePage() {
           <FaqAccordion />
         </section>
 
+        <section id="usage-rules" className={styles.section} aria-labelledby="usage-rules-title">
+          <div className={styles.sectionHead}>
+            <h2 id="usage-rules-title">กฏการใช้งาน MeTeam</h2>
+          </div>
+
+          <div className={styles.tipsGrid}>
+            {usageRules.map((rule) => (
+              <article key={rule.title} className={styles.tipCard}>
+                <span className={`${styles.iconBadge} ${rule.tone}`}>
+                  <GuideIcon name={rule.icon} />
+                </span>
+                <div>
+                  <h3>{rule.title}</h3>
+                  <p>{rule.body}</p>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+
         {/* Bottom CTA */}
         <section className={styles.ctaBanner} aria-labelledby="guide-cta-title">
           <div>
@@ -607,7 +666,7 @@ export default function GuidePage() {
             <a href="/">หน้าแรก</a>
             <a href={workspacePath}>พื้นที่ทำงาน</a>
             <a href="/register">สมัครสมาชิก</a>
-            <span>คู่มือการใช้งาน</span>
+            <span>คู่มือและกฏการใช้งาน</span>
           </div>
         </div>
       </footer>

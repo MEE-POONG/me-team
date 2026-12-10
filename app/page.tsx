@@ -111,7 +111,7 @@ export default function Home() {
             MeTeam
           </a>
           <div className={styles.footerActions}>
-            <a className={styles.textLink} href="/guide">คู่มือการใช้งาน</a>
+            <a className={styles.textLink} href="/guide">คู่มือและกฏการใช้งาน</a>
             <span className={styles.textLink}>V1.1</span>
           </div>
         </div>

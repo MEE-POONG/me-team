@@ -61,7 +61,7 @@ docker compose up -d --build --wait
 
 ### เชื่อม AI ผ่าน MCP
 
-MCP รุ่นทดลองให้ AI อ่านรายการโปรเจกต์และสรุปงานตามสิทธิ์ของบัญชีที่ผูกไว้ เปิดใช้ด้วย `MCP_OAUTH_ISSUER`, `MCP_OAUTH_JWKS_URL` และ `APP_BASE_URL` ดูวิธีให้สิทธิ์และทดสอบการเชื่อมต่อใน [คู่มือ MCP สำหรับ MeTeam](docs/ai-mcp.md)
+เปิดใช้ด้วย `MCP_PROJECT_TOKENS_ENABLED=true` และ `APP_BASE_URL` แล้วเข้าโปรเจกต์และเลือก **เชื่อม AI** เพื่อสร้างโทเค็นอ่านข้อมูลสำหรับ Codex หรือไคลเอนต์ MCP ที่รองรับ Bearer token มีเส้นทาง OAuth รุ่นทดลองสำหรับผู้ดูแลที่ตั้งผู้ให้บริการไว้ ดูทั้งสองวิธีได้ใน [คู่มือ MCP สำหรับ MeTeam](docs/ai-mcp.md)
 
 ### ย้ายข้อมูลจากรุ่น SQLite
 

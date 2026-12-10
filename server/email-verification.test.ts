@@ -81,10 +81,10 @@ test('email confirmation limits resends and guesses and rejects expired challeng
   await assert.rejects(confirmEmailVerification(store,challengeId,messages[1].code,create),{status:400});
 });
 
-test('signup email embeds a padded PNG from the configured CDN and falls back when the custom logo is unavailable',async t => {
+test('signup email embeds the website logo as a padded PNG and falls back to the bundled website logo',async t => {
   const store = await testStore(t);
   const cdn = 'https://images.example.test';
-  const url = cdn + '/account/mail-logo/public';
+  const url = cdn + '/account/website-logo/public';
   const originalOrigin = process.env.ME_IMAGE_DELIVERY_ORIGIN;
   process.env.ME_IMAGE_DELIVERY_ORIGIN = cdn;
   t.after(() => {
@@ -93,10 +93,13 @@ test('signup email embeds a padded PNG from the configured CDN and falls back wh
   });
   const image = await sharp({create:{width:96,height:48,channels:3,background:'#1a80ff'}})
     .webp({lossless:true}).toBuffer();
-  const bundled = await readFile(new URL('../public/meteam-mail-mark.png',import.meta.url));
+  const bundled = await sharp(await readFile(new URL('../public/mark.svg',import.meta.url)),{density:144})
+    .resize(64,64).png().toBuffer();
   const branding = rows(store,'site_branding');
-  const id = 'email-brand-image';
-  await branding.insertOne({_id:id,publicUrl:url});
+  await branding.insertMany([
+    {_id:'logo',publicUrl:url},
+    {_id:'email-brand-image',publicUrl:cdn + '/account/legacy-email-logo/public'},
+  ]);
   let unavailable = false;
   const fetchLogo = t.mock.method(globalThis,'fetch',async (input:URL,options:RequestInit) => {
     assert.equal(input.href,url);
@@ -131,10 +134,14 @@ test('signup email embeds a padded PNG from the configured CDN and falls back wh
   await resend();
   assert.equal(fetchLogo.mock.callCount(),2);
   assert.deepEqual(embedded[1],bundled);
-  await branding.updateOne({_id:id},{$set:{publicUrl:'https://other.example.test/mail-logo.png'}});
+  await branding.updateOne({_id:'logo'},{$set:{publicUrl:'https://other.example.test/website-logo.png'}});
   await resend();
   assert.equal(fetchLogo.mock.callCount(),2);
   assert.deepEqual(embedded[2],bundled);
+  await branding.deleteOne({_id:'logo'});
+  await resend();
+  assert.equal(fetchLogo.mock.callCount(),2);
+  assert.deepEqual(embedded[3],bundled);
 });
 
 test('pending eight-digit signups can finish from the original form, including after a resend',async t => {

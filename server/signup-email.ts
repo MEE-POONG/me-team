@@ -1,15 +1,22 @@
 import { readFile } from 'node:fs/promises';
 import sharp from 'sharp';
+import { brandingImageDefaults } from '../shared/branding.ts';
 import { deliveryUrl, MAX_IMAGE_BYTES } from './image-resource.ts';
 import { rows, type Store } from './mongo.ts';
 import type { MailSender } from './recovery-mail.ts';
 
-const logoUrl = new URL('../public/meteam-mail-mark.png',import.meta.url);
+const logoSlot = 'logo';
+const defaultLogoUrl = new URL(`../public${brandingImageDefaults[logoSlot]}`,import.meta.url);
 const logoCid = 'signup-mark@meteam';
+
+function logoPng(source:Buffer) {
+  return sharp(source,{limitInputPixels:80_000_000,density:144})
+    .resize(64,64,{fit:'contain',background:'#00000000'}).png().toBuffer();
+}
 
 async function signupLogo(store:Store) {
   try {
-    const image = await rows(store,'site_branding').findOne({_id:'email-brand-image'},{projection:{publicUrl:1}});
+    const image = await rows(store,'site_branding').findOne({_id:logoSlot},{projection:{publicUrl:1}});
     if (image?.publicUrl) {
       const response = await fetch(deliveryUrl(image.publicUrl),{redirect:'error',signal:AbortSignal.timeout(3000)});
       if (!response.ok) {
@@ -30,14 +37,13 @@ async function signupLogo(store:Store) {
           await reader.cancel().catch(() => {});
           reader.releaseLock();
         }
-        return await sharp(Buffer.concat(chunks,size),{limitInputPixels:80_000_000})
-          .resize(64,64,{fit:'contain',background:'#00000000'}).png().toBuffer();
+        return await logoPng(Buffer.concat(chunks,size));
       }
     }
   } catch {
     // A missing or unavailable custom image must not interrupt email verification.
   }
-  return readFile(logoUrl);
+  return logoPng(await readFile(defaultLogoUrl));
 }
 
 export async function sendSignupCodeEmail(store:Store,mail:MailSender,email:string,code:string,lifetimeMinutes:number) {

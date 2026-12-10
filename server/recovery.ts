@@ -6,6 +6,7 @@ import { atomic, rows, type Store } from './mongo.ts';
 import { readJson } from './request.ts';
 import { recoveryMail, sendPasswordResetCode, type MailSender } from './recovery-mail.ts';
 import { ApiError } from './task-validation.ts';
+import { revokeAccountMcpConnections } from './mcp-project-tokens.ts';
 
 const day = 86400000;
 const codeLifetime = 365 * day;
@@ -114,6 +115,7 @@ async function applyPasswordReset(store:Store,userId:string,filter:Record<string
   },options);
   if (!changed.modifiedCount) throw invalidProof();
   await rows(store,'sessions').deleteMany({userId},{session:store.session});
+  await revokeAccountMcpConnections(store,userId);
   return {ok:true};
 }
 
