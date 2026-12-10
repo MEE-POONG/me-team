@@ -157,8 +157,6 @@
 .td-change summary span { color: var(--accent-strong); }
 .td-change details p { margin: 5px 0; }
 .td-undo-trigger { margin-top: 2px; padding: 2px 5px; min-height: 28px; }
-.td-undo-confirm { margin-top: 7px; background: var(--accent-soft); border-radius: 7px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 8px; font-size: 12px; }
-.td-undo-confirm > div { display: flex; gap: 6px; }
 .td-edit { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px 16px; margin-top: 17px; }
 .td-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .td-field > span, .td-people legend { color: var(--text); font-weight: 600; font-size: 12px; }

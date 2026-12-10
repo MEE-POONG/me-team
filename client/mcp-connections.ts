@@ -40,7 +40,6 @@ export function openMcpConnections(project: Pick<Project, 'id' | 'name'>): () =>
         </section>
         <section class="share-access"><h3>การเชื่อมต่อของคุณ</h3><div data-list></div></section>
       </div>
-      <p class="form-help" data-status role="status"></p>
     </div>${loadingPopup()}`;
 
   const closeButton = dialog.querySelector<HTMLButtonElement>('[data-close]');
@@ -50,7 +49,6 @@ export function openMcpConnections(project: Pick<Project, 'id' | 'name'>): () =>
   const form = dialog.querySelector<HTMLFormElement>('[data-create]');
   const name = form.elements.namedItem('name') as HTMLInputElement;
   const submit = form.querySelector<HTMLButtonElement>('[type="submit"]');
-  const status = dialog.querySelector<HTMLElement>('[data-status]');
   const endpoint = dialog.querySelector<HTMLInputElement>('[data-endpoint]');
   const created = dialog.querySelector<HTMLElement>('[data-created]');
   const token = dialog.querySelector<HTMLInputElement>('[data-token]');
@@ -87,7 +85,6 @@ export function openMcpConnections(project: Pick<Project, 'id' | 'name'>): () =>
     mutating = isMutation;
     controls.setAttribute('aria-busy', 'true');
     submit.disabled = retry.disabled = closeButton.disabled = isMutation;
-    status.textContent = '';
     if (isMutation) setLoadingNotice(dialog, message);
     else loading.hidden = false;
     let notice: string | void;
@@ -127,15 +124,16 @@ export function openMcpConnections(project: Pick<Project, 'id' | 'name'>): () =>
   }
 
   async function copy(field: HTMLInputElement, label: string) {
-    status.textContent = '';
     try {
       await navigator.clipboard.writeText(field.value);
       if (dialog.open) showNotice(`คัดลอก${label}แล้ว`);
     } catch {
       if (!dialog.open) return;
-      field.focus();
-      field.select();
-      status.textContent = `เลือก${label}ไว้แล้ว ใช้คำสั่งคัดลอกของอุปกรณ์`;
+      showNotice(`ปิดกล่องนี้เพื่อเลือก${label} แล้วใช้คำสั่งคัดลอกของอุปกรณ์`, 'คัดลอกอัตโนมัติไม่สำเร็จ', () => {
+        if (!dialog.open) return;
+        field.focus();
+        field.select();
+      });
     }
   }
 

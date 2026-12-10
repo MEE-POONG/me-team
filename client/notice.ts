@@ -7,6 +7,7 @@ type Confirmation = {
 type Notice = {
   title: string;
   message: string;
+  onClose?: () => void;
   confirmation?: Confirmation;
   resolve?: (confirmed: boolean) => void;
 };
@@ -22,6 +23,8 @@ function openNextNotice() {
   const dialog = document.createElement('dialog');
   active = dialog;
   dialog.className = 'app-dialog notice-dialog';
+  dialog.setAttribute('role', 'alertdialog');
+  dialog.setAttribute('aria-modal', 'true');
   dialog.setAttribute('aria-labelledby', 'notice-title');
   dialog.setAttribute('aria-describedby', 'notice-message');
   dialog.innerHTML = `<header class="dialog-head"><h2 id="notice-title"></h2></header>
@@ -38,6 +41,7 @@ function openNextNotice() {
   dialog.addEventListener('close', () => {
     dialog.remove();
     active = null;
+    notice.onClose?.();
     notice.resolve?.(dialog.returnValue === 'confirm');
     queueMicrotask(openNextNotice);
   }, { once: true });
@@ -45,9 +49,9 @@ function openNextNotice() {
   dialog.showModal();
 }
 
-export function showNotice(message: string, title = 'แจ้งเตือน') {
+export function showNotice(message: string, title = 'แจ้งเตือน', onClose?: () => void) {
   if (!message) return;
-  queue.push({ message, title });
+  queue.push({ message, title, onClose });
   queueMicrotask(openNextNotice);
 }
 

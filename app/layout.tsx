@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
+import FormValidationDialogs from './form-validation-dialogs';
 import '../public/styles.css';
 import '../public/login.css';
 import '../public/views.css';
@@ -9,5 +10,5 @@ export const metadata: Metadata = {title:'MeTeam · พื้นที่ทำ�
 export const viewport: Viewport = {width:'device-width', initialScale:1, themeColor:'#2155d6'};
 
 export default function RootLayout({children}: {children: ReactNode}) {
-  return <html lang="th" data-accent="blue" data-mode="light"><body>{children}</body></html>;
+  return <html lang="th" data-accent="blue" data-mode="light"><body><FormValidationDialogs/>{children}</body></html>;
 }

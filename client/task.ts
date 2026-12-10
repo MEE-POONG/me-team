@@ -2,6 +2,7 @@ import { api, avatar, esc, icon, contentSkeleton, loadingPopup, priorityLabel, s
 import { bindImagePreviews, dialogPreviewUrl, checkImage, entityImageSrc, imageEditor, imageTypes, saveEntityImage, validateImageSelection } from './entity-image';
 import { planSummary, statusLabel, workflowNames, workflowSteps } from '../shared/workflow';
 import { handlePlanFieldChange, planFields, updatePlanFields } from './plan-fields';
+import { confirmAction } from './notice';
 import { openProjectShares, openTaskShares } from './task-shares';
 import type { AppState, Task, TaskContext } from './types';
 import type { Status, Workflow } from '../shared/workflow';
@@ -185,7 +186,6 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   let deletedHere = false;
   let loadEpoch = 0;
   let loadError = '';
-  let pendingUndo = null;
   let authorizedId = null;
   let closeShares: (() => void) | undefined;
   const accountId = ctx.getState().user?.id;
@@ -268,7 +268,6 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     commentDraft = '';
     selectedImage = null;
     replyId = null;
-    pendingUndo = null;
     authorizedId = null;
     loadError = '';
     render();
@@ -409,16 +408,10 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   function eventChanges(item: HistoryEvent) {
     return (item.changes || []).filter(change => Object.hasOwn(fieldNames, change.field)).map(change => {
       const label = fieldNames[change.field];
-      const selected = pendingUndo?.historyId === item.id && pendingUndo.field === change.field;
       const target = `data-history="${esc(item.id)}" data-field="${esc(change.field)}"`;
       const allowed = task.canEdit !== false && change.canUndo;
-      let buttons = '';
-      if (allowed && selected) {
-        buttons = `<div class="td-undo-confirm" role="group" aria-label="ยืนยันการย้อนค่า"><span>คืนค่า${esc(label)}เป็นค่าก่อนแก้ไข?</span><div>${action('undo-cancel', 'ยกเลิก', '', 'td-btn-secondary', target)}${action('undo-confirm', 'ยืนยันย้อนค่า', '', 'td-btn-primary', target)}</div></div>`;
-      } else if (allowed) {
-        buttons = action('undo', 'ย้อนค่าช่องนี้', 'history', 'td-btn-plain td-undo-trigger', `${target} aria-label="ย้อนค่า${esc(label)}"`);
-      }
-      return `<section class="td-change"><h4>${esc(label)}</h4><dl><div><dt>ก่อนแก้ไข</dt><dd>${comparisonValue(change.field, change.before)}</dd></div><div><dt>หลังแก้ไข</dt><dd>${comparisonValue(change.field, change.after)}</dd></div></dl>${buttons}</section>`;
+      const undo = allowed ? action('undo', 'ย้อนค่าช่องนี้', 'history', 'td-btn-plain td-undo-trigger', `${target} aria-label="ย้อนค่า${esc(label)}"`) : '';
+      return `<section class="td-change"><h4>${esc(label)}</h4><dl><div><dt>ก่อนแก้ไข</dt><dd>${comparisonValue(change.field, change.before)}</dd></div><div><dt>หลังแก้ไข</dt><dd>${comparisonValue(change.field, change.after)}</dd></div></dl>${undo}</section>`;
     }).join('');
   }
 
@@ -637,7 +630,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         finally { setBusy(false); }
         break;
       case 'open': resetDetail(button.dataset.id); break;
-      case 'tab': tab = button.dataset.tab; pendingUndo = null; renderActivity(); break;
+      case 'tab': tab = button.dataset.tab; renderActivity(); break;
       case 'attach-image': $('input[name="image"]').click(); break;
       case 'remove-image':
         selectedImage = null;
@@ -652,25 +645,23 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         setBusy(true, 'กำลังโหลดรายละเอียดงาน…');
         try { await loadDetail(); } finally { setBusy(false); }
         break;
-      case 'undo':
-        pendingUndo = { historyId: button.dataset.history, field: button.dataset.field, version: base.version };
-        renderActivity();
-        $('[data-act="undo-cancel"]')?.focus();
-        break;
-      case 'undo-cancel':
-        pendingUndo = null;
-        renderActivity();
-        $(`[data-act="undo"][data-history="${CSS.escape(button.dataset.history)}"][data-field="${CSS.escape(button.dataset.field)}"]`)?.focus();
-        break;
-      case 'undo-confirm':
-        if (!pendingUndo || pendingUndo.historyId !== button.dataset.history || pendingUndo.field !== button.dataset.field) return;
+      case 'undo': {
+        const { history: historyId, field } = button.dataset;
+        const label = fieldNames[field];
+        const version = base.version;
+        const confirmed = await confirmAction(`คืนค่า${label}เป็นค่าก่อนแก้ไขหรือไม่?`, {
+          title: 'ยืนยันการย้อนค่า', confirmLabel: 'ยืนยันย้อนค่า',
+        });
+        if (!current() || busy || !button.isConnected) break;
+        if (!confirmed) { button.focus({ preventScroll: true }); break; }
         setBusy(true);
         try {
-          await api(`${endpoint()}/undo`, 'POST', pendingUndo);
-          await synchronizeAfterSave(() => { ctx.notify(`ย้อนค่า${fieldNames[pendingUndo.field]}แล้ว`); resetDetail(taskId, 'history'); });
+          await api(`${endpoint()}/undo`, 'POST', { historyId, field, version });
+          await synchronizeAfterSave(() => { ctx.notify(`ย้อนค่า${label}แล้ว`); resetDetail(taskId, 'history'); });
         } catch (error) { handleError(error, error.status === 409); }
         finally { setBusy(false); }
         break;
+      }
       case 'child':
         defaults = { parentId: task.id }; mode = 'create'; render(); break;
       case 'share': {

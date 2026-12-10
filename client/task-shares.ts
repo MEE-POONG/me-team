@@ -1,4 +1,5 @@
 import { api, avatar, esc, icon, contentSkeleton, loadingPopup, setLoadingNotice } from './ui';
+import { showNotice } from './notice';
 import type { Project, Task } from './types';
 
 type ShareRole = 'view' | 'edit';
@@ -171,7 +172,7 @@ function openShares(target: { id: string; title: string }, notify: (message: str
         identifier.setAttribute('aria-expanded',String(matches.length>0));
         setRecipientStatus(matches.length ? '' : 'ไม่พบบัญชีที่ตรงกัน');
       } catch {
-        if (generation === searchGeneration && dialog.open) setRecipientStatus('ค้นหาบัญชีไม่สำเร็จ ลองพิมพ์อีเมลหรือชื่อผู้ใช้เต็ม');
+        if (generation === searchGeneration && dialog.open) notify('ค้นหาบัญชีไม่สำเร็จ ลองพิมพ์อีเมลหรือชื่อผู้ใช้เต็ม');
       } finally {
         if (generation === searchGeneration) recipientLoading.hidden = true;
       }
@@ -217,17 +218,19 @@ function openShares(target: { id: string; title: string }, notify: (message: str
     created.hidden = false;
     created.innerHTML = `<label class="field">${esc(label)}<input aria-describedby="share-link-help" value="${esc(value)}" readonly></label>
       <button type="button" class="secondary">${icon('copy',16)}คัดลอก${kind}</button>
-      <p class="form-help" id="share-link-help" role="status">${message}</p>`;
+      <p class="form-help" id="share-link-help">${message}</p>`;
     const field = created.querySelector('input');
     created.querySelector('button').onclick = async () => {
-      const help = created.querySelector<HTMLElement>('[role="status"]');
       try {
         await navigator.clipboard.writeText(value);
         if (dialog.open) notify(`คัดลอก${kind}แล้ว`);
       } catch {
-        field.focus();
-        field.select();
-        help.textContent = `เลือก${kind}ไว้แล้ว ใช้คำสั่งคัดลอกของอุปกรณ์`;
+        if (!dialog.open || !field.isConnected) return;
+        showNotice(`ปิดกล่องนี้เพื่อเลือก${kind} แล้วใช้คำสั่งคัดลอกของอุปกรณ์`, 'คัดลอกอัตโนมัติไม่สำเร็จ', () => {
+          if (!dialog.open || !field.isConnected) return;
+          field.focus();
+          field.select();
+        });
       }
     };
   }
