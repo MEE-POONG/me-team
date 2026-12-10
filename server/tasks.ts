@@ -380,7 +380,7 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
   } else if (('parentId' in input && input.parentId !== task.parentId) || ('workspaceId' in input && input.workspaceId !== task.workspaceId)) {
     throw new ApiError(400,'ยังไม่รองรับการเปลี่ยนงานแม่หรือย้ายพื้นที่');
   }
-  const fields = validateFields(input);
+  const { descriptionHtml, ...fields } = validateFields(input);
   validateRange({...task,...fields});
   const plan = await planChange(s,actorId,task,input);
   const decision = fromMainBoard ? null : await transitionDecision(s,task,plan ?? resolvePlan({},task),fields.status,input);
@@ -389,11 +389,12 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
     fields.projectId = project?.id ?? null;
     if (task.parentId && task.projectId !== fields.projectId) throw new ApiError(400,'โปรเจกต์ของงานย่อยอิงตามงานแม่');
   }
-  const changes = Object.entries(fields).filter(([key,value]) => task[key] !== value);
+  const formattingChanged = descriptionHtml !== undefined && descriptionHtml !== (task.descriptionHtml ?? null);
+  const changes = Object.entries(fields).filter(([key,value]) => task[key] !== value || (key === 'description' && formattingChanged));
   const assignOnMove = (fromMainBoard || input.boardMove === true) && fields.status && fields.status!==task.status
     && await confirmBoardResponsibility(s,actorId,{id,workspaceId:task.workspaceId,projectId:task.projectId,shared:task.shared},input.confirmResponsibility);
   const labels:string[] = [];
-  const updates:Input = {};
+  const updates:Input = formattingChanged ? { descriptionHtml } : {};
   if (plan) {
     const label = `${workflowNames[plan.workflow]}${plan.requiresTest ? ' พร้อมขั้นทดสอบ' : ''}`;
     const stored = {workflow:plan.workflow,requiresTest:Number(plan.requiresTest)};
@@ -438,8 +439,8 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
   }
   const eventId = await recordEvent(s,id,actorId,(undoOf ? 'ย้อนคืน' : 'แก้ไข') + labels.join(', '));
   const revisions = changes.filter(([key]) => reversibleFields.has(key)).map(([field,value]) => ({
-    _id:composite(eventId,field),eventId,field,beforeValue:JSON.stringify(fieldValue(field,task[field])),
-    afterValue:JSON.stringify(fieldValue(field,value)),undoOf
+    _id:composite(eventId,field),eventId,field,beforeValue:JSON.stringify(fieldValue(field,task[field],task.descriptionHtml)),
+    afterValue:JSON.stringify(fieldValue(field,value,descriptionHtml)),undoOf
   }));
   if (revisions.length) await rows(s,'history_changes').insertMany(revisions,opt(s));
   const statusChanged = fields.status && fields.status !== task.status;
@@ -638,8 +639,15 @@ async function fieldHistory(s:Store, task:Task, events:Record<string,any>[]) {
     const before = JSON.parse(beforeValue), after = JSON.parse(afterValue);
     const start = field === 'startDate' ? before : task.startDate;
     const due = field === 'dueDate' ? before : task.dueDate;
-    const canUndo = !seen.has(field) && fieldValue(field,task[field]) === after && (!start || !due || start <= due);
+    const current = fieldValue(field,task[field],task.descriptionHtml);
+    const canUndo = !seen.has(field) && JSON.stringify(current) === JSON.stringify(after) && (!start || !due || start <= due);
     seen.add(field);
+    if (field === 'description') {
+      const beforeHtml = before?.html;
+      const afterHtml = after?.html;
+      return {eventId,field,before:beforeHtml ? before.text : before,after:afterHtml ? after.text : after,
+        beforeHtml,afterHtml,canUndo,undoOf};
+    }
     return {eventId,field,before,after,canUndo,undoOf};
   });
 }
@@ -707,5 +715,6 @@ export async function undoField(s:Store, actorId:string, id:string, {version,his
   const change = history.find(row => row.eventId === historyId && row.field === field);
   if (!change) throw noAccess();
   if (!change.canUndo) throw new ApiError(409,'ไม่สามารถย้อนคืนได้ เนื่องจากค่าปัจจุบันเปลี่ยนแปลงแล้ว');
-  await editTask(s,actorId,id,{version,[field]:change.before},change.eventId);
+  const restore = change.beforeHtml ? {descriptionHtml:change.beforeHtml} : {[field]:change.before};
+  await editTask(s,actorId,id,{version,...restore},change.eventId);
 }

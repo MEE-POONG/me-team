@@ -1,10 +1,11 @@
 import { defaultTesting, statusOrder } from '../shared/workflow.ts';
 import type { Plan, Status, Workflow } from '../shared/workflow.ts';
+import { cleanTaskDescription } from './task-description.ts';
 
 type StoredPlan = {workflow:Workflow, requiresTest:boolean | number};
 type PlanInput = {workflow?:unknown, requiresTest?:unknown};
 type TaskInput = PlanInput & Record<string,unknown>;
-type EditableFields = {title:string,description:string,status:Status,priority:string,blocked:number,startDate:string,dueDate:string,projectId:string | null};
+type EditableFields = {title:string,description:string,descriptionHtml:string | null,status:Status,priority:string,blocked:number,startDate:string,dueDate:string,projectId:string | null};
 
 const basePlan:Plan = {workflow:'normal',requiresTest:false};
 
@@ -74,7 +75,14 @@ function derivedStatus(children, manual) {
 function validateFields(input:TaskInput) {
   const fields:Partial<EditableFields> = {};
   if ('title' in input) fields.title = stringField(input.title, 'ชื่องาน', 200, true);
-  if ('description' in input) fields.description = stringField(input.description, 'รายละเอียด', 10000);
+  if ('descriptionHtml' in input) {
+    const { text, html } = cleanTaskDescription(stringField(input.descriptionHtml, 'รูปแบบรายละเอียด', 65536));
+    fields.description = stringField(text, 'รายละเอียด', 10000);
+    fields.descriptionHtml = text ? html : null;
+  } else if ('description' in input) {
+    fields.description = stringField(input.description, 'รายละเอียด', 10000);
+    fields.descriptionHtml = null;
+  }
   if ('status' in input) fields.status = choice(input.status, manualStatuses);
   if ('priority' in input) fields.priority = choice(input.priority, ['low','normal','high']);
   if ('blocked' in input) {
@@ -92,6 +100,9 @@ function validateRange({startDate, dueDate}:{startDate?:string,dueDate?:string})
 
 const fieldLabels = {title:'ชื่องาน',description:'รายละเอียด',priority:'ความสำคัญ',blocked:'ป้ายติดปัญหา',startDate:'วันเริ่ม',dueDate:'กำหนดส่ง',projectId:'โปรเจกต์'};
 const reversibleFields = new Set(['title','description','priority','blocked','startDate','dueDate']);
-const fieldValue = (key,value) => key === 'blocked' ? Boolean(value) : value;
+function fieldValue(key, value, descriptionHtml?:string) {
+  if (key === 'description' && descriptionHtml) return { text: value, html: descriptionHtml };
+  return key === 'blocked' ? Boolean(value) : value;
+}
 
 export { resolvePlan, idField, noAccess, noDelete, checkVersion, canDelete, derivedStatus, terminal, validateFields, validateRange, fieldLabels, reversibleFields, fieldValue };

@@ -1121,6 +1121,41 @@ test('field undo compares current versions, preserves other fields, and records 
   await undo(dateEvent.id,'startDate',409);
 });
 
+test('rich task descriptions stay searchable and restore formatting with field undo', async t => {
+  const client = (await fixture(t))();
+  await client.register('rich-description@example.test');
+  const workspaceId = (await client.state()).workspaces[0].id;
+  const description = 'แผน & งาน\nรายการแรก\nรายการที่สอง\nลิงก์';
+  const {id} = await client.call('POST','tasks',{workspaceId,title:'รายละเอียดงาน',description},201);
+  const path = 'tasks/' + id;
+  const task = async () => (await client.state()).tasks.find(row => row.id === id);
+  const edit = async fields => client.call('PATCH',path,{version:(await task()).version,...fields});
+  const latest = async () => (await client.call('GET',path)).history[0];
+  const undo = async historyId => client.call('POST',path+'/undo',{version:(await task()).version,historyId,field:'description'});
+
+  const html = '<h2>แผน &amp; งาน</h2><ul><li>รายการแรก</li><li>รายการที่สอง</li></ul>' +
+    '<p><a href="https://example.test/" target="_blank" rel="noopener noreferrer">ลิงก์</a></p>';
+  await edit({descriptionHtml:'<h2 style="color:red">แผน &amp; งาน</h2><ul><li>รายการแรก</li><li>รายการที่สอง</li></ul>' +
+    '<p><a href="https://example.test/" class="discard">ลิงก์</a><img src="https://example.test/photo.png"></p>'});
+  assert.equal((await task()).description,description);
+  assert.equal((await task()).descriptionHtml,html);
+  const formatted = await latest();
+  assert.equal(formatted.changes.length,1);
+  assert.equal(formatted.changes[0].before,description);
+  assert.equal(formatted.changes[0].after,description);
+  assert.equal(formatted.changes[0].afterHtml,html);
+  await undo(formatted.id);
+  assert.equal((await task()).descriptionHtml,null);
+
+  await edit({descriptionHtml:html});
+  await edit({description});
+  const plain = await latest();
+  assert.equal(plain.changes[0].beforeHtml,html);
+  assert.equal((await task()).descriptionHtml,null);
+  await undo(plain.id);
+  assert.equal((await task()).descriptionHtml,html);
+});
+
 test('due reminders respect the account, membership, active status and current date after a reschedule', async t => {
   const newClient = await fixture(t);
   const owner = newClient(), member = newClient();

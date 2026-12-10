@@ -17,7 +17,7 @@ export type SharedProject = Pick<Project, 'id' | 'name' | 'color' | 'imageUrl'>;
 export interface Task extends Plan {
   id: string; workspaceId: string; projectId: string | null; parentId: string | null;
   creatorId?: string;
-  title: string; description: string; status: Status; blocked: boolean;
+  title: string; description: string; descriptionHtml?: string | null; status: Status; blocked: boolean;
   priority: 'low' | 'normal' | 'high'; startDate: string; dueDate: string; version: number;
   assigneeIds: string[]; canEdit: boolean; canDelete: boolean; canApprove: boolean;
   canShare: boolean; shared?: boolean;

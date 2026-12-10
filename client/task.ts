@@ -3,6 +3,7 @@ import { bindImagePreviews, dialogPreviewUrl, checkImage, entityImageSrc, imageE
 import { planSummary, statusLabel, workflowNames, workflowSteps } from '../shared/workflow';
 import { handlePlanFieldChange, planFields, updatePlanFields } from './plan-fields';
 import { confirmAction } from './notice';
+import type { createDescriptionEditor } from './description-editor';
 import { openProjectShares, openTaskShares } from './task-shares';
 import type { AppState, Task, TaskContext } from './types';
 import type { Status, Workflow } from '../shared/workflow';
@@ -12,7 +13,7 @@ type DraftTask = Pick<Task, 'workspaceId' | 'parentId' | 'projectId' | 'title' |
 type Feedback = { part: string, note: string, stage: Status, authorName: string, createdAt: string };
 type CommentImage = { url: string, name: string };
 type TaskComment = { id: string, authorId?: string, authorName: string, body: string, parentId?: string, createdAt: string, image?: CommentImage };
-type FieldChange = {field: string, before: string | boolean, after: string | boolean, canUndo: boolean};
+type FieldChange = {field: string, before: string | boolean, after: string | boolean, beforeHtml?: string, afterHtml?: string, canUndo: boolean};
 type HistoryEvent = {id: string, authorName: string, body: string, createdAt: string, changes?: FieldChange[], reviewFeedback?: Feedback};
 type ChecklistItem = {id:string;title:string;done:boolean};
 type TaskDetail = {comments: TaskComment[], history: HistoryEvent[], reviewFeedback?: Feedback, checklist?: ChecklistItem[]};
@@ -46,14 +47,15 @@ function dueDate(value: string) {
   return value ? esc(fullDate.format(new Date(value + 'T00:00:00+07:00'))) : 'ไม่ได้ระบุ';
 }
 
-function comparisonValue(field: string, value: FieldChange['before']) {
+function comparisonValue(field: string, value: FieldChange['before'], html?: string) {
   if (field === 'blocked') return value ? 'ติดปัญหา' : 'ไม่มีป้ายติดปัญหา';
   if (typeof value !== 'string') return '';
   if (field === 'priority') return esc(priorityLabel[value] || value);
   if (field === 'startDate' || field === 'dueDate') return dueDate(value);
   if (!value) return 'ไม่ได้ระบุ';
-  if (value.length <= 120) return esc(value);
-  return `<details><summary>${esc(Array.from(value).slice(0, 110).join(''))}… <span>อ่านทั้งหมด</span></summary><p>${esc(value)}</p></details>`;
+  const content = html ? `<div class="td-rich-content">${html}</div>` : esc(value);
+  if (value.length <= 120) return content;
+  return `<details><summary>${esc(Array.from(value).slice(0, 110).join(''))}… <span>อ่านทั้งหมด</span></summary>${html ? content : `<p>${content}</p>`}</details>`;
 }
 
 function linkedText(body: string) {
@@ -181,6 +183,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   bindImagePreviews(dialog);
   const commentPreview = dialogPreviewUrl(dialog);
   let selectedImage: File | null = null;
+  let descriptionEditor: ReturnType<typeof createDescriptionEditor> | undefined;
   let retryEditor: HTMLFieldSetElement | null = null;
   let busy = false;
   let deletedHere = false;
@@ -198,6 +201,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
 
   function closeForAccessChange() {
     closeShares?.();
+    destroyDescriptionEditor();
     loadEpoch++;
     dialog.replaceChildren();
     dialog.close();
@@ -246,6 +250,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
 
   function setBusy(value: boolean, label = 'กำลังบันทึกข้อมูล…') {
     busy = value;
+    descriptionEditor?.setEditable(!value);
     dialog.toggleAttribute('data-saving', value);
     dialog.querySelector('.td-scroll')?.setAttribute('aria-busy', String(value));
     setLoadingNotice(dialog, value ? label : '');
@@ -399,7 +404,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       ${cover ? `<a class="td-cover-link" href="${esc(cover)}" target="_blank" rel="noopener noreferrer"><img class="td-cover" src="${esc(cover)}" alt="รูปปกงาน ${esc(task.title)}"></a>` : ''}
       ${compact ? feedbackBlock(details?.reviewFeedback) : workflowPanel()}
       ${meta ? `<dl class="td-meta">${meta}</dl>` : ''}
-      ${task.description || !compact ? `<section class="td-section"><h3>รายละเอียด</h3>${task.description ? `<p class="td-prose">${linkedText(task.description)}</p>` : '<p class="td-empty-mini">ยังไม่มีรายละเอียด</p>'}</section>` : ''}
+      ${task.description || !compact ? `<section class="td-section"><h3>รายละเอียด</h3>${task.descriptionHtml ? `<div class="td-rich-content">${task.descriptionHtml}</div>` : task.description ? `<p class="td-prose">${linkedText(task.description)}</p>` : '<p class="td-empty-mini">ยังไม่มีรายละเอียด</p>'}</section>` : ''}
       ${subtasks(state)}
       ${compact ? `<section class="td-section td-checklist" aria-labelledby="td-checklist-title">${checklistBody()}</section>` : ''}
       <section class="td-section td-activity"><div class="td-tabbar" aria-label="กิจกรรมของงาน">${['comments', 'history'].map(item => `<button type="button" data-act="tab" data-tab="${item}" aria-pressed="${tab === item}">${icon(item === 'comments' ? 'message-square' : 'history', 16)}${item === 'comments' ? 'ความคิดเห็น' : 'ประวัติ'}</button>`).join('')}</div><div class="td-activity-panel"></div></section>`;
@@ -411,7 +416,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       const target = `data-history="${esc(item.id)}" data-field="${esc(change.field)}"`;
       const allowed = task.canEdit !== false && change.canUndo;
       const undo = allowed ? action('undo', 'ย้อนค่าช่องนี้', 'history', 'td-btn-plain td-undo-trigger', `${target} aria-label="ย้อนค่า${esc(label)}"`) : '';
-      return `<section class="td-change"><h4>${esc(label)}</h4><dl><div><dt>ก่อนแก้ไข</dt><dd>${comparisonValue(change.field, change.before)}</dd></div><div><dt>หลังแก้ไข</dt><dd>${comparisonValue(change.field, change.after)}</dd></div></dl>${undo}</section>`;
+      return `<section class="td-change"><h4>${esc(label)}</h4><dl><div><dt>ก่อนแก้ไข</dt><dd>${comparisonValue(change.field, change.before, change.beforeHtml)}</dd></div><div><dt>หลังแก้ไข</dt><dd>${comparisonValue(change.field, change.after, change.afterHtml)}</dd></div></dl>${undo}</section>`;
     }).join('');
   }
 
@@ -472,7 +477,11 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const inheritsPlan = Boolean(task.parentId) || creatingInProject();
     return `<h2 id="td-title" tabindex="-1">${title}</h2><form id="td-edit-form" data-form="edit" class="td-edit">
       <label class="td-field td-wide"><span>ชื่องาน <em>*</em></span><input name="title" required maxlength="200" value="${esc(task.title)}" placeholder="ระบุชื่องาน" autocomplete="off"></label>
-      <label class="td-field td-wide"><span>รายละเอียด</span><textarea name="description" maxlength="10000" rows="3" placeholder="เพิ่มรายละเอียดของงาน">${esc(task.description)}</textarea></label>
+      <div class="td-field td-wide"><span id="td-description-label">รายละเอียด</span>
+        <div class="td-description-editor" data-description-editor aria-busy="true">
+          <div role="status"><span class="skeleton-status">กำลังเตรียมตัวแก้ไขรายละเอียด…</span><span class="skeleton skeleton-block" aria-hidden="true"></span></div>
+        </div>
+      </div>
       ${imageEditor('รูปปกงาน',task.id ? entityImageSrc('tasks',task.id,task.imageUrl) : '')}
       ${task.shared || inheritsPlan ? '' : `<label class="td-field"><span>โปรเจกต์</span><select name="projectId"><option value="">ไม่ระบุโปรเจกต์</option>${projects.map(project => `<option value="${esc(project.id)}"${project.id === task.projectId ? ' selected' : ''}>${esc(project.name)}</option>`).join('')}</select></label>`}
       ${inheritsPlan ? '' : workflowEditor(task, mode === 'create' || task.canEditWorkflow)}
@@ -484,7 +493,35 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       </form>`;
   }
 
+  function destroyDescriptionEditor() {
+    descriptionEditor?.destroy();
+    descriptionEditor = undefined;
+  }
+
+  async function mountDescriptionEditor() {
+    const root = $('[data-description-editor]');
+    const submit = $<HTMLButtonElement>('button[form="td-edit-form"]');
+    const { description, descriptionHtml } = task;
+    submit.disabled = true;
+    try {
+      const { createDescriptionEditor } = await import('./description-editor');
+      if (!current() || !root.isConnected) return;
+      const content = descriptionHtml || `<p>${linkedText(description).replace(/\r?\n/g, '<br>')}</p>`;
+      descriptionEditor = createDescriptionEditor(root, content);
+    } catch {
+      if (!current() || !root.isConnected) return;
+      root.innerHTML = `<textarea name="description" aria-labelledby="td-description-label" maxlength="10000" rows="3" placeholder="เพิ่มรายละเอียดของงาน">${esc(description)}</textarea>`;
+      ctx.notify('เปิดตัวแก้ไขแบบจัดรูปแบบไม่ได้ คุณยังกรอกรายละเอียดเป็นข้อความได้');
+    } finally {
+      if (current() && root.isConnected) {
+        root.removeAttribute('aria-busy');
+        submit.disabled = false;
+      }
+    }
+  }
+
   function render() {
+    destroyDescriptionEditor();
     const state = ctx.getState();
     if (protectedId() && authorizedId !== protectedId()) {
       dialog.dataset.mode = 'loading';
@@ -507,7 +544,10 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       <div class="td-scroll">${action('reload', 'โหลดข้อมูลล่าสุด', null, 'td-btn-secondary td-reload', 'hidden')}${isDetail ? detailBody(state) : isDelete ? `<h2 id="td-title" tabindex="-1">ย้ายงานเข้าถังขยะ?</h2><p class="td-delete-note">งาน “${esc(task.title)}” และงานย่อย ${taskFamily(task, state.tasks).descendantCount} งาน รวมถึงความคิดเห็นและประวัติของงานเหล่านี้ จะถูกย้ายไปพร้อมกัน คุณกู้คืนได้จากถังขยะภายในเวลาที่กำหนด</p>` : editBody(state)}</div>
       <footer class="td-footer">${isDetail ? `${task.canDelete === false ? '' : action('delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger-plain')}<div class="td-push"></div>${task.canShare ? action('share', task.projectId ? 'แชร์โปรเจกต์' : 'แชร์งาน', 'user-plus', 'td-btn-secondary') : ''}${task.canEdit === false ? '' : action('edit', 'แก้ไขงาน', 'pencil', 'td-btn-primary')}` : `${action('cancel', 'ยกเลิก', '', 'td-btn-secondary')} ${isDelete ? action('confirm-delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger') : `<button type="submit" form="td-edit-form" class="td-btn td-btn-primary">${icon(mode === 'create' ? 'plus' : 'check', 16)} ${mode === 'create' ? (task.parentId ? 'สร้างงานย่อย' : 'สร้างงาน') : 'บันทึก'}</button>`}`}</footer>`;
     if (isDetail) renderActivity();
-    else updateAssigneeCount();
+    else if (!isDelete) {
+      updateAssigneeCount();
+      void mountDescriptionEditor();
+    }
     dialog.insertAdjacentHTML('beforeend', loadingPopup());
     if (dialog.open) {
       const focus = isDetail || isDelete ? $('#td-title') : $('[name="title"]');
@@ -529,6 +569,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
 
   function retryCover(savedId:string,editor:HTMLFieldSetElement,error:Error) {
     // The task has committed. Keep the original file input, and restrict retries to the image endpoint.
+    destroyDescriptionEditor();
     ++loadEpoch;
     taskId = savedId;
     mode = 'cover-retry';
@@ -562,6 +603,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   });
   dialog.addEventListener('close', () => {
     closeShares?.();
+    destroyDescriptionEditor();
     loadEpoch++;
     if (activeDialog === dialog) { activeDialog = null; checkOpenTaskAccess = null; }
     dialog.remove();
@@ -734,14 +776,19 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       }
       return;
     }
+    if (form.querySelector('[data-description-editor][aria-busy="true"]')) return;
     const title = String(data.get('title') || '').trim();
     if (!title) {
       (form.elements.namedItem('title') as HTMLInputElement).setCustomValidity('กรุณาระบุชื่องาน');
       form.reportValidity();
       return;
     }
+    const descriptionHtml = descriptionEditor?.changedHtml();
+    const description = data.get('description');
     const edit = {
-      title, description: String(data.get('description') || '').trim(),
+      title,
+      ...(descriptionHtml !== undefined ? {descriptionHtml}
+        : typeof description === 'string' && description !== base.description ? {description: description.trim()} : {}),
       priority: data.get('priority'),
       ...(data.has('workflow') ? { workflow: String(data.get('workflow')) as Workflow, requiresTest: data.get('requiresTest')==='true' } : {}),
       startDate: data.get('startDate'), dueDate: data.get('dueDate'),
