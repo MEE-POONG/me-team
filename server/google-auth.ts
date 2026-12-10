@@ -19,7 +19,7 @@ function googleConfig() {
   const clientId = process.env.AUTH_GOOGLE_ID?.trim();
   const clientSecret = process.env.AUTH_GOOGLE_SECRET?.trim();
   const secret = process.env.AUTH_SECRET?.trim();
-  const base = URL.parse(process.env.APP_BASE_URL?.trim() || process.env.AUTH_URL?.trim() || 'http://localhost:3010');
+  const base = URL.parse(process.env.APP_BASE_URL?.trim() || process.env.AUTH_URL?.trim() || 'http://localhost:20020');
   if (!clientId || !clientSecret || !secret || !base || base.username || base.password || base.pathname !== '/' || base.search || base.hash) return null;
   const secure = base.protocol === 'https:';
   if (!secure && (base.protocol !== 'http:' || !loopbackHosts.includes(base.hostname))) return null;

@@ -13,7 +13,7 @@ const root = import.meta.dirname;
 const environmentFile = resolve(root,'.env');
 if (existsSync(environmentFile)) process.loadEnvFile(environmentFile);
 const hostname = process.env.HOST || '127.0.0.1';
-const port = Number(process.env.PORT || 3010);
+const port = Number(process.env.PORT || 20020);
 const dev = process.argv.includes('--dev') || !existsSync(resolve(root,'.next/BUILD_ID'));
 const store = await openMongo(process.env.DATABASE_URL).catch(error => {
   console.error(error instanceof MongoServerSelectionError

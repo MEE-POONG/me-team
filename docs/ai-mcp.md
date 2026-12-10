@@ -4,13 +4,13 @@ MeTeam ใช้ Streamable HTTP ที่ `/api/mcp` ให้ AI อ่าน�
 
 ## เชื่อม Codex จากหน้าโปรเจกต์
 
-1. ตั้ง `MCP_PROJECT_TOKENS_ENABLED=true` และ `APP_BASE_URL` ในสภาพแวดล้อมของ `me-team` แล้วเริ่มแอปใหม่ ใช้ HTTPS บนเซิร์ฟเวอร์ หรือ `http://127.0.0.1:3010` เมื่อทดสอบบนเครื่อง เปิดเว็บผ่าน URL เดียวกับที่ตั้งไว้ หากมี reverse proxy ให้ส่ง `Host` ของ MeTeam และส่วนหัว `Authorization` มาที่แอป
+1. ตั้ง `MCP_PROJECT_TOKENS_ENABLED=true` และ `APP_BASE_URL` ในสภาพแวดล้อมของ `me-team` แล้วเริ่มแอปใหม่ ใช้ HTTPS บนเซิร์ฟเวอร์ หรือ `http://127.0.0.1:20020` เมื่อทดสอบบนเครื่อง เปิดเว็บผ่าน URL เดียวกับที่ตั้งไว้ หากมี reverse proxy ให้ส่ง `Host` ของ MeTeam และส่วนหัว `Authorization` มาที่แอป
 2. เข้าสู่ระบบด้วยบัญชีจริง เปิดโปรเจกต์ที่คุณเป็นสมาชิกหรืออยู่ในพื้นที่ที่คุณเป็นเจ้าของ แล้วกด **เชื่อม AI** ตั้งชื่อการเชื่อมต่อและกด **สร้างโทเค็น** โทเค็นจะแสดงครั้งเดียว มีอายุ 30 วัน และใช้ได้กับโปรเจกต์และ MCP URL ที่ออกโทเค็นให้
 3. เพิ่มการตั้งค่าต่อไปนี้ใน `config.toml` ของ Codex โดยใช้ URL ที่หน้า MeTeam แสดง ให้โปรเซส Codex อ่านโทเค็นผ่านตัวแปร `METEAM_MCP_TOKEN` ถ้าต้องการเชื่อมหลายโปรเจกต์ ให้ใช้ชื่อใน `[mcp_servers.…]` และชื่อตัวแปรต่างกันสำหรับแต่ละโปรเจกต์ [คู่มือการตั้งค่า MCP ของ Codex](https://learn.chatgpt.com/docs/extend/mcp?surface=cli)
 
 ```toml
 [mcp_servers.meteam]
-url = "http://127.0.0.1:3010/api/mcp"
+url = "http://127.0.0.1:20020/api/mcp"
 bearer_token_env_var = "METEAM_MCP_TOKEN"
 ```
 
