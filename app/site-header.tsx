@@ -6,11 +6,14 @@ export default function SiteHeader({ currentPage }: { currentPage: 'home' | 'gui
   return (
     <header className={styles.header}>
       <div className={styles.inner}>
-        <a className={styles.brand} href="/" aria-current={currentPage === 'home' ? 'page' : undefined}>
+        <a className={styles.brand} href="/">
           <Image src="/api/branding/logo" alt="" width={36} height={36} unoptimized />
           MeTeam
         </a>
         <nav className={styles.actions} aria-label="เมนูหลัก">
+          <a className={styles.link} href="/" aria-current={currentPage === 'home' ? 'page' : undefined}>
+            หน้าแรก
+          </a>
           <a className={styles.link} href="/guide" aria-current={currentPage === 'guide' ? 'page' : undefined}>
             คู่มือการใช้งาน
           </a>

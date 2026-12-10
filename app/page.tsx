@@ -3,6 +3,7 @@ import Image from 'next/image';
 import { paths } from '../client/icons';
 import LegacyWorkspaceLink from './legacy-workspace-link';
 import SiteHeader from './site-header';
+import WorkspacePreviewImage from './workspace-preview-image';
 import styles from './landing.module.css';
 
 export const metadata: Metadata = {
@@ -79,13 +80,10 @@ export default function Home() {
 
           <figure className={styles.preview} id="workspace-preview" tabIndex={-1}>
             <div className={styles.previewViewport}>
-              <Image
-                src="/landing-workspace.webp"
+              <WorkspacePreviewImage
+                slot="landing-workspace-image"
                 alt="ภาพรวมงานใน MeTeam แสดงสถานะงาน โปรเจกต์ ผู้รับผิดชอบ และกำหนดส่ง"
-                width={1600}
-                height={840}
                 loading="eager"
-                unoptimized
               />
             </div>
           </figure>

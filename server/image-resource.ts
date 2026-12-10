@@ -4,7 +4,6 @@ import type { ServerResponse } from 'node:http';
 
 // These two independently deployed MeTeam apps use the same Resource / CDN contract.
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
-export const logoPath = '/api/branding/logo';
 export const extensions: Record<string, string[]> = {
   'image/jpeg': ['.jpg', '.jpeg'], 'image/png': ['.png'], 'image/webp': ['.webp'], 'image/gif': ['.gif'],
 };
@@ -23,7 +22,7 @@ export function deliveryOrigin() {
   return url.origin;
 }
 
-function deliveryUrl(value: unknown) {
+export function deliveryUrl(value: unknown) {
   const url = typeof value === 'string' ? URL.parse(value) : null;
   if (!url || url.origin !== deliveryOrigin() || url.username || url.password || !url.pathname.slice(1)) {
     throw new ImageStorageError(502, 'ลิงก์รูปภาพจาก Me Resource ไม่ถูกต้อง');
@@ -31,8 +30,8 @@ function deliveryUrl(value: unknown) {
   return url;
 }
 
-export function redirectImage(res: ServerResponse, publicUrl?: string) {
-  res.writeHead(302, { Location: publicUrl ? deliveryUrl(publicUrl).href : '/mark.svg', 'Cache-Control': 'no-store' });
+export function redirectImage(res: ServerResponse, publicUrl?: string, fallback = '/mark.svg') {
+  res.writeHead(302, { Location: publicUrl ? deliveryUrl(publicUrl).href : fallback, 'Cache-Control': 'no-store' });
   res.end();
 }
 

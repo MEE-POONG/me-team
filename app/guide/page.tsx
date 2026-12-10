@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import Image from 'next/image';
+import WorkspacePreviewImage from '../workspace-preview-image';
 import { paths } from '../../client/icons';
 import { workspacePath } from '../../shared/routes';
 import SiteHeader from '../site-header';
@@ -337,12 +338,9 @@ export default function GuidePage() {
             </div>
 
             <figure className={styles.previewFrame}>
-              <Image
-                src="/landing-workspace.webp"
+              <WorkspacePreviewImage
+                slot="guide-workspace-image"
                 alt="ตัวอย่างหน้าจอพื้นที่ทำงานของ MeTeam แสดงแถบเมนูด้านซ้ายและรายการงาน"
-                width={1600}
-                height={840}
-                unoptimized
               />
               <figcaption className={styles.previewCaption}>
                 <strong>ดูให้คุ้นตา:</strong> ด้านซ้ายมือไว้เลือกพื้นที่ทำงาน เปลี่ยนเมนู และเข้าโปรเจกต์

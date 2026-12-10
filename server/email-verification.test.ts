@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash, createHmac } from 'node:crypto';
 import { once } from 'node:events';
+import { readFile } from 'node:fs/promises';
 import test, { type TestContext } from 'node:test';
 import nodemailer from 'nodemailer';
+import sharp from 'sharp';
 import { createAccount } from './accounts.ts';
 import { beginEmailVerification, confirmEmailVerification, resendEmailVerification } from './email-verification.ts';
 import { makeServer } from './main.ts';
@@ -77,6 +79,62 @@ test('email confirmation limits resends and guesses and rejects expired challeng
   await assert.rejects(resendEmailVerification(store,challengeId,mail),{status:400});
   await challenges.updateOne({},{$set:{attempts:0,expiresAt:new Date(Date.now()-1000)}});
   await assert.rejects(confirmEmailVerification(store,challengeId,messages[1].code,create),{status:400});
+});
+
+test('signup email embeds a padded PNG from the configured CDN and falls back when the custom logo is unavailable',async t => {
+  const store = await testStore(t);
+  const cdn = 'https://images.example.test';
+  const url = cdn + '/account/mail-logo/public';
+  const originalOrigin = process.env.ME_IMAGE_DELIVERY_ORIGIN;
+  process.env.ME_IMAGE_DELIVERY_ORIGIN = cdn;
+  t.after(() => {
+    if (originalOrigin === undefined) delete process.env.ME_IMAGE_DELIVERY_ORIGIN;
+    else process.env.ME_IMAGE_DELIVERY_ORIGIN = originalOrigin;
+  });
+  const image = await sharp({create:{width:96,height:48,channels:3,background:'#1a80ff'}})
+    .webp({lossless:true}).toBuffer();
+  const bundled = await readFile(new URL('../public/meteam-mail-mark.png',import.meta.url));
+  const branding = rows(store,'site_branding');
+  const id = 'email-brand-image';
+  await branding.insertOne({_id:id,publicUrl:url});
+  let unavailable = false;
+  const fetchLogo = t.mock.method(globalThis,'fetch',async (input:URL,options:RequestInit) => {
+    assert.equal(input.href,url);
+    assert.equal(options.redirect,'error');
+    assert.ok(options.signal);
+    return unavailable ? new Response(null,{status:503}) : new Response(new Uint8Array(image));
+  });
+  const embedded:Buffer[] = [];
+  const mail:MailSender = {async send(_email,_subject,_text,presentation) {
+    const [attachment] = presentation?.attachments ?? [];
+    assert.ok(attachment && Buffer.isBuffer(attachment.content));
+    assert.equal(attachment.contentType,'image/png');
+    assert.equal(attachment.contentDisposition,'inline');
+    assert.ok(presentation.html.includes(`src="cid:${attachment.cid}"`));
+    embedded.push(attachment.content);
+  }};
+  const {challengeId} = await beginEmailVerification(store,account,mail);
+  assert.equal(fetchLogo.mock.callCount(),1);
+  const {format,width,height,hasAlpha} = await sharp(embedded[0]).metadata();
+  assert.deepEqual({format,width,height,hasAlpha},{format:'png',width:64,height:64,hasAlpha:true});
+  const pixels = await sharp(embedded[0]).raw().toBuffer();
+  assert.equal(pixels[3],0);
+  const center = (32 * width + 32) * 4;
+  assert.deepEqual([...pixels.subarray(center,center + 4)],[26,128,255,255]);
+
+  const resend = async () => {
+    await rows(store,'email_verifications').updateOne({},{$set:{issuedAt:new Date(Date.now()-61_000)}});
+    await rows(store,'email_verification_deliveries').updateOne({},{$set:{expiresAt:new Date(Date.now()-1000)}});
+    await resendEmailVerification(store,challengeId,mail);
+  };
+  unavailable = true;
+  await resend();
+  assert.equal(fetchLogo.mock.callCount(),2);
+  assert.deepEqual(embedded[1],bundled);
+  await branding.updateOne({_id:id},{$set:{publicUrl:'https://other.example.test/mail-logo.png'}});
+  await resend();
+  assert.equal(fetchLogo.mock.callCount(),2);
+  assert.deepEqual(embedded[2],bundled);
 });
 
 test('pending eight-digit signups can finish from the original form, including after a resend',async t => {

@@ -11,7 +11,7 @@ import { createDemo } from './seed.ts';
 import { getReminders, updateReminders } from './reminders.ts';
 import { checkOrigin, readJson } from './request.ts';
 import { attachImage, loadCommentImage, type ImageService } from './comment-files.ts';
-import { ImageStorageError, logoPath, redirectImage } from './image-resource.ts';
+import { ImageStorageError, redirectImage } from './image-resource.ts';
 import * as resource from './resource.ts';
 import { cleanupAfterCommit, cleanupQueuedImages, handleEntityImage } from './entity-images.ts';
 import { deleteWorkspace } from './workspace-deletion.ts';
@@ -21,6 +21,7 @@ import { beginEmailVerification, confirmEmailVerification, resendEmailVerificati
 import { googleAuthOptions, handleGoogleAuth } from './google-auth.ts';
 import { googleSetupPath } from '../shared/account.ts';
 import { workspacePath } from '../shared/routes.ts';
+import { brandingImageDefaults, parseBrandingImagePath } from '../shared/branding.ts';
 import { beginCheckout, billingConfig, billingStatus, receiveStripeEvent } from './billing.ts';
 import { handleMcp } from './mcp.ts';
 import { acceptProjectInvite, inviteToProject, listProjectShares, revokeProjectShare } from './project-invitations.ts';
@@ -179,9 +180,16 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       const method = req.method;
       if (await handleMcp(store, req, res, path, throttle)) return;
       if (!path.startsWith('/api/')) throw new ApiError(404, 'ไม่พบ API ที่เรียกใช้');
-      if (path === logoPath && (method === 'GET' || method === 'HEAD')) {
-        const logo = await rows(store,'site_branding').findOne({_id:'logo'}, {projection:{publicUrl:1}});
-        return redirectImage(res,logo?.publicUrl);
+      const brandingSlot = parseBrandingImagePath(path);
+      if (brandingSlot && (method === 'GET' || method === 'HEAD')) {
+        const image = await rows(store, 'site_branding').findOne(
+          { _id: brandingSlot }, { projection: { publicUrl: 1 } },
+        );
+        if (brandingSlot === 'workspace-signin-image' && !image?.publicUrl && url.searchParams.get('custom') === '1') {
+          res.writeHead(204, { 'Cache-Control': 'no-store' });
+          return res.end();
+        }
+        return redirectImage(res, image?.publicUrl, brandingImageDefaults[brandingSlot]);
       }
       if (path === '/api/health/ready' && (method === 'GET' || method === 'HEAD')) {
         try { await store.db.command({ ping: 1 }, { signal: AbortSignal.timeout(2000) }); }

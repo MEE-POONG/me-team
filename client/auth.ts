@@ -2,6 +2,7 @@ import { api, esc, icon } from './ui';
 import { renderRecovery } from './recovery';
 import type { ShareInvite } from './task-shares';
 import { workspacePath } from '../shared/routes';
+import { brandingImagePath } from '../shared/branding';
 import { googleSetupPath, signupCodeLength, usernameHint, usernamePattern } from '../shared/account';
 
 export const googleContinuation = 'continue-google';
@@ -35,7 +36,7 @@ type AuthOptions = {
 const authCard = (title:string,body:string) => `<main class="auth-page"><section class="auth-card"><div class="brand"><img src="/api/branding/logo" width="38" height="38" alt=""><span>MeTeam</span></div><h1>${title}</h1>${body}</section></main>`;
 
 const loginLayout = (intro: string, body: string) => `<main class="login-page">
-  <div class="login-visual" aria-hidden="true"></div>
+  <div class="login-visual" aria-hidden="true"><img alt="" loading="lazy"></div>
   <div class="brand login-brand"><img src="/api/branding/logo" width="42" height="42" alt=""><span>MeTeam</span></div>
   <section class="login-form-panel" aria-labelledby="login-title"><div class="login-form-inner">
     <h1 id="login-title">เข้าสู่ระบบ</h1><p class="login-intro">${intro}</p>${body}
@@ -199,6 +200,14 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
         ${register?'':'<button type="button" class="text-btn forgot-link" id="auth-forgot">ลืมรหัสผ่าน?</button>'}
         <div class="auth-links">${modeToggle}${demoButton}</div>`);
     message='';
+    const visual=host.querySelector<HTMLImageElement>('.login-visual img');
+    if (visual) {
+      visual.addEventListener('error', () => {
+        visual.parentElement?.classList.add('login-visual-default');
+        visual.remove();
+      }, { once: true });
+      visual.src = brandingImagePath('workspace-signin-image') + '?custom=1';
+    }
     const google=host.querySelector<HTMLButtonElement>('[data-google]');
     const divider=host.querySelector<HTMLElement>('[data-google-divider]');
     googleOptions??=api<GoogleOptions>('/api/auth/options').catch(()=>({google:false}));

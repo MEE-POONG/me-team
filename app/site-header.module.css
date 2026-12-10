@@ -109,7 +109,7 @@
   }
 }
 
-@media (max-width: 480px) {
+@media (max-width: 540px) {
   .inner {
     gap: 0;
     padding-block: 2px 6px;
@@ -123,5 +123,20 @@
 
   .anchor {
     scroll-margin-block-start: 112px;
+  }
+}
+
+@media (max-width: 360px) {
+  .inner {
+    width: calc(100% - 24px);
+  }
+
+  .actions {
+    gap: 4px;
+    font-size: clamp(12px, 4vw, 13px);
+  }
+
+  .start {
+    padding-inline: 8px;
   }
 }

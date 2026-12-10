@@ -1,10 +1,46 @@
 import { readFile } from 'node:fs/promises';
+import sharp from 'sharp';
+import { deliveryUrl, MAX_IMAGE_BYTES } from './image-resource.ts';
+import { rows, type Store } from './mongo.ts';
 import type { MailSender } from './recovery-mail.ts';
 
 const logoUrl = new URL('../public/meteam-mail-mark.png',import.meta.url);
 const logoCid = 'signup-mark@meteam';
 
-export async function sendSignupCodeEmail(mail:MailSender,email:string,code:string,lifetimeMinutes:number) {
+async function signupLogo(store:Store) {
+  try {
+    const image = await rows(store,'site_branding').findOne({_id:'email-brand-image'},{projection:{publicUrl:1}});
+    if (image?.publicUrl) {
+      const response = await fetch(deliveryUrl(image.publicUrl),{redirect:'error',signal:AbortSignal.timeout(3000)});
+      if (!response.ok) {
+        await response.body?.cancel();
+      } else if (response.body) {
+        const chunks:Uint8Array[] = [];
+        let size = 0;
+        const reader = response.body.getReader();
+        try {
+          for (;;) {
+            const {done,value} = await reader.read();
+            if (done) break;
+            size += value.byteLength;
+            if (size > MAX_IMAGE_BYTES) throw new Error('Email brand image exceeds the size limit');
+            chunks.push(value);
+          }
+        } finally {
+          await reader.cancel().catch(() => {});
+          reader.releaseLock();
+        }
+        return await sharp(Buffer.concat(chunks,size),{limitInputPixels:80_000_000})
+          .resize(64,64,{fit:'contain',background:'#00000000'}).png().toBuffer();
+      }
+    }
+  } catch {
+    // A missing or unavailable custom image must not interrupt email verification.
+  }
+  return readFile(logoUrl);
+}
+
+export async function sendSignupCodeEmail(store:Store,mail:MailSender,email:string,code:string,lifetimeMinutes:number) {
   const subject = 'รหัสยืนยันอีเมล MeTeam';
   const instruction = 'นำรหัสนี้ไปกรอกในหน้าสมัครสมาชิก';
   const validity = `รหัสใช้ได้ ${lifetimeMinutes} นาที นับจากเริ่มสมัคร`;
@@ -51,7 +87,7 @@ export async function sendSignupCodeEmail(mail:MailSender,email:string,code:stri
   </table>
 </body>
 </html>`;
-  const logo = await readFile(logoUrl);
+  const logo = await signupLogo(store);
   return mail.send(email,subject,text,{html,attachments:[{
     filename:'meteam.png',content:logo,contentType:'image/png',cid:logoCid,contentDisposition:'inline'
   }]});

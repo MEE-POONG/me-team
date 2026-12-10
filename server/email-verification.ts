@@ -50,9 +50,9 @@ async function reserveDelivery(store:Store,email:string) {
   }
 }
 
-async function sendCode(mail:MailSender,email:string,code:string) {
+async function sendCode(store:Store,mail:MailSender,email:string,code:string) {
   try {
-    await sendSignupCodeEmail(mail,email,code,lifetimeMinutes);
+    await sendSignupCodeEmail(store,mail,email,code,lifetimeMinutes);
   } catch {
     console.error('MeTeam verification email delivery failed');
     throw new ApiError(503,'ส่งอีเมลยืนยันไม่ได้ กรุณาลองใหม่อีกครั้ง');
@@ -69,7 +69,7 @@ export async function beginEmailVerification(store:Store,account:PendingAccount,
   await challenges.insertOne({_id,account,codeLength:signupCodeLength,codeHash:codeDigest(challengeId,code),attempts:0,
     issuedAt:new Date(now),expiresAt:new Date(now+lifetimeMinutes*60_000)});
   try {
-    await sendCode(mail,account.email,code);
+    await sendCode(store,mail,account.email,code);
   } catch (error) {
     await challenges.deleteOne({_id}).catch(() => console.error('MeTeam email verification cleanup failed'));
     throw error;
@@ -97,7 +97,7 @@ export async function resendEmailVerification(store:Store,value:unknown,mail:Mai
   if (!updated.matchedCount) throw cooldown();
   try {
     await reserveDelivery(store,previous.account.email);
-    await sendCode(mail,previous.account.email,code);
+    await sendCode(store,mail,previous.account.email,code);
   } catch (error) {
     await challenges.updateOne({_id,...replacement},{$set:{codeHash:previous.codeHash,issuedAt:previous.issuedAt}})
       .catch(() => console.error('MeTeam email verification cleanup failed'));
