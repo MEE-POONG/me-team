@@ -119,7 +119,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
       const current = ui.page === 'project' && ui.projectId === p.id;
       return `<div class="project-nav-item${current ? ' active' : ''}"><button class="nav-link project-link${current ? ' active' : ''}" data-project="${esc(p.id)}"${current ? ' aria-current="page"' : ''}><i style="--project:${projectColor(p.color)}"></i><span>${esc(p.name)}</span></button>${ws.role === 'owner' ? `<button type="button" class="icon-btn small project-nav-delete" data-action="project-delete" data-project-id="${esc(p.id)}" aria-label="ลบโปรเจกต์ ${esc(p.name)}" title="ลบโปรเจกต์">${icon('trash-2', 14)}</button>` : ''}</div>`;
     }).join('') || (ws.role === 'owner' ? '<button class="quiet-action" data-action="project">เพิ่มโปรเจกต์แรก</button>' : '')}</div></nav>
-    <div class="side-bottom">${ws.type === 'group' ? `<button class="nav-link" data-action="members">${icon('users', 19)}<span>ทีมและสมาชิก</span></button>` : ''}${navButton('trash', 'ถังขยะ', 'trash-2')}<button class="nav-link" data-action="settings">${icon('settings', 19)}<span>ตั้งค่า</span></button></div>
+    <div class="side-bottom">${ws.type === 'group' ? `<button class="nav-link" data-action="members">${icon('users', 19)}<span>ทีมและสมาชิก</span></button>` : ''}${navButton('trash', 'ถังขยะ', 'trash-2')}<a class="nav-link" href="/guide">${icon('book-open', 19)}<span>คู่มือการใช้งาน</span></a><button class="nav-link" data-action="settings">${icon('settings', 19)}<span>ตั้งค่า</span></button></div>
     <button class="account" data-action="account">${avatar(state.user)}<span><b>${esc(state.user.name)}</b><small>${state.user.demo ? 'บัญชีทดลอง' : 'บัญชีส่วนตัว'}</small></span>${icon('chevrons-up-down', 15)}</button>
   </aside>`;
   }

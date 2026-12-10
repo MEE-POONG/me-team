@@ -443,7 +443,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
         try {
           const { token, expiresAt } = await api('/api/workspaces/' + context.workspace().id + '/invites', 'POST', {});
           if (!el.open) return;
-          content('รหัสเชิญเข้ากลุ่ม', `<p class="form-help">ผู้ใช้รหัสจะเข้าถึงงานทั้งหมดในกลุ่ม ${esc(context.workspace().name)} รหัสใช้ได้หนึ่งครั้ง ถึง ${esc(new Date(expiresAt).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }))} น.</p><label class="field">รหัสเชิญ<input id="invite-code" readonly value="${esc(token)}"></label><div class="dialog-actions"><button class="primary" data-copy>${icon('copy', 16)}คัดลอกรหัส</button></div><p class="form-error" data-error role="alert"></p>`);
+          content('รหัสเชิญเข้ากลุ่ม', `<p class="form-help">ผู้ใช้รหัสจะเข้าถึงงานทั้งหมดในกลุ่ม ${esc(context.workspace().name)} รหัสนี้ใช้เข้าร่วมได้หลายคน ถึง ${esc(new Date(expiresAt).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }))} น.</p><label class="field">รหัสเชิญ<input id="invite-code" readonly value="${esc(token)}"></label><div class="dialog-actions"><button class="primary" data-copy>${icon('copy', 16)}คัดลอกรหัส</button></div><p class="form-error" data-error role="alert"></p>`);
         } finally { delete el.dataset.saving; setLoadingNotice(el); }
         return;
       }

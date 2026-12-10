@@ -721,18 +721,21 @@ test('trash restores only its deletion event with comments, a deadline and an ac
   assert.equal((await client.state()).tasks.find(row => row.id === parent).status,'doing');
 });
 
-test('group invitations are single use, members cannot manage/delete and revocation applies immediately', async t => {
+test('group invitations can be reused by multiple members, members cannot manage/delete and revocation applies immediately', async t => {
   const newClient = await fixture(t);
-  const [owner, member, stranger] = [newClient(),newClient(),newClient()];
+  const [owner, member, secondMember] = [newClient(),newClient(),newClient()];
   await owner.register('owner@example.test');
   const {id:memberId} = await member.register('member@example.test');
-  await stranger.register('stranger@example.test');
+  await secondMember.register('second-member@example.test');
   const {id:workspaceId} = await owner.call('POST','workspaces',{name:'กลุ่มทดสอบ',type:'group'},201);
   const {id:taskId} = await owner.call('POST','tasks',{workspaceId,title:'งานทีม'},201);
   await member.call('GET','tasks/' + taskId,undefined,404);
   const {token} = await owner.call('POST','workspaces/' + workspaceId + '/invites');
   await member.call('POST','join',{token});
-  await stranger.call('POST','join',{token},404);
+  await member.call('POST','join',{token},409);
+  await secondMember.call('POST','join',{token});
+  assert.ok((await secondMember.state()).workspaces.some(row => row.id === workspaceId));
+  await secondMember.call('POST','join',{token:'invalid-token'},404);
   assert.equal((await member.state()).tasks.find(row => row.id === taskId).canDelete,false);
   const {id:sub} = await member.call('POST','tasks',{workspaceId,parentId:taskId,title:'งานย่อย',assigneeIds:[memberId]},201);
   await member.call('DELETE','tasks/' + sub,{version:1},403);

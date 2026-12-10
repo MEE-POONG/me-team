@@ -205,7 +205,7 @@ export async function joinGroup(store:Store, user:Actor, input:{token?:unknown})
   const tokenDigest = digest(stringField(input.token,'รหัสเชิญ',128,true));
   const options = {session:store.session};
   const invalid = () => new ApiError(404, 'รหัสเชิญใช้ไม่ได้หรือหมดอายุแล้ว');
-  const invitation = await rows(store,'invitations').findOneAndDelete({_id:tokenDigest, expiresAt:{$gt:Date.now()}}, options);
+  const invitation = await rows(store,'invitations').findOne({_id:tokenDigest, expiresAt:{$gt:Date.now()}}, options);
   if (!invitation) throw invalid();
   const workspaceId = invitation.workspaceId;
   const workspace = await rows(store,'workspaces').updateOne({_id:workspaceId, type:'group'}, {$inc:{mutationVersion:1}}, options);
