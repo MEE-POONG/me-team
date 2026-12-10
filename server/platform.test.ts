@@ -1154,6 +1154,30 @@ test('rich task descriptions stay searchable and restore formatting with field u
   assert.equal((await task()).descriptionHtml,null);
   await undo(plain.id);
   assert.equal((await task()).descriptionHtml,html);
+
+  await edit({descriptionHtml:'<h5 style="text-align:center;position:fixed">หัวข้อ</h5>' +
+    '<div data-callout="warning"><p><span style="color:#164fa0;font-size:99px">เตือน</span> ' +
+    '<mark data-color="#fff0a3" style="background-color:#fff0a3">หมายเหตุ</mark></p></div>' +
+    '<ul data-type="taskList"><li data-type="taskItem" data-checked="true"><div><p>ทำแล้ว</p></div></li></ul>' +
+    '<table><tbody><tr><th colspan="2" rowspan="999">หัวตาราง</th></tr><tr><td>ข้อมูล</td><td>ค่า</td></tr></tbody></table>' +
+    '<pre><code class="language-json extra">{"ok":true}</code></pre><hr>'});
+  const rich = await task();
+  assert.equal(rich.description,'หัวข้อ\nเตือน หมายเหตุ\nทำแล้ว\nหัวตาราง\nข้อมูล\nค่า\n{"ok":true}');
+  assert.match(rich.descriptionHtml,/<h5 style="text-align:center">/);
+  assert.match(rich.descriptionHtml,/<div data-callout="warning">/);
+  assert.match(rich.descriptionHtml,/<mark data-color="#fff0a3" style="background-color:#fff0a3">/);
+  assert.match(rich.descriptionHtml,/<li data-type="taskItem" data-checked="true">/);
+  assert.match(rich.descriptionHtml,/<th colspan="2">หัวตาราง<\/th>/);
+  assert.match(rich.descriptionHtml,/<code class="language-json">/);
+  assert.doesNotMatch(rich.descriptionHtml,/position:|font-size:|rowspan|extra/);
+  const structures = await latest();
+  await edit({descriptionHtml:'<hr><table><tbody><tr><td></td></tr></tbody></table>'});
+  assert.equal((await task()).description,'');
+  assert.match((await task()).descriptionHtml,/<hr\s*\/>/);
+  const emptyText = await latest();
+  await undo(emptyText.id);
+  assert.equal((await task()).descriptionHtml,rich.descriptionHtml);
+  assert.ok(structures.changes[0].afterHtml);
 });
 
 test('due reminders respect the account, membership, active status and current date after a reschedule', async t => {

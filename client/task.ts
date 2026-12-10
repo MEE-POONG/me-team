@@ -404,7 +404,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       ${cover ? `<a class="td-cover-link" href="${esc(cover)}" target="_blank" rel="noopener noreferrer"><img class="td-cover" src="${esc(cover)}" alt="รูปปกงาน ${esc(task.title)}"></a>` : ''}
       ${compact ? feedbackBlock(details?.reviewFeedback) : workflowPanel()}
       ${meta ? `<dl class="td-meta">${meta}</dl>` : ''}
-      ${task.description || !compact ? `<section class="td-section"><h3>รายละเอียด</h3>${task.descriptionHtml ? `<div class="td-rich-content">${task.descriptionHtml}</div>` : task.description ? `<p class="td-prose">${linkedText(task.description)}</p>` : '<p class="td-empty-mini">ยังไม่มีรายละเอียด</p>'}</section>` : ''}
+      ${task.descriptionHtml || task.description || !compact ? `<section class="td-section"><h3>รายละเอียด</h3>${task.descriptionHtml ? `<div class="td-rich-content">${task.descriptionHtml}</div>` : task.description ? `<p class="td-prose">${linkedText(task.description)}</p>` : '<p class="td-empty-mini">ยังไม่มีรายละเอียด</p>'}</section>` : ''}
       ${subtasks(state)}
       ${compact ? `<section class="td-section td-checklist" aria-labelledby="td-checklist-title">${checklistBody()}</section>` : ''}
       <section class="td-section td-activity"><div class="td-tabbar" aria-label="กิจกรรมของงาน">${['comments', 'history'].map(item => `<button type="button" data-act="tab" data-tab="${item}" aria-pressed="${tab === item}">${icon(item === 'comments' ? 'message-square' : 'history', 16)}${item === 'comments' ? 'ความคิดเห็น' : 'ประวัติ'}</button>`).join('')}</div><div class="td-activity-panel"></div></section>`;

@@ -76,9 +76,9 @@ function validateFields(input:TaskInput) {
   const fields:Partial<EditableFields> = {};
   if ('title' in input) fields.title = stringField(input.title, 'ชื่องาน', 200, true);
   if ('descriptionHtml' in input) {
-    const { text, html } = cleanTaskDescription(stringField(input.descriptionHtml, 'รูปแบบรายละเอียด', 65536));
+    const { text, html, hasStructure } = cleanTaskDescription(stringField(input.descriptionHtml, 'รูปแบบรายละเอียด', 65536));
     fields.description = stringField(text, 'รายละเอียด', 10000);
-    fields.descriptionHtml = text ? html : null;
+    fields.descriptionHtml = text || hasStructure ? html : null;
   } else if ('description' in input) {
     fields.description = stringField(input.description, 'รายละเอียด', 10000);
     fields.descriptionHtml = null;
