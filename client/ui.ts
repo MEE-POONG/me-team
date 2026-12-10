@@ -9,13 +9,34 @@ const colors = ['#7c67af', '#3977a4', '#a5684b', '#a35779', '#458567', '#55759a'
 const escapeMap = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const esc = (value) => String(value ?? '').replace(/[&<>"']/g, c => escapeMap[c]);
 
-export function loadingNotice(message = '', popup = false) {
-  return `<div class="loading-notice${popup ? ' loading-popup' : ''}" role="status"><span class="loading-spinner" aria-hidden="true"></span><span data-loading-message>${esc(message)}</span></div>`;
+export function loadingPopup() {
+  return '<div class="loading-popup" role="status"><span data-loading-message></span></div>';
+}
+
+export function contentSkeleton(message: string, layout: 'list' | 'form' | 'detail') {
+  let placeholder: string;
+  if (layout === 'list') {
+    const row = '<div class="skeleton-row"><span class="skeleton skeleton-avatar"></span><div class="skeleton-stack"><span class="skeleton skeleton-short"></span><span class="skeleton skeleton-medium"></span></div></div>';
+    placeholder = row.repeat(3);
+  } else if (layout === 'form') {
+    const field = '<div class="skeleton-field"><span class="skeleton skeleton-short"></span><span class="skeleton skeleton-control"></span></div>';
+    placeholder = field.repeat(2) + '<span class="skeleton skeleton-control skeleton-medium"></span>';
+  } else {
+    placeholder = '<span class="skeleton skeleton-heading"></span><span class="skeleton skeleton-short"></span><span class="skeleton skeleton-block"></span><span class="skeleton skeleton-medium"></span><span class="skeleton skeleton-block"></span>';
+  }
+  return `<div class="content-skeleton" role="status"><span class="skeleton-status">${esc(message)}</span><div class="skeleton-stack" aria-hidden="true">${placeholder}</div></div>`;
 }
 
 export function setLoadingNotice(host: ParentNode, message = '') {
   const label = host?.querySelector(':scope > [data-loading-message], :scope > .loading-popup > [data-loading-message]');
   if (label) label.textContent = message;
+}
+
+export function setButtonLoading(button: HTMLButtonElement, loading: boolean) {
+  button.disabled = loading;
+  button.toggleAttribute('data-button-loading', loading);
+  if (loading) button.setAttribute('aria-busy', 'true');
+  else button.removeAttribute('aria-busy');
 }
 
 export type ImageEntity = 'users' | 'workspaces' | 'projects' | 'tasks';

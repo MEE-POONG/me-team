@@ -1,6 +1,6 @@
 import { billingPlans, type BillingStatus, type CheckoutPlan } from '../shared/billing-plans';
 import type { Workspace } from './types';
-import { ApiError, api, setLoadingNotice } from './ui';
+import { ApiError, api, contentSkeleton, setLoadingNotice } from './ui';
 import { showNotice } from './notice';
 
 export type BillingReturn = {
@@ -16,6 +16,7 @@ const { free, individual, team } = billingPlans;
 
 export const billingMarkup = `<div data-billing-panel>
   <p class="form-help" role="status" data-billing-status></p>
+  <div data-billing-loading hidden>${contentSkeleton('กำลังตรวจสถานะแพ็กเกจ…', 'list')}</div>
   <section class="billing-account" data-billing-details hidden>
     <h3 data-billing-current></h3>
     <p class="form-help" data-billing-created></p>
@@ -59,6 +60,7 @@ export function bindBillingPanel(
   returned?: BillingReturn,
 ) {
   const panel = dialog.querySelector<HTMLElement>('[data-billing-panel]');
+  const loading = panel.querySelector<HTMLElement>('[data-billing-loading]');
   const details = panel.querySelector<HTMLElement>('[data-billing-details]');
   const current = panel.querySelector<HTMLElement>('[data-billing-current]');
   const expiry = panel.querySelector<HTMLElement>('[data-billing-expiry]');
@@ -145,7 +147,10 @@ export function bindBillingPanel(
     if (refresh.disabled) return;
     clearTimeout(timer);
     syncActions(true);
-    if (showLoading) setLoadingNotice(dialog, 'กำลังตรวจสถานะแพ็กเกจ…');
+    if (showLoading) {
+      if (details.hidden) loading.hidden = false;
+      else setLoadingNotice(dialog, 'กำลังตรวจสถานะแพ็กเกจ…');
+    }
     const query = new URLSearchParams();
     if (teamSelect.value) query.set('workspace_id', teamSelect.value);
     if (sessionId) query.set('session_id', sessionId);
@@ -166,6 +171,7 @@ export function bindBillingPanel(
       }
     } finally {
       syncActions();
+      loading.hidden = true;
       if (active()) setLoadingNotice(dialog);
     }
     if (notice && active()) {

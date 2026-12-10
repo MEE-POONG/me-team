@@ -1,4 +1,4 @@
-import { ApiError, api, avatar, esc, icon, loadingNotice, priorityLabel, projectColor, setLoadingNotice, statusLabel } from './ui';
+import { ApiError, api, avatar, esc, icon, loadingPopup, priorityLabel, projectColor, setLoadingNotice, statusLabel } from './ui';
 import { planFields, handlePlanFieldChange } from './plan-fields';
 import { bindImagePreviews, entityImageSrc, imageEditor, saveEntityImage, validateImageSelection, type ImageEntity } from './entity-image';
 import type { Project, Task, Workspace } from './types';
@@ -62,7 +62,7 @@ function editValues(form: HTMLFormElement): EditValues {
   return { name: String(data.get('name') ?? '').trim(), description: String(data.get('description') ?? '').trim() };
 }
 function content(title, body) {
-  modal.innerHTML = `<div class="dialog-head"><h2>${esc(title)}</h2><button type="button" class="icon-btn" aria-label="ปิด" data-close>${icon('x', 18)}</button></div><div class="dialog-body">${body}</div>${loadingNotice('', true)}`;
+  modal.innerHTML = `<div class="dialog-head"><h2>${esc(title)}</h2><button type="button" class="icon-btn" aria-label="ปิด" data-close>${icon('x', 18)}</button></div><div class="dialog-body">${body}</div>${loadingPopup()}`;
   modal.setAttribute('aria-label', title);
   const form = modal.querySelector<HTMLFormElement>('form[data-form="project-plan"], form[data-form="team-settings"], form[data-form="profile"]');
   if (form) savedValues.set(form, editValues(form));

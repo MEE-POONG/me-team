@@ -404,13 +404,53 @@ h1,h2,h3,h4,p{margin:0}
 .account-verified{color:var(--accent-strong);font-size:12px}
 .auth-links{display:flex;align-items:center;justify-content:space-between;gap:10px}.auth-links .text-btn:last-child{color:var(--muted)}
 .auth-links.reset-actions{flex-wrap:wrap;justify-content:flex-start}
-.loading-notice{display:flex;align-items:center;gap:8px;font-size:13px}
-.loading-spinner{flex:none;width:16px;height:16px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:loading-spin .8s linear infinite}
-.loading-notice:has([data-loading-message]:empty) .loading-spinner{display:none}
-.loading-popup{position:fixed;z-index:31;inset:auto auto max(24px,env(safe-area-inset-bottom)) 50%;transform:translateX(-50%);width:max-content;max-width:calc(100vw - 32px);pointer-events:none}
-.loading-popup:has([data-loading-message]:not(:empty)){padding:10px 15px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--text);box-shadow:0 4px 20px #11182733;font-weight:600}
-@keyframes loading-spin{to{transform:rotate(360deg)}}
-@media(forced-colors:active){.loading-spinner{forced-color-adjust:none;border-color:Canvas;border-top-color:CanvasText}}
+.skeleton,.loading-popup::before,button[data-button-loading]::after{
+  display:block;background:var(--line);border-radius:6px;animation:skeleton-pulse 1.5s ease-in-out infinite alternate;
+}
+.skeleton{width:100%;max-width:100%;height:12px}
+.skeleton-short{width:min(35%,112px)}
+.skeleton-medium{width:min(70%,240px)}
+.skeleton-heading{width:min(90%,250px);height:28px}
+.skeleton-number{width:42px;height:24px}
+.skeleton-avatar{flex:none;width:36px;height:36px;border-radius:50%}
+.skeleton-control{height:44px;border-radius:8px}
+.skeleton-block{height:90px;border-radius:10px}
+.skeleton-stack{display:grid;align-content:start;gap:12px;min-width:0}
+.skeleton-field{display:grid;gap:6px}
+.skeleton-row{display:flex;align-items:center;gap:10px;min-height:46px}
+.skeleton-row .skeleton-stack{flex:1;gap:7px}
+.content-skeleton{margin-block:12px}
+.skeleton-status{
+  position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+  clip-path:inset(50%);white-space:nowrap;
+}
+.workspace-skeleton{min-height:100dvh}
+.workspace-skeleton .brand{gap:10px}
+.workspace-skeleton .sidebar>.skeleton-stack{gap:20px}
+.workspace-skeleton #main{gap:18px}
+.workspace-skeleton .heading{margin:0}
+.skeleton-page-title{flex:1}
+.skeleton-top-action{width:clamp(72px,16vw,150px);height:36px;flex:none}
+.loading-popup{
+  position:fixed;z-index:31;inset:auto auto max(24px,env(safe-area-inset-bottom)) 50%;transform:translateX(-50%);
+  display:flex;align-items:center;gap:10px;width:max-content;max-width:calc(100vw - 32px);pointer-events:none;
+  padding:10px 15px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--text);
+  box-shadow:0 4px 20px #11182733;font-size:13px;font-weight:600;
+}
+.loading-popup:has([data-loading-message]:empty){padding:0;border:0;box-shadow:none}
+.loading-popup:has([data-loading-message]:empty)::before{display:none}
+.loading-popup::before{content:'';flex:none;width:28px;height:10px}
+button[data-button-loading]{position:relative;-webkit-text-fill-color:transparent;text-shadow:none}
+button[data-button-loading]>:is(svg,img){visibility:hidden}
+button[data-button-loading]::after{
+  content:'';position:absolute;inset:50% 18%;height:10px;transform:translateY(-50%);
+  background:color-mix(in srgb,currentColor 55%,var(--line));
+}
+@keyframes skeleton-pulse{from{opacity:1}to{opacity:.5}}
+@media(prefers-reduced-motion:reduce){.skeleton,.loading-popup::before,button[data-button-loading]::after{animation:none}}
+@media(forced-colors:active){
+  .skeleton,.loading-popup::before,button[data-button-loading]::after{forced-color-adjust:none;background:GrayText}
+}
 @media(min-width:1550px){:root{--rail-width:250px}#main{padding-top:34px}.stat{padding:18px 20px}.stat-top,.nav-link{font-size:14px}}
 @media(min-width:1050px){
   .sidebar .brand{font-size:30px}.sidebar .brand img{width:39px;height:39px}

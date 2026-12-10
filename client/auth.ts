@@ -1,4 +1,4 @@
-import { api, esc, icon } from './ui';
+import { api, contentSkeleton, esc, icon, setButtonLoading } from './ui';
 import { showNotice } from './notice';
 import { renderRecovery } from './recovery';
 import type { ShareInvite } from './task-shares';
@@ -76,7 +76,7 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
   }
 
   async function showGoogleSetup(){
-    host.innerHTML=authCard('ตั้งค่าการเข้าสู่ระบบด้วย Google','<p role="status">กำลังตรวจข้อมูลบัญชี…</p>');
+    host.innerHTML=authCard('ตั้งค่าการเข้าสู่ระบบด้วย Google',contentSkeleton('กำลังตรวจข้อมูลบัญชี…','form'));
     const card=host.querySelector('.auth-card');
     let setup:GoogleSetupDetails;
     try {
@@ -119,18 +119,18 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
       const data=new FormData(form);
       if(!checkPasswordConfirmation(form,data))return;
       data.delete('confirm');
-      submit.disabled=true;
+      setButtonLoading(submit,true);
       try{
         await api(googleSetupPath,'POST',Object.fromEntries(data));
         if(!form.isConnected)return;
         closeGoogleSetup();
         await onEnter();
       }catch(error){
-        submit.disabled=false;
+        setButtonLoading(submit,false);
         if(!form.isConnected)return;
         if(!form.contains(document.activeElement))submit.focus({preventScroll:true});
         showNotice(error.message);
-      }finally{submit.disabled=false;}
+      }finally{setButtonLoading(submit,false);}
     };
   }
 
@@ -143,32 +143,36 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
     const field=form.querySelector('input');
     const submit=form.querySelector('button');
     const resend=host.querySelector<HTMLButtonElement>('[data-resend]');
-    const busy=(value:boolean)=>{submit.disabled=value;resend.disabled=value;};
+    const busy=(button:HTMLButtonElement,value:boolean)=>{
+      submit.disabled=value;
+      resend.disabled=value;
+      setButtonLoading(button,value);
+    };
     host.querySelector<HTMLButtonElement>('[data-back]').onclick=draw;
     field.focus();
     form.onsubmit=async event=>{
       event.preventDefault();
       if(submit.disabled)return;
-      busy(true);
+      busy(submit,true);
       try {
         await api('/api/email/verify','POST',{challengeId:challenge.challengeId,code:field.value});
         if(form.isConnected)await onEnter();
       } catch(error){
-        busy(false);
+        busy(submit,false);
         if(form.isConnected){field.focus({preventScroll:true});showNotice(error.message);}
       }
-      finally{busy(false);}
+      finally{busy(submit,false);}
     };
     resend.onclick=async()=>{
-      busy(true);
+      busy(resend,true);
       try {
         challenge=await api<EmailChallenge>('/api/email/resend','POST',{challengeId:challenge.challengeId});
         if(form.isConnected){field.value='';field.focus();showNotice('ส่งรหัสยืนยันใหม่แล้ว');}
       } catch(error){
-        busy(false);
+        busy(resend,false);
         if(form.isConnected){resend.focus({preventScroll:true});showNotice(error.message);}
       }
-      finally{busy(false);}
+      finally{busy(resend,false);}
     };
   }
 
@@ -242,10 +246,10 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
     };
     const demo=host.querySelector<HTMLButtonElement>('#demo-enter');
     if(demo)demo.onclick=async()=>{
-      demo.disabled=true;
+      setButtonLoading(demo,true);
       try{await onDemo();}
       catch(error){
-        demo.disabled=false;
+        setButtonLoading(demo,false);
         if(demo.isConnected){demo.focus({preventScroll:true});showNotice(error.message);}
       }
     };
@@ -257,7 +261,7 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
       const data=new FormData(form);
       if(!checkPasswordConfirmation(form,data))return;
       data.delete('confirm');
-      submit.disabled=true;
+      setButtonLoading(submit,true);
       try {
         const account=await api<SignedIn | EmailChallenge>(register?'/api/register':'/api/login','POST',Object.fromEntries(data));
         if(!form.isConnected)return;
@@ -265,7 +269,7 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
         else await onEnter();
       }
       catch(error){
-        submit.disabled=false;
+        setButtonLoading(submit,false);
         if(!form.isConnected)return;
         if(!form.contains(document.activeElement))submit.focus({preventScroll:true});
         showNotice(error.message);

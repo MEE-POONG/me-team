@@ -1,4 +1,4 @@
-import { api, avatar, esc, icon, loadingNotice, priorityLabel, setLoadingNotice } from './ui';
+import { api, avatar, esc, icon, contentSkeleton, loadingPopup, priorityLabel, setLoadingNotice } from './ui';
 import { bindImagePreviews, dialogPreviewUrl, checkImage, entityImageSrc, imageEditor, imageTypes, saveEntityImage, validateImageSelection } from './entity-image';
 import { planSummary, statusLabel, workflowNames, workflowSteps } from '../shared/workflow';
 import { handlePlanFieldChange, planFields, updatePlanFields } from './plan-fields';
@@ -427,7 +427,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     if (!panel) return;
     for (const button of dialog.querySelectorAll<HTMLButtonElement>('[data-act="tab"]')) button.setAttribute('aria-pressed', String(button.dataset.tab === tab));
     if (!details || loadError) {
-      panel.innerHTML = loadError ? action('reload-detail', 'โหลดข้อมูลกิจกรรมอีกครั้ง', '', 'td-btn-plain') : loadingNotice('กำลังโหลดข้อมูลกิจกรรม…');
+      panel.innerHTML = loadError ? action('reload-detail', 'โหลดข้อมูลกิจกรรมอีกครั้ง', '', 'td-btn-plain') : contentSkeleton('กำลังโหลดข้อมูลกิจกรรม…', 'list');
       return;
     }
     if (tab === 'history') {
@@ -495,7 +495,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const state = ctx.getState();
     if (protectedId() && authorizedId !== protectedId()) {
       dialog.dataset.mode = 'loading';
-      dialog.innerHTML = `<div class="td-scroll"><h2 id="td-title" tabindex="-1">รายละเอียดงาน</h2>${loadError ? action('reload-detail', 'โหลดรายละเอียดงานอีกครั้ง', '', 'td-btn-secondary') : loadingNotice('กำลังโหลดรายละเอียดงาน…')}</div><footer class="td-footer">${action('close', 'ปิด', '', 'td-btn-secondary')}</footer>`;
+      dialog.innerHTML = `<div class="td-scroll"><h2 id="td-title" tabindex="-1">รายละเอียดงาน</h2>${loadError ? action('reload-detail', 'โหลดรายละเอียดงานอีกครั้ง', '', 'td-btn-secondary') : contentSkeleton('กำลังโหลดรายละเอียดงาน…', 'detail')}</div><footer class="td-footer">${action('close', 'ปิด', '', 'td-btn-secondary')}</footer>`;
       if (dialog.open && loadError) $('[data-act="reload-detail"]')?.focus({ preventScroll: true });
       return;
     }
@@ -515,7 +515,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       <footer class="td-footer">${isDetail ? `${task.canDelete === false ? '' : action('delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger-plain')}<div class="td-push"></div>${task.canShare ? action('share', task.projectId ? 'แชร์โปรเจกต์' : 'แชร์งาน', 'user-plus', 'td-btn-secondary') : ''}${task.canEdit === false ? '' : action('edit', 'แก้ไขงาน', 'pencil', 'td-btn-primary')}` : `${action('cancel', 'ยกเลิก', '', 'td-btn-secondary')} ${isDelete ? action('confirm-delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger') : `<button type="submit" form="td-edit-form" class="td-btn td-btn-primary">${icon(mode === 'create' ? 'plus' : 'check', 16)} ${mode === 'create' ? (task.parentId ? 'สร้างงานย่อย' : 'สร้างงาน') : 'บันทึก'}</button>`}`}</footer>`;
     if (isDetail) renderActivity();
     else updateAssigneeCount();
-    dialog.insertAdjacentHTML('beforeend', loadingNotice('', true));
+    dialog.insertAdjacentHTML('beforeend', loadingPopup());
     if (dialog.open) {
       const focus = isDetail || isDelete ? $('#td-title') : $('[name="title"]');
       focus?.focus({ preventScroll:true });
@@ -544,7 +544,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     dialog.innerHTML = `<div class="td-scroll"><h2 id="td-title" tabindex="-1">บันทึกงานแล้ว</h2>
       <div data-cover-slot></div></div>
       <footer class="td-footer">${action('finish-cover','กลับไปที่งาน',null,'td-btn-secondary')}${action('retry-cover','ลองบันทึกรูปปกอีกครั้ง',null,'td-btn-primary')}</footer>`;
-    dialog.insertAdjacentHTML('beforeend', loadingNotice('', true));
+    dialog.insertAdjacentHTML('beforeend', loadingPopup());
     $('[data-cover-slot]').append(editor);
     ctx.notify('บันทึกรูปปกไม่สำเร็จ · '+error.message);
     $('#td-title').focus();
@@ -719,14 +719,12 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     if (form.dataset.form === 'comment') {
       const body = String(data.get('body') || '').trim();
       if (!body && !selectedImage) { $('#td-comment')?.focus(); ctx.notify('กรุณาเขียนความคิดเห็นหรือแนบรูปก่อนส่ง'); return; }
-      const submitLabel = form.querySelector<HTMLSpanElement>('button[type="submit"] span');
-      setBusy(true);
+      setBusy(true, selectedImage ? 'กำลังส่งรูป…' : 'กำลังส่งความคิดเห็น…');
       try {
         if (selectedImage) {
           const error = await checkImage(selectedImage);
           if (error) { ctx.notify(error); return; }
           if (!current()) return;
-          submitLabel.textContent = 'กำลังส่งรูป…';
           data.set('body', body);
           data.set('image', selectedImage);
           if (replyId) data.set('parentId', replyId);
@@ -741,7 +739,6 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       } catch (error) {
         if (current() && !accessDenied(error)) ctx.notify(error.message || 'ส่งความคิดเห็นไม่ได้ กรุณาลองอีกครั้ง');
       } finally {
-        if (submitLabel) submitLabel.textContent = 'ส่งความคิดเห็น';
         setBusy(false);
       }
       return;

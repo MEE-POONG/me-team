@@ -14,9 +14,18 @@ export default function RegisterForm() {
   return (
     <div className="register-content" ref={root}>
       <main className="auth-page">
-        <section className="auth-card" aria-busy="true">
+        <section className="auth-card">
           <h1>สมัครสมาชิก</h1>
-          <p role="status">กำลังเตรียมฟอร์มสมัครสมาชิก…</p>
+          <div className="content-skeleton" role="status">
+            <span className="skeleton-status">กำลังเตรียมฟอร์มสมัครสมาชิก…</span>
+            <div className="skeleton-stack" aria-hidden="true">
+              <span className="skeleton skeleton-medium"/>
+              {Array.from({ length: 5 }, (_, index) => <div className="skeleton-field" key={index}>
+                <span className="skeleton skeleton-short"/><span className="skeleton skeleton-control"/>
+              </div>)}
+              <span className="skeleton skeleton-control"/>
+            </div>
+          </div>
         </section>
       </main>
     </div>

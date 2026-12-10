@@ -1,4 +1,4 @@
-import { api, avatar, esc, icon, loadingNotice, setLoadingNotice } from './ui';
+import { api, avatar, esc, icon, contentSkeleton, loadingPopup, setLoadingNotice } from './ui';
 import type { Project, Task } from './types';
 
 type ShareRole = 'view' | 'edit';
@@ -69,6 +69,7 @@ function openShares(target: { id: string; title: string }, notify: (message: str
       <div class="share-selected-recipient" data-selected-recipient role="group" aria-label="บัญชีที่เลือก" hidden></div>
       <label class="field"><span></span><input name="identifier" maxlength="254" required autofocus></label>
       <div class="share-suggestions" id="share-recipient-suggestions" role="listbox" aria-label="บัญชี MeTeam ที่ตรงกัน" hidden></div>
+      <div data-recipient-loading hidden>${contentSkeleton('กำลังค้นหาบัญชี…', 'list')}</div>
       <p class="form-help" data-recipient-status role="status" hidden></p>
     </div>
     ${project ? '' : `<label class="field">สิทธิ์<select name="role">${roleOptions(collaboration ? 'edit' : 'view')}</select></label>`}
@@ -79,13 +80,14 @@ function openShares(target: { id: string; title: string }, notify: (message: str
     <p class="form-help" data-delivery-help></p><button class="primary" type="submit" data-invite-submit></button></form>
     <div class="share-created" data-share-created hidden></div>
     <section class="share-access"><h3>ผู้ที่ได้รับสิทธิ์</h3><div data-share-list aria-live="polite"></div></section>
-    ${legacyTask ? '<button type="button" class="text-btn" data-legacy-shares>จัดการสิทธิ์แชร์งานเดิม</button>' : ''}</div>${loadingNotice('', true)}`;
+    ${legacyTask ? '<button type="button" class="text-btn" data-legacy-shares>จัดการสิทธิ์แชร์งานเดิม</button>' : ''}</div>${loadingPopup()}`;
   const list = dialog.querySelector<HTMLElement>('[data-share-list]');
   const form = dialog.querySelector<HTMLFormElement>('form');
   const delivery = form.querySelector<HTMLSelectElement>('[name="delivery"]');
   const identifier = form.querySelector<HTMLInputElement>('[name="identifier"]');
   const recipient = form.querySelector<HTMLElement>('[data-recipient]');
   const suggestions = form.querySelector<HTMLElement>('.share-suggestions');
+  const recipientLoading = form.querySelector<HTMLElement>('[data-recipient-loading]');
   const recipientStatus = form.querySelector<HTMLElement>('[data-recipient-status]');
   const recipientPreview = form.querySelector<HTMLElement>('[data-selected-recipient]');
   const submit = form.querySelector<HTMLButtonElement>('[data-invite-submit]');
@@ -109,6 +111,7 @@ function openShares(target: { id: string; title: string }, notify: (message: str
     suggestions.replaceChildren();
     identifier.removeAttribute('aria-activedescendant');
     if (!project && delivery.value === 'account') identifier.setAttribute('aria-expanded','false');
+    recipientLoading.hidden = true;
     setRecipientStatus('');
   }
   function updateRecipientSelection() {
@@ -154,7 +157,7 @@ function openShares(target: { id: string; title: string }, notify: (message: str
     if (project || delivery.value !== 'account' || !query || query === '@') return;
     const generation = searchGeneration;
     searchTimer = setTimeout(async()=>{
-      setRecipientStatus('กำลังค้นหาบัญชี…');
+      recipientLoading.hidden = false;
       try {
         const {recipients} = await api<{recipients:RecipientSuggestion[]}>(`${targetPath}/invite-recipients?q=${encodeURIComponent(query)}`);
         if (generation !== searchGeneration || !dialog.open) return;
@@ -169,6 +172,8 @@ function openShares(target: { id: string; title: string }, notify: (message: str
         setRecipientStatus(matches.length ? '' : 'ไม่พบบัญชีที่ตรงกัน');
       } catch {
         if (generation === searchGeneration && dialog.open) setRecipientStatus('ค้นหาบัญชีไม่สำเร็จ ลองพิมพ์อีเมลหรือชื่อผู้ใช้เต็ม');
+      } finally {
+        if (generation === searchGeneration) recipientLoading.hidden = true;
       }
     },250);
   }
@@ -259,12 +264,13 @@ function openShares(target: { id: string; title: string }, notify: (message: str
     const focused = document.activeElement as HTMLInputElement | HTMLButtonElement | HTMLSelectElement;
     changing = Boolean(change);
     setBusy(true);
-    setLoadingNotice(dialog, change ? 'กำลังบันทึกข้อมูล…' : 'กำลังโหลดรายการผู้รับ…');
+    if (change) setLoadingNotice(dialog, 'กำลังบันทึกข้อมูล…');
+    else list.innerHTML = contentSkeleton('กำลังโหลดรายการผู้รับ…', 'list');
     const messages: string[] = [];
     try {
       if (change) messages.push(await change());
       if (dialog.open) {
-        setLoadingNotice(dialog, 'กำลังโหลดรายการผู้รับ…');
+        if (change) setLoadingNotice(dialog, 'กำลังโหลดรายการผู้รับ…');
         await load();
       }
     } catch (error) {

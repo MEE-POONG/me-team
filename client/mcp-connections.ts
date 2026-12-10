@@ -1,5 +1,5 @@
 import type { Project } from './types';
-import { api, ApiError, esc, icon, loadingNotice, setLoadingNotice } from './ui';
+import { api, ApiError, esc, icon, contentSkeleton, loadingPopup, setLoadingNotice } from './ui';
 import { showNotice } from './notice';
 
 type Connection = { id: string; name: string; createdAt: string; expiresAt: string };
@@ -21,6 +21,7 @@ export function openMcpConnections(project: Pick<Project, 'id' | 'name'>): () =>
       <p class="share-task-title">${esc(project.name)}</p>
       <p class="form-help">AI อ่านชื่อโปรเจกต์ ชื่องาน สถานะ ความสำคัญ และวันครบกำหนดของงานในโปรเจกต์นี้ได้ โทเค็นมีอายุ 30 วัน</p>
       <button type="button" class="secondary" data-retry hidden>โหลดการเชื่อมต่ออีกครั้ง</button>
+      <div data-loading hidden>${contentSkeleton('กำลังโหลดการเชื่อมต่อ…', 'form')}</div>
       <div data-controls hidden>
         <label class="field">URL ของ MCP<input data-endpoint readonly spellcheck="false"></label>
         <button type="button" class="secondary" data-copy-endpoint>${icon('copy', 16)}คัดลอก URL</button>
@@ -40,10 +41,11 @@ export function openMcpConnections(project: Pick<Project, 'id' | 'name'>): () =>
         <section class="share-access"><h3>การเชื่อมต่อของคุณ</h3><div data-list></div></section>
       </div>
       <p class="form-help" data-status role="status"></p>
-    </div>${loadingNotice('', true)}`;
+    </div>${loadingPopup()}`;
 
   const closeButton = dialog.querySelector<HTMLButtonElement>('[data-close]');
   const retry = dialog.querySelector<HTMLButtonElement>('[data-retry]');
+  const loading = dialog.querySelector<HTMLElement>('[data-loading]');
   const controls = dialog.querySelector<HTMLElement>('[data-controls]');
   const form = dialog.querySelector<HTMLFormElement>('[data-create]');
   const name = form.elements.namedItem('name') as HTMLInputElement;
@@ -86,7 +88,8 @@ export function openMcpConnections(project: Pick<Project, 'id' | 'name'>): () =>
     controls.setAttribute('aria-busy', 'true');
     submit.disabled = retry.disabled = closeButton.disabled = isMutation;
     status.textContent = '';
-    setLoadingNotice(dialog, message);
+    if (isMutation) setLoadingNotice(dialog, message);
+    else loading.hidden = false;
     let notice: string | void;
     try {
       notice = await operation();
@@ -98,6 +101,7 @@ export function openMcpConnections(project: Pick<Project, 'id' | 'name'>): () =>
       busy = mutating = false;
       submit.disabled = retry.disabled = closeButton.disabled = false;
       controls.removeAttribute('aria-busy');
+      loading.hidden = true;
       setLoadingNotice(dialog);
       if (dialog.open && !dialog.contains(document.activeElement)) {
         const next = !retry.hidden ? retry : controls.hidden ? closeButton : name;

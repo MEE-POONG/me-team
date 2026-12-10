@@ -384,7 +384,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     }
     return `<section class="invite-prompt" aria-labelledby="share-invite-title"><div><h2 id="share-invite-title">คำเชิญเข้าถึง${shareInvite.kind === 'project' ? 'โปรเจกต์' : 'งาน'}</h2>
     <p class="form-help">คุณเข้าสู่ระบบด้วย ${esc(state.user.email)} โปรดใช้อีเมลเดียวกับที่ได้รับคำเชิญ</p></div>
-    <div class="invite-actions">${!shareInvite.token ? '' : `<button class="primary" data-action="invite-accept"${acceptingInvite ? ' disabled' : ''}>${icon('check', 16)}${acceptingInvite ? 'กำลังรับคำเชิญ…' : 'รับคำเชิญ'}</button>
+    <div class="invite-actions">${!shareInvite.token ? '' : `<button class="primary" data-action="invite-accept"${acceptingInvite ? ' disabled data-button-loading aria-busy="true" aria-label="กำลังรับคำเชิญ…"' : ''}>${icon('check', 16)}รับคำเชิญ</button>
     <button class="secondary" data-action="invite-switch"${acceptingInvite ? ' disabled' : ''}>เปลี่ยนบัญชี</button>`}
     <button class="text-btn" data-action="invite-dismiss"${acceptingInvite ? ' disabled' : ''}>ปิดคำเชิญ</button></div></section>`;
   }

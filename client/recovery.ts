@@ -1,4 +1,4 @@
-import { api, esc, icon } from './ui';
+import { api, esc, icon, setButtonLoading } from './ui';
 import { showNotice } from './notice';
 import { resetCodeLifetimeMinutes, resetCodeResendMinutes, type PasswordResetRequest } from '../shared/password-recovery';
 
@@ -65,7 +65,11 @@ export function renderRecovery(host:HTMLElement,onLogin:()=>void,initialToken?:s
     const form = host.querySelector('form');
     if (!form) return;
     const buttons = host.querySelectorAll<HTMLButtonElement>('button');
-    const busy = (disabled:boolean) => buttons.forEach(button => { button.disabled = disabled; });
+    const submit = form.querySelector('button');
+    const busy = (button: HTMLButtonElement, value: boolean) => {
+      buttons.forEach(control => { control.disabled = value; });
+      setButtonLoading(button, value);
+    };
     async function requestCode() {
       const result = await api<PasswordResetRequest>('/api/password/forgot','POST',{email:previousEmail});
       if (!host.contains(form)) return;
@@ -82,11 +86,11 @@ export function renderRecovery(host:HTMLElement,onLogin:()=>void,initialToken?:s
     }
     const resend = host.querySelector<HTMLButtonElement>('[data-resend]');
     if (resend) resend.onclick = async () => {
-      busy(true);
+      busy(resend, true);
       let message = '';
       try { await requestCode(); }
       catch (failure) { message = failure.message; }
-      finally { busy(false); }
+      finally { busy(resend, false); }
       if (message && form.isConnected) {
         resend.focus({ preventScroll: true });
         showNotice(message);
@@ -94,7 +98,7 @@ export function renderRecovery(host:HTMLElement,onLogin:()=>void,initialToken?:s
     };
     form.onsubmit = async event => {
       event.preventDefault();
-      if (form.querySelector('button').disabled) return;
+      if (submit.disabled) return;
       const data = new FormData(form);
       const submittedMode = mode;
       if (submittedMode !== 'email' && data.get('password') !== data.get('confirm')) {
@@ -102,7 +106,7 @@ export function renderRecovery(host:HTMLElement,onLogin:()=>void,initialToken?:s
         showNotice('รหัสผ่านใหม่ทั้งสองช่องต้องตรงกัน');
         return;
       }
-      busy(true);
+      busy(submit, true);
       if (email) previousEmail = email.value;
       let message = '';
       try {
@@ -117,7 +121,7 @@ export function renderRecovery(host:HTMLElement,onLogin:()=>void,initialToken?:s
           showMode('done');
         }
       } catch (failure) { message = failure.message; }
-      finally { busy(false); }
+      finally { busy(submit, false); }
       if (message && form.isConnected) {
         if (!form.contains(document.activeElement)) form.querySelector('input')?.focus();
         showNotice(message);
