@@ -25,12 +25,13 @@ const options = (choices, current) => Object.entries(choices).map(([key, val]) =
 const footer = (text) => `<div class="form-footer"><button type="button" class="secondary" data-close>ยกเลิก</button><button class="primary" type="submit">${text}</button></div>`;
 const bioField = (label: string, name: string, value = '') => `<label class="field">${label}<textarea name="${name}" rows="3" maxlength="500">${esc(value)}</textarea></label>`;
 const currentPassword = () => input('รหัสผ่านปัจจุบัน', 'currentPassword', 'type="password" required maxlength="256" autocomplete="current-password"');
+const defaultProjectColor = '#008761';
 const projectColors = {
-  '#599b88': 'เขียว', '#638ec5': 'น้ำเงิน', '#9271bf': 'ม่วง', '#c9894e': 'ส้ม',
+  [defaultProjectColor]: 'เขียว', '#638ec5': 'น้ำเงิน', '#9271bf': 'ม่วง', '#c9894e': 'ส้ม',
   '#c47689': 'ชมพู', '#c76161': 'แดง', '#ca9b35': 'เหลืองทอง', '#759747': 'เขียวมะกอก',
   '#388e9c': 'ฟ้าอมเขียว', '#5275b5': 'คราม', '#a05287': 'ม่วงอมชมพู', '#697687': 'เทาอมฟ้า',
 };
-function projectColorFields(value = '#599b88') {
+function projectColorFields(value: string) {
   const color = projectColor(value).toLowerCase();
   const presets = Object.entries(projectColors).map(([hex, name]) =>
     `<button type="button" class="project-swatch" data-project-color="${hex}" style="--swatch:${hex}" aria-label="${name}" aria-pressed="${hex === color}" title="${name}">${icon('check', 15)}</button>`
@@ -277,7 +278,7 @@ function panel(type, returned?: BillingReturn) {
     return content('ออกจากทีม', `<form data-form="leave" data-id="${esc(ws.id)}"><p>ยืนยันการออกจาก ${esc(ws.name)}? คุณจะเข้าถึงงานของทีมนี้ได้อีกครั้งเมื่อเข้าร่วมด้วยรหัสเชิญใหม่</p>${footer('ยืนยันออกจากทีม')}</form>`);
   }
   if (type === 'workspace') return content('สร้างพื้นที่ทำงาน', `<form data-form="workspace">${input('ชื่อพื้นที่ทำงาน', 'name', 'required maxlength="100" autocomplete="off" autofocus')}<label class="field">ประเภทพื้นที่<select name="type">${options({ personal: 'ส่วนตัว', organization: 'องค์กร' }, 'personal')}</select></label>${imageEditor('โลโก้พื้นที่ทำงาน')}${footer('สร้างพื้นที่')}</form>`);
-  if (type === 'project') return content('สร้างโปรเจกต์', `<form data-form="project">${input('ชื่อโปรเจกต์', 'name', 'required maxlength="100" autocomplete="off" autofocus')}${projectColorFields()}${planFields()}${imageEditor('ภาพปกโปรเจกต์')}${footer('สร้างโปรเจกต์')}</form>
+  if (type === 'project') return content('สร้างโปรเจกต์', `<form data-form="project">${input('ชื่อโปรเจกต์', 'name', 'required maxlength="100" autocomplete="off" autofocus')}${projectColorFields(defaultProjectColor)}${planFields()}${imageEditor('ภาพปกโปรเจกต์')}${footer('สร้างโปรเจกต์')}</form>
     ${user.demo ? '' : '<div class="dialog-actions"><button type="button" class="text-btn" data-panel="billing">ดูแพ็กเกจและโควตาโปรเจกต์</button></div>'}`);
   if (type === 'project-plan') {
     const project = findOwnedProject(ui.projectId);
