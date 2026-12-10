@@ -1,4 +1,5 @@
 import { api, esc, imagePath, type ImageEntity } from './ui';
+import { showNotice } from './notice';
 
 export { imagePath, entityImageSrc, type ImageEntity } from './ui';
 export const imageTypes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
@@ -17,7 +18,6 @@ export function imageEditor(label: string, currentUrl = '') {
     ${existing ? `<figure class="image-choice"><figcaption>รูปปัจจุบัน</figcaption><img class="entity-image-preview" src="${esc(currentUrl)}" alt="${esc(label)}ปัจจุบัน"></figure>` : ''}
     <figure class="image-choice" data-image-preview hidden><figcaption>ตัวอย่างรูปที่เลือก</figcaption><img class="entity-image-preview" alt="ตัวอย่าง${esc(label)}"></figure>
     <label class="field">${existing ? 'เลือกรูปใหม่' : 'เลือกรูป'}<input data-image-file type="file" accept="${imageTypes.join(',')}"></label>
-    <small data-image-error role="alert"></small>
     <small>JPG, PNG, GIF หรือ WebP · ไม่เกิน 20 MB · ระบบปรับขนาดรูปเล็กให้ · ผู้ที่มีลิงก์รูปเปิดดูได้</small>
     ${existing ? '<label class="entity-image-remove"><input data-image-remove type="checkbox"> ลบรูปปัจจุบัน</label>' : ''}
   </fieldset>`;
@@ -52,13 +52,13 @@ export function bindImagePreviews(dialog: HTMLDialogElement) {
     if (file && remove) remove.checked = false;
     const problem = file ? checkImage(file) : '';
     picker.setCustomValidity(problem);
-    editor.querySelector('[data-image-error]')!.textContent = problem;
     const preview = editor.querySelector<HTMLElement>('[data-image-preview]')!;
     const image = preview.querySelector('img')!;
     const url = select(problem ? undefined : file);
     preview.hidden = !url;
     if (url) image.src = url;
     else image.removeAttribute('src');
+    if (problem) showNotice(problem);
   });
 }
 

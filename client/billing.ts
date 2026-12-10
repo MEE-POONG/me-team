@@ -1,6 +1,7 @@
 import { billingPlans, type BillingStatus, type CheckoutPlan } from '../shared/billing-plans';
 import type { Workspace } from './types';
 import { ApiError, api, setLoadingNotice } from './ui';
+import { showNotice } from './notice';
 
 export type BillingReturn = {
   outcome: 'success' | 'cancelled';
@@ -46,7 +47,6 @@ export const billingMarkup = `<div data-billing-panel>
   </div>
   <p class="form-help billing-terms">แพ็กเกจชำระครั้งเดียว ใช้ได้ 1 ปี ต่ออายุเมื่อพร้อม</p>
   <p class="form-help" data-checkout-unavailable hidden>ระบบยังไม่เปิดรับชำระเงิน</p>
-  <p class="form-error" role="alert" data-error></p>
   <div class="dialog-actions">
     <button type="button" class="secondary" data-billing-refresh>ตรวจสถานะอีกครั้ง</button>
   </div>
@@ -73,10 +73,10 @@ export function bindBillingPanel(
   const teamCheckout = panel.querySelector<HTMLButtonElement>('[data-checkout="team"]');
   const refresh = panel.querySelector<HTMLButtonElement>('[data-billing-refresh]');
   const status = panel.querySelector<HTMLElement>('[data-billing-status]');
-  const error = panel.querySelector<HTMLElement>('[data-error]');
   const sessionId = returned?.outcome === 'success' ? returned.sessionId : null;
   const active = () => dialog.open && panel.isConnected;
   let billing: BillingStatus | null = null;
+  let lastCheckoutNotice = '';
   let attempts = 0;
   let timer: ReturnType<typeof setTimeout>;
 
@@ -128,41 +128,48 @@ export function bindBillingPanel(
     teamCheckout.hidden = !checkoutEnabled || !selectedTeam?.canCheckout;
     teamCheckout.textContent = selectedTeam?.paidUntil ? 'ต่ออายุแพ็กเกจทีม' : 'ซื้อแพ็กเกจทีม';
 
-    const message = returned?.outcome === 'cancelled' ? 'ยกเลิกการชำระเงินแล้ว'
+    const notice = returned?.outcome === 'cancelled' ? 'ยกเลิกการชำระเงินแล้ว'
       : checkoutWorkspaceMissing ? 'ยืนยันการชำระเงินแล้ว แต่พื้นที่ทีมถูกลบ กรุณาติดต่อทีมพัฒนา'
       : checkoutConfirmed ? 'ยืนยันการชำระเงินแล้ว'
-      : sessionId ? 'กำลังรอระบบยืนยันการชำระเงิน กดตรวจสถานะอีกครั้งได้'
-      : returned?.outcome === 'success' ? 'ตรวจสอบหมายเลขรายการชำระเงินไม่ได้' : '';
-    if (status.textContent !== message) status.textContent = message;
+      : !sessionId && returned?.outcome === 'success' ? 'ตรวจสอบหมายเลขรายการชำระเงินไม่ได้' : '';
+    const pending = !notice && sessionId ? 'กำลังรอระบบยืนยันการชำระเงิน กดตรวจสถานะอีกครั้งได้' : '';
+    if (status.textContent !== pending) status.textContent = pending;
     if (checkoutConfirmed || checkoutWorkspaceMissing) returned?.clear();
+    if (notice === lastCheckoutNotice) return '';
+    lastCheckoutNotice = notice;
+    return notice;
   }
 
   async function loadBilling(showLoading = true) {
     if (refresh.disabled) return;
     clearTimeout(timer);
     syncActions(true);
-    error.textContent = '';
     if (showLoading) setLoadingNotice(dialog, 'กำลังตรวจสถานะแพ็กเกจ…');
     const query = new URLSearchParams();
     if (teamSelect.value) query.set('workspace_id', teamSelect.value);
     if (sessionId) query.set('session_id', sessionId);
+    let notice = '';
     try {
       const result = await api<BillingStatus>(query.size ? '/api/billing?' + query : '/api/billing');
       if (!active()) return;
       billing = result;
-      showBilling(result);
+      notice = showBilling(result);
       if (sessionId && !result.checkoutConfirmed && !result.checkoutWorkspaceMissing && ++attempts < 6) {
         timer = setTimeout(() => { if (active()) void loadBilling(false); }, 2000);
       }
     } catch (e) {
       billing = null;
       if (active()) {
-        error.textContent = e instanceof ApiError ? e.message : 'ตรวจสถานะแพ็กเกจไม่ได้ กรุณาลองอีกครั้ง';
-        if (showLoading) error.scrollIntoView({ block: 'nearest' });
+        status.textContent = '';
+        notice = e instanceof ApiError ? e.message : 'ตรวจสถานะแพ็กเกจไม่ได้ กรุณาลองอีกครั้ง';
       }
     } finally {
       syncActions();
       if (active()) setLoadingNotice(dialog);
+    }
+    if (notice && active()) {
+      if (!dialog.contains(document.activeElement)) refresh.focus({ preventScroll: true });
+      showNotice(notice);
     }
   }
 
@@ -170,7 +177,6 @@ export function bindBillingPanel(
     if (button.disabled || !billing?.checkoutEnabled) return;
     clearTimeout(timer);
     syncActions(true);
-    error.textContent = '';
     setLoadingNotice(dialog, 'กำลังเปิดหน้าชำระเงิน…');
     const payload = plan === 'team' ? { plan, workspaceId: billing.team?.workspaceId } : { plan };
     try {
@@ -181,10 +187,10 @@ export function bindBillingPanel(
       location.assign(target);
     } catch (e) {
       if (!active()) return;
-      error.textContent = e instanceof ApiError ? e.message : 'เปิดหน้าชำระเงินไม่ได้ กรุณาลองอีกครั้ง';
-      error.scrollIntoView({ block: 'nearest' });
       syncActions();
       setLoadingNotice(dialog);
+      if (!dialog.contains(document.activeElement)) button.focus({ preventScroll: true });
+      showNotice(e instanceof ApiError ? e.message : 'เปิดหน้าชำระเงินไม่ได้ กรุณาลองอีกครั้ง');
     }
   }
 

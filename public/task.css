@@ -55,7 +55,7 @@
 .td-cover-link { display: block; margin-top: 14px; border-radius: 9px; overflow: hidden; background: var(--surface-2); }
 .td-cover { display: block; width: 100%; max-height: 250px; aspect-ratio: 2.6; object-fit: cover; }
 .td-edit .entity-image-editor { grid-column: 1 / -1; margin: 0; }
-.td-dialog[data-mode="cover-retry"] .td-alert { margin: 14px 0; }
+.td-reload { margin-bottom: 10px; }
 .td-status, .td-blocked { font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 20px; white-space: nowrap; display: inline-flex; gap: 5px; align-items: center; line-height: 1.5; }
 .td-status { --td-tone: #77838c; color: var(--text); background: color-mix(in srgb, var(--td-tone) 12%, var(--surface)); }
 .td-status i { width: 7px; height: 7px; border-radius: 50%; background: var(--td-tone); }
@@ -141,7 +141,6 @@
 .td-image-selection { background: var(--surface-2); padding: 4px 8px; border-radius: 7px; font-size: 13px; }
 .td-image-selection span { overflow-wrap: anywhere; }
 .td-compose small { align-self: flex-start; color: var(--muted); }
-.td-comment-error { align-self: stretch; color: var(--text); border-inline-start: 3px solid #ba4945; padding-inline: 8px; font-size: 13px; }
 .td-reply-to { align-self: stretch; display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--accent-strong); border-left: 2px solid var(--accent); padding-left: 8px; }
 .td-history { list-style: none; padding: 0 0 0 5px; margin: 0; }
 .td-history li { position: relative; padding: 5px 0 12px 15px; border-left: 1px solid var(--line); }
@@ -172,10 +171,11 @@
 .td-dialog input[type="checkbox"] { accent-color: var(--accent); width: 15px; height: 15px; flex-shrink: 0; margin: 0; }
 .td-people { margin: 0; border: 0; padding: 0; min-width: 0; }
 .td-people legend { padding: 0; }
+.td-assignee-count { color: var(--muted); }
+.td-assignee-count:empty { display: none; }
 .td-people > div { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 7px; }
 .td-people label { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; overflow-wrap: anywhere; border: 1px solid var(--line); border-radius: 7px; padding: 5px 7px; font-size: 12px; cursor: pointer; }
 .td-people label:has(:checked) { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 36%, var(--line)); }
-.td-alert { border: 1px solid color-mix(in srgb, #c75c4d 38%, var(--line)); border-radius: 8px; background: color-mix(in srgb, #c75c4d 8%, var(--surface)); padding: 9px 12px; margin-bottom: 13px; display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 6px; font-size: 13px; }
 .td-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 @media (max-width: 590px) {
   .td-dialog { width: 100%; max-height: 94dvh; margin: auto 0 0; border-radius: 15px 15px 0 0; }

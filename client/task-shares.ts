@@ -39,16 +39,16 @@ function shareStatus(share: Share) {
   return expiration <= Date.now() ? 'คำเชิญหมดอายุ' : `รอรับคำเชิญ · ถึง ${shareTime.format(expiration)}`;
 }
 
-export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message: string) => void, collaboration = false): () => void {
-  return openShares(task, toast, 'task', collaboration);
+export function openTaskShares(task: Pick<Task, 'id' | 'title'>, notify: (message: string) => void, collaboration = false): () => void {
+  return openShares(task, notify, 'task', collaboration);
 }
 
-export function openProjectShares(project: Pick<Project, 'id' | 'name'>, toast: (message: string) => void,
+export function openProjectShares(project: Pick<Project, 'id' | 'name'>, notify: (message: string) => void,
   legacyTask?: Pick<Task, 'id' | 'title'>): () => void {
-  return openShares({ id: project.id, title: project.name }, toast, 'project', false, { legacyTask });
+  return openShares({ id: project.id, title: project.name }, notify, 'project', false, { legacyTask });
 }
 
-function openShares(target: { id: string; title: string }, toast: (message: string) => void, kind: ShareInvite['kind'],
+function openShares(target: { id: string; title: string }, notify: (message: string) => void, kind: ShareInvite['kind'],
   collaboration = false, { legacyTask, manageOnly = false }: { legacyTask?: Pick<Task, 'id' | 'title'>; manageOnly?: boolean } = {}): () => void {
   const dialog = document.createElement('dialog');
   const project = kind === 'project';
@@ -77,13 +77,11 @@ function openShares(target: { id: string; title: string }, toast: (message: stri
       <option value="link"${collaboration ? '' : ' selected'}>สร้างลิงก์เพื่อส่งเอง</option><option value="email">ส่งทางอีเมล</option>
     </select></label>
     <p class="form-help" data-delivery-help></p><button class="primary" type="submit" data-invite-submit></button></form>
-    <p class="form-error" data-share-error role="alert" hidden></p>
     <div class="share-created" data-share-created hidden></div>
     <section class="share-access"><h3>ผู้ที่ได้รับสิทธิ์</h3><div data-share-list aria-live="polite"></div></section>
     ${legacyTask ? '<button type="button" class="text-btn" data-legacy-shares>จัดการสิทธิ์แชร์งานเดิม</button>' : ''}</div>${loadingNotice('', true)}`;
   const list = dialog.querySelector<HTMLElement>('[data-share-list]');
   const form = dialog.querySelector<HTMLFormElement>('form');
-  const errorBox = dialog.querySelector<HTMLElement>('[data-share-error]');
   const delivery = form.querySelector<HTMLSelectElement>('[name="delivery"]');
   const identifier = form.querySelector<HTMLInputElement>('[name="identifier"]');
   const recipient = form.querySelector<HTMLElement>('[data-recipient]');
@@ -147,7 +145,6 @@ function openShares(target: { id: string; title: string }, toast: (message: stri
     if (!matching || busy || selectedRecipients.has(matching.id)) return;
     identifier.value = '';
     clearSuggestions();
-    showError('');
     addSelectedRecipient(matching);
     identifier.focus();
   }
@@ -221,17 +218,13 @@ function openShares(target: { id: string; title: string }, toast: (message: stri
       const help = created.querySelector<HTMLElement>('[role="status"]');
       try {
         await navigator.clipboard.writeText(value);
-        help.textContent = `คัดลอก${kind}แล้ว`;
+        if (dialog.open) notify(`คัดลอก${kind}แล้ว`);
       } catch {
         field.focus();
         field.select();
         help.textContent = `เลือก${kind}ไว้แล้ว ใช้คำสั่งคัดลอกของอุปกรณ์`;
       }
     };
-  }
-  function showError(message: string) {
-    errorBox.textContent = message;
-    errorBox.hidden = !message;
   }
   function setBusy(value: boolean) {
     busy = value;
@@ -261,22 +254,22 @@ function openShares(target: { id: string; title: string }, toast: (message: stri
       <button type="button" class="text-btn danger" data-revoke-code="${esc(code.id)}">ยกเลิกรหัส</button></li>`
     ).join('')}</ul>`);
   }
-  async function perform(change?: () => Promise<void>) {
+  async function perform(change?: () => Promise<string>) {
     if (busy) return;
     const focused = document.activeElement as HTMLInputElement | HTMLButtonElement | HTMLSelectElement;
     changing = Boolean(change);
     setBusy(true);
     setLoadingNotice(dialog, change ? 'กำลังบันทึกข้อมูล…' : 'กำลังโหลดรายการผู้รับ…');
-    showError('');
+    const messages: string[] = [];
     try {
-      if (change) await change();
+      if (change) messages.push(await change());
       if (dialog.open) {
         setLoadingNotice(dialog, 'กำลังโหลดรายการผู้รับ…');
         await load();
       }
     } catch (error) {
       if (!dialog.open) return;
-      showError(error.message);
+      messages.push(error.message);
       if (!list.querySelector('.share-people')) list.innerHTML = '<button type="button" class="text-btn" data-retry-shares>โหลดรายการอีกครั้ง</button>';
     } finally {
       setBusy(false);
@@ -287,13 +280,14 @@ function openShares(target: { id: string; title: string }, toast: (message: stri
         const updated = shareId && list.querySelector<HTMLElement>(`[data-share-role][data-share-id="${CSS.escape(shareId)}"]`);
         (updated || (dialog.contains(focused) ? focused : created.querySelector('button') || form.querySelector('input')))?.focus({preventScroll:true});
       }
+      if (dialog.open && messages.length) notify(messages.join('\n'));
     }
   }
   dialog.addEventListener('close', close, {once:true});
   dialog.addEventListener('cancel', event => { if (changing) event.preventDefault(); });
   dialog.querySelector('[data-close-shares]').addEventListener('click', () => { if (!changing) close(); });
   dialog.querySelector('[data-legacy-shares]')?.addEventListener('click', () => {
-    closeLegacy = openShares(legacyTask, toast, 'task', false, { manageOnly: true });
+    closeLegacy = openShares(legacyTask, notify, 'task', false, { manageOnly: true });
   });
   delivery.addEventListener('change', () => {
     clearSuggestions();
@@ -343,8 +337,8 @@ function openShares(target: { id: string; title: string }, toast: (message: stri
     const role = project ? 'view' : data.get('role');
     const recipientIds = mode === 'account' ? [...selectedRecipients.keys()] : [];
     if (recipientIds.length && recipient) {
-      showError('เลือกบัญชีจากผลค้นหาหรือล้างช่องค้นหาก่อนส่งคำเชิญ');
       identifier.focus();
+      notify('เลือกบัญชีจากผลค้นหาหรือล้างช่องค้นหาก่อนส่งคำเชิญ');
       return;
     }
     clearSuggestions();
@@ -361,23 +355,22 @@ function openShares(target: { id: string; title: string }, toast: (message: stri
             firstError ||= error.message;
           }
         }
-        if (sent) toast(`ส่งคำเชิญแล้ว ${sent} คน`);
         const failed = recipientIds.length - sent;
-        if (failed) showError(`ส่งคำเชิญไม่สำเร็จ ${failed} คน · ${firstError}`);
-        return;
+        return [sent ? `ส่งคำเชิญแล้ว ${sent} คน` : '', failed ? `ส่งคำเชิญไม่สำเร็จ ${failed} คน · ${firstError}` : ''].filter(Boolean).join('\n');
       }
       const {link,code,codeId} = await api<{ok:boolean;link?:string;code?:string;codeId?:string}>(endpoint,'POST',
         {identifier:recipient,role,delivery:mode});
       identifier.value = '';
       if (link) {
         showLink(link,recipient);
-        toast('สร้างลิงก์คำเชิญแล้ว');
+        return 'สร้างลิงก์คำเชิญแล้ว';
       } else if (code) {
         lastLinkEmail = undefined;
         lastCodeId = codeId;
         showCreated('รหัสเชิญ',code,'รหัส','ส่งรหัสให้เพื่อนเพื่อกรอกในเมนู ใช้รหัสเชิญ');
-        toast('สร้างรหัสเชิญแล้ว');
-      } else toast('ส่งคำเชิญแล้ว');
+        return 'สร้างรหัสเชิญแล้ว';
+      }
+      return 'ส่งคำเชิญแล้ว';
     });
   });
   list.addEventListener('change', event => {
@@ -392,7 +385,7 @@ function openShares(target: { id: string; title: string }, toast: (message: stri
         throw error;
       }
       select.dataset.currentRole = select.value;
-      toast('อัปเดตสิทธิ์แล้ว');
+      return 'อัปเดตสิทธิ์แล้ว';
     });
   });
   list.addEventListener('click', event => {
@@ -407,7 +400,7 @@ function openShares(target: { id: string; title: string }, toast: (message: stri
           created.replaceChildren();
           lastCodeId = undefined;
         }
-        toast('ยกเลิกรหัสเชิญแล้ว');
+        return 'ยกเลิกรหัสเชิญแล้ว';
       });
       return;
     }
@@ -420,7 +413,7 @@ function openShares(target: { id: string; title: string }, toast: (message: stri
         created.replaceChildren();
         lastLinkEmail = undefined;
       }
-      toast('ถอนสิทธิ์แล้ว');
+      return 'ถอนสิทธิ์แล้ว';
     });
   });
   document.body.append(dialog);

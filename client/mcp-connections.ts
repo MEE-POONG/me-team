@@ -1,5 +1,6 @@
 import type { Project } from './types';
 import { api, ApiError, esc, icon, loadingNotice, setLoadingNotice } from './ui';
+import { showNotice } from './notice';
 
 type Connection = { id: string; name: string; createdAt: string; expiresAt: string };
 type ConnectionList = { endpoint: string; connections: Connection[] };
@@ -19,7 +20,6 @@ export function openMcpConnections(project: Pick<Project, 'id' | 'name'>): () =>
     <div class="dialog-body">
       <p class="share-task-title">${esc(project.name)}</p>
       <p class="form-help">AI อ่านชื่อโปรเจกต์ ชื่องาน สถานะ ความสำคัญ และวันครบกำหนดของงานในโปรเจกต์นี้ได้ โทเค็นมีอายุ 30 วัน</p>
-      <p class="form-error" data-error role="alert"></p>
       <button type="button" class="secondary" data-retry hidden>โหลดการเชื่อมต่ออีกครั้ง</button>
       <div data-controls hidden>
         <label class="field">URL ของ MCP<input data-endpoint readonly spellcheck="false"></label>
@@ -48,7 +48,6 @@ export function openMcpConnections(project: Pick<Project, 'id' | 'name'>): () =>
   const form = dialog.querySelector<HTMLFormElement>('[data-create]');
   const name = form.elements.namedItem('name') as HTMLInputElement;
   const submit = form.querySelector<HTMLButtonElement>('[type="submit"]');
-  const errorBox = dialog.querySelector<HTMLElement>('[data-error]');
   const status = dialog.querySelector<HTMLElement>('[data-status]');
   const endpoint = dialog.querySelector<HTMLInputElement>('[data-endpoint]');
   const created = dialog.querySelector<HTMLElement>('[data-created]');
@@ -80,20 +79,20 @@ export function openMcpConnections(project: Pick<Project, 'id' | 'name'>): () =>
     ).join('')}</ul>` : '<p class="form-help">ยังไม่มีการเชื่อมต่อ</p>';
   }
 
-  async function perform(message: string, operation: () => Promise<void>, isMutation = false) {
+  async function perform(message: string, operation: () => Promise<string | void>, isMutation = false) {
     if (busy) return;
     busy = true;
     mutating = isMutation;
     controls.setAttribute('aria-busy', 'true');
     submit.disabled = retry.disabled = closeButton.disabled = isMutation;
-    errorBox.textContent = '';
     status.textContent = '';
     setLoadingNotice(dialog, message);
+    let notice: string | void;
     try {
-      await operation();
+      notice = await operation();
     } catch (error) {
       if (!dialog.open) return;
-      errorBox.textContent = error instanceof ApiError ? error.message : 'เชื่อมต่อ MeTeam ไม่สำเร็จ กรุณาลองอีกครั้ง';
+      notice = error instanceof ApiError ? error.message : 'เชื่อมต่อ MeTeam ไม่สำเร็จ กรุณาลองอีกครั้ง';
       retry.hidden = !controls.hidden;
     } finally {
       busy = mutating = false;
@@ -101,9 +100,11 @@ export function openMcpConnections(project: Pick<Project, 'id' | 'name'>): () =>
       controls.removeAttribute('aria-busy');
       setLoadingNotice(dialog);
       if (dialog.open && !dialog.contains(document.activeElement)) {
-        (controls.hidden ? closeButton : name).focus({ preventScroll: true });
+        const next = !retry.hidden ? retry : controls.hidden ? closeButton : name;
+        next.focus({ preventScroll: true });
       }
     }
+    if (dialog.open && notice) showNotice(notice);
   }
 
   function load() {
@@ -122,10 +123,12 @@ export function openMcpConnections(project: Pick<Project, 'id' | 'name'>): () =>
   }
 
   async function copy(field: HTMLInputElement, label: string) {
+    status.textContent = '';
     try {
       await navigator.clipboard.writeText(field.value);
-      status.textContent = `คัดลอก${label}แล้ว`;
+      if (dialog.open) showNotice(`คัดลอก${label}แล้ว`);
     } catch {
+      if (!dialog.open) return;
       field.focus();
       field.select();
       status.textContent = `เลือก${label}ไว้แล้ว ใช้คำสั่งคัดลอกของอุปกรณ์`;
@@ -142,9 +145,8 @@ export function openMcpConnections(project: Pick<Project, 'id' | 'name'>): () =>
     event.preventDefault();
     const label = name.value.trim();
     if (!label) {
-      errorBox.textContent = 'กรุณาระบุชื่อการเชื่อมต่อ';
-      errorBox.hidden = false;
       name.focus();
+      showNotice('กรุณาระบุชื่อการเชื่อมต่อ');
       return;
     }
     void perform('กำลังสร้างโทเค็น…', async () => {
@@ -156,8 +158,8 @@ export function openMcpConnections(project: Pick<Project, 'id' | 'name'>): () =>
       created.hidden = false;
       form.reset();
       renderList();
-      status.textContent = 'สร้างโทเค็นแล้ว';
       copyToken.focus();
+      return 'สร้างโทเค็นแล้ว';
     }, true);
   });
   list.addEventListener('click', event => {
@@ -170,7 +172,7 @@ export function openMcpConnections(project: Pick<Project, 'id' | 'name'>): () =>
       if (createdId === id) clearToken();
       connections = connections.filter(connection => connection.id !== id);
       renderList();
-      status.textContent = 'เพิกถอนโทเค็นแล้ว';
+      return 'เพิกถอนโทเค็นแล้ว';
     }, true);
   });
 

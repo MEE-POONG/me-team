@@ -482,6 +482,40 @@ test('task email invite can be accepted after registration and failed delivery c
   assert.equal((await guest.state()).tasks[0].canEdit,true);
 });
 
+test('tasks can be assigned to every project member when the roster exceeds 100', async t => {
+  const createClient = await fixture(t);
+  const owner = createClient();
+  const {id:ownerId} = await owner.register('large-project-owner@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีม'},201);
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์'},201);
+  const projectMembers = Array.from({length:100},(_,index) => `project-member-${index}`);
+  const workspaceOnlyId = 'workspace-member';
+  const additionalMembers = [...projectMembers, workspaceOnlyId];
+  await rows(owner.store,'users').insertMany(additionalMembers.map(id => ({_id:id,id,name:id})));
+  await rows(owner.store,'members').insertMany(additionalMembers.map(userId => ({
+    _id:JSON.stringify([workspaceId,userId]), workspaceId, userId, role:'member',
+  })));
+  const memberIds = [ownerId,...projectMembers].sort();
+  await rows(owner.store,'projects').updateOne({_id:projectId},{$set:{memberIds}});
+
+  const task = {workspaceId,projectId,title:'งานของทุกคนในโปรเจกต์'};
+  const {id} = await owner.call('POST','tasks',{...task,assigneeIds:memberIds},201);
+  const read = async () => (await owner.state()).tasks.find(task => task.id===id);
+  assert.deepEqual((await read()).assigneeIds,memberIds);
+
+  const firstSeven = memberIds.slice(0,7);
+  const path = 'tasks/'+id;
+  await owner.call('PATCH',path,{version:(await read()).version,assigneeIds:firstSeven});
+  const edited = await read();
+  assert.deepEqual(edited.assigneeIds,firstSeven);
+  await owner.call('PATCH',path,{version:edited.version,assigneeIds:[...memberIds,ownerId]},200);
+
+  const assigned = await read();
+  assert.deepEqual(assigned.assigneeIds,memberIds);
+  await owner.call('PATCH',path,{version:assigned.version,assigneeIds:[...memberIds,workspaceOnlyId]},400);
+  assert.deepEqual((await read()).assigneeIds,memberIds);
+});
+
 test('project members are eligible for assignments and confirm before taking a card', async t => {
   const createClient = await fixture(t);
   const owner = createClient(), member = createClient();

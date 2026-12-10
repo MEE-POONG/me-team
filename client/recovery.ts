@@ -1,4 +1,5 @@
 import { api, esc, icon } from './ui';
+import { showNotice } from './notice';
 import { resetCodeLifetimeMinutes, resetCodeResendMinutes, type PasswordResetRequest } from '../shared/password-recovery';
 
 const brand = '<div class="brand"><img src="/api/branding/logo" width="38" height="38" alt=""><span>MeTeam</span></div>';
@@ -6,7 +7,6 @@ const shell = (title:string,content:string) => `<main class="auth-page"><section
 const emailField = '<label class="field">อีเมลบัญชี<input name="email" type="email" autocomplete="username" maxlength="254" required></label>';
 const passwordFields = '<label class="field">รหัสผ่านใหม่<input name="password" type="password" minlength="8" maxlength="256" autocomplete="new-password" required></label>'+
   '<label class="field">ยืนยันรหัสผ่านใหม่<input name="confirm" type="password" minlength="8" maxlength="256" autocomplete="new-password" required></label>';
-const errorLine = '<p class="form-error" data-error role="alert"></p>';
 
 /** Consume the fragment before restoring a previous account session or changing screens. */
 export function readResetToken():string | null {
@@ -48,8 +48,7 @@ export function renderRecovery(host:HTMLElement,onLogin:()=>void,initialToken?:s
       ${hasForm ? `<form>${mode === 'email' || mode === 'backup' ? emailField : ''}
         ${mode === 'backup' ? '<label class="field">รหัสกู้คืน<input name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" required maxlength="64"></label>' : ''}
         ${emailCode ? '<label class="field">รหัสจากอีเมล<input name="code" type="text" inputmode="numeric" pattern="[0-9]{8}" maxlength="8" autocomplete="one-time-code" required></label>' : ''}
-        ${mode !== 'email' ? passwordFields : ''}${errorLine}
-        ${emailCode ? '<p class="form-help" data-status role="status"></p>' : ''}
+        ${mode !== 'email' ? passwordFields : ''}
         <button class="primary" type="submit">${mode === 'email' ? 'ส่งรหัสทางอีเมล' : 'บันทึกรหัสผ่านใหม่'}${icon('arrow-right',16)}</button></form>` : ''}
       <div class="auth-links${emailCode ? ' reset-actions' : ''}">${emailCode ? '<button class="text-btn" type="button" data-resend>ส่งรหัสอีกครั้ง</button>' : ''}
         ${mode === 'not-member' ? '<a class="primary" href="/register">สมัครสมาชิก</a>' : ''}
@@ -65,8 +64,6 @@ export function renderRecovery(host:HTMLElement,onLogin:()=>void,initialToken?:s
     });
     const form = host.querySelector('form');
     if (!form) return;
-    const error = form.querySelector<HTMLElement>('[data-error]');
-    const status = form.querySelector<HTMLElement>('[data-status]');
     const buttons = host.querySelectorAll<HTMLButtonElement>('button');
     const busy = (disabled:boolean) => buttons.forEach(button => { button.disabled = disabled; });
     async function requestCode() {
@@ -75,33 +72,39 @@ export function renderRecovery(host:HTMLElement,onLogin:()=>void,initialToken?:s
       if ('member' in result && result.member === false) showMode('not-member');
       else if (!result.emailAvailable) showMode('unavailable');
       else if (emailCode && result.reference === reference) {
-        status.textContent = `ใช้เลขอ้างอิงเดิมได้ หากยังไม่ได้รับอีเมล ให้ลองส่งอีกครั้งเมื่อครบ ${resetCodeResendMinutes} นาทีหลังส่งคำขอก่อนหน้า`;
+        form.querySelector('input')?.focus();
+        showNotice(`ใช้เลขอ้างอิงเดิมได้ หากยังไม่ได้รับอีเมล ให้ลองส่งอีกครั้งเมื่อครบ ${resetCodeResendMinutes} นาทีหลังส่งคำขอก่อนหน้า`);
       } else {
         reference = result.reference;
         showMode('email-code');
-        if (emailCode) host.querySelector<HTMLElement>('[data-status]').textContent = 'ขอรหัสใหม่แล้ว ให้ใช้อีเมลที่มีเลขอ้างอิงนี้';
+        if (emailCode) showNotice('ขอรหัสใหม่แล้ว ให้ใช้อีเมลที่มีเลขอ้างอิงนี้');
       }
     }
     const resend = host.querySelector<HTMLButtonElement>('[data-resend]');
     if (resend) resend.onclick = async () => {
-      error.textContent = ''; status.textContent = ''; busy(true);
+      busy(true);
+      let message = '';
       try { await requestCode(); }
-      catch (failure) { error.textContent = failure.message; }
+      catch (failure) { message = failure.message; }
       finally { busy(false); }
+      if (message && form.isConnected) {
+        resend.focus({ preventScroll: true });
+        showNotice(message);
+      }
     };
     form.onsubmit = async event => {
       event.preventDefault();
       if (form.querySelector('button').disabled) return;
       const data = new FormData(form);
       const submittedMode = mode;
-      error.textContent = '';
-      if (status) status.textContent = '';
       if (submittedMode !== 'email' && data.get('password') !== data.get('confirm')) {
-        error.textContent = 'รหัสผ่านใหม่ทั้งสองช่องต้องตรงกัน';
-        form.querySelector<HTMLInputElement>('[name=confirm]').focus(); return;
+        form.querySelector<HTMLInputElement>('[name=confirm]').focus();
+        showNotice('รหัสผ่านใหม่ทั้งสองช่องต้องตรงกัน');
+        return;
       }
       busy(true);
       if (email) previousEmail = email.value;
+      let message = '';
       try {
         if (submittedMode === 'email') await requestCode();
         else {
@@ -113,8 +116,12 @@ export function renderRecovery(host:HTMLElement,onLogin:()=>void,initialToken?:s
           initialToken = null;
           showMode('done');
         }
-      } catch (failure) { error.textContent = failure.message; }
+      } catch (failure) { message = failure.message; }
       finally { busy(false); }
+      if (message && form.isConnected) {
+        if (!form.contains(document.activeElement)) form.querySelector('input')?.focus();
+        showNotice(message);
+      }
     };
   }
   showMode(mode);

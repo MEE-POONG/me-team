@@ -5,6 +5,7 @@ import type { Project, Task, Workspace } from './types';
 import { usernameHint, usernamePattern } from '../shared/account';
 import { taskBoardColumn, taskBoardColumnIds } from '../shared/task-board';
 import { billingMarkup, bindBillingPanel, type BillingReturn } from './billing';
+import { confirmAction } from './notice';
 
 let context;
 let modal: HTMLDialogElement | null;
@@ -19,13 +20,9 @@ const formLoadingLabels: Record<string, string> = {
 };
 export function setupDialogs(value) { context = value; }
 export function closeDialog() { if (modal?.open) modal.close(); }
-function errorLine(element, message) {
-  const notice = element.querySelector('[data-error]');
-  if (notice) notice.textContent = message;
-}
 const input = (label, name, opts = '') => `<label class="field">${label}<input name="${name}" ${opts}></label>`;
 const options = (choices, current) => Object.entries(choices).map(([key, val]) => `<option value="${esc(key)}" ${key === current ? 'selected' : ''}>${esc(val)}</option>`).join('');
-const footer = (text) => `<p class="form-error" data-error role="alert"></p><div class="form-footer"><button type="button" class="secondary" data-close>ยกเลิก</button><button class="primary" type="submit">${text}</button></div>`;
+const footer = (text) => `<div class="form-footer"><button type="button" class="secondary" data-close>ยกเลิก</button><button class="primary" type="submit">${text}</button></div>`;
 const bioField = (label: string, name: string, value = '') => `<label class="field">${label}<textarea name="${name}" rows="3" maxlength="500">${esc(value)}</textarea></label>`;
 const currentPassword = () => input('รหัสผ่านปัจจุบัน', 'currentPassword', 'type="password" required maxlength="256" autocomplete="current-password"');
 const projectColors = {
@@ -91,7 +88,6 @@ function workspaceDelete(id: string) {
   content('ลบพื้นที่ทำงาน', `<p>ยืนยันการลบพื้นที่ทำงาน <strong>${esc(target.name)}</strong> หรือไม่?</p>
     <p class="form-help">โปรเจกต์ งาน งานในถังขยะ และข้อมูลในพื้นที่นี้จะถูกลบถาวร สมาชิกและผู้รับลิงก์แชร์จะเสียสิทธิ์เข้าถึง</p>
     <form data-form="workspace-delete" data-id="${esc(id)}">
-      <p class="form-error" data-error role="alert"></p>
       <div class="form-footer"><button type="button" class="secondary" data-back-workspaces="${esc(id)}">ยกเลิก</button><button class="danger-btn" type="submit">${icon('trash-2', 15)}ลบพื้นที่ทำงาน</button></div>
     </form>`);
   modal?.querySelector<HTMLElement>('[data-back-workspaces]')?.focus();
@@ -106,7 +102,7 @@ function members() {
     return `<div class="pick-row"><button class="member-profile-link" data-person="${esc(id)}">${avatar(person)}<span class="row-text">${esc(person?.name)}${state.user.id === id ? ' (คุณ)' : ''}</span></button>${owner && id !== state.user.id ? `<button type="button" class="text-btn danger" data-remove="${esc(id)}">นำออก</button>` : ''}</div>`;
   }).join('')}</div>${owner ? `<div class="dialog-actions"><button class="primary" data-invite>${icon('user-plus', 16)}สร้างรหัสเชิญ</button><button class="secondary" data-panel="team-settings">${icon('settings', 16)}ตั้งค่าทีม</button></div>` : ''}
     ${managesLogo ? '<div class="dialog-actions"><button class="secondary" data-panel="workspace-logo">รูปพื้นที่ทำงาน</button></div>' : ''}
-    ${ws.type === 'group' && ws.role !== 'owner' && !state.user.demo ? '<div class="dialog-actions"><button class="text-btn danger" data-panel="leave">ออกจากทีมนี้</button></div>' : ''}<p class="form-error" data-error role="alert"></p>`);
+    ${ws.type === 'group' && ws.role !== 'owner' && !state.user.demo ? '<div class="dialog-actions"><button class="text-btn danger" data-panel="leave">ออกจากทีมนี้</button></div>' : ''}`);
 }
 const accountActions = '<div class="dialog-actions"><a class="primary" href="/register">สมัครสมาชิก</a><button class="secondary" data-auth="login">เข้าสู่ระบบ</button></div>';
 function account() {
@@ -118,13 +114,13 @@ function account() {
       <button class="pick-row" data-panel="profile">${icon('user-round', 18)}<span class="row-text">แก้ไขโปรไฟล์</span>${icon('chevron-right', 16)}</button>
       ${u.hasPassword ? `<button class="pick-row" data-panel="password">${icon('lock-keyhole', 18)}<span class="row-text">เปลี่ยนรหัสผ่าน</span>${icon('chevron-right', 16)}</button>
       <button class="pick-row" data-panel="recovery">${icon('key-round', 18)}<span class="row-text">สร้างรหัสกู้บัญชีชุดใหม่</span>${icon('chevron-right', 16)}</button>` : ''}
-    </div><div class="dialog-actions"><button class="secondary" data-logout>ออกจากระบบ</button></div>`}<p class="form-error" data-error role="alert"></p>`);
+    </div><div class="dialog-actions"><button class="secondary" data-logout>ออกจากระบบ</button></div>`}`);
 }
 
 function recoveryResult(codes: string[], passwordChanged: boolean) {
   content('เก็บรหัสกู้บัญชี', `<p class="form-help">${passwordChanged ? 'เปลี่ยนรหัสผ่านแล้ว อุปกรณ์อื่นต้องเข้าสู่ระบบใหม่ ' : ''}เก็บรหัสชุดนี้ไว้ในที่ส่วนตัว ระบบแสดงให้ดูครั้งเดียว รหัสมีอายุ 365 วัน เมื่อใช้รหัสใดรหัสหนึ่งกู้บัญชี รหัสที่เหลือในชุดจะหมดอายุทันที</p>
     <label class="field">รหัสกู้บัญชี<textarea id="recovery-codes" class="recovery-codes" rows="6" readonly spellcheck="false">${esc(codes.join('\n'))}</textarea></label>
-    <div class="dialog-actions"><button class="primary" data-copy-codes>${icon('copy', 16)}คัดลอกรหัส</button><button class="secondary" data-save-codes>บันทึกไฟล์ .txt</button><button class="text-btn" data-close>ปิด</button></div><p class="form-error" data-error role="alert"></p>`);
+    <div class="dialog-actions"><button class="primary" data-copy-codes>${icon('copy', 16)}คัดลอกรหัส</button><button class="secondary" data-save-codes>บันทึกไฟล์ .txt</button><button class="text-btn" data-close>ปิด</button></div>`);
 }
 
 async function copyText(field: HTMLInputElement | HTMLTextAreaElement) {
@@ -182,7 +178,7 @@ function settings() {
   const choices = (key: string, values: Record<string, [string, string?]>) => Object.entries(values).map(([val, [label, glyph]]) => `<button type="button" class="choice ${u[key] === val ? 'selected' : ''}" aria-pressed="${u[key] === val}" data-setting="${key}" data-value="${val}">${glyph ? icon(glyph, 15) : `<i class="color-sample ${val}"></i>`}${label}${u[key] === val ? icon('check', 13) : ''}</button>`).join('');
   content('ตั้งค่า', `<h3>รูปลักษณ์</h3><p class="form-help">บันทึกตัวเลือกไว้กับบัญชีของคุณ</p><div class="setting-row"><h4>สีหลัก</h4><div class="choices">${choices('accent', { green: ['เขียว'], blue: ['น้ำเงิน'] })}</div></div>
     <div class="setting-row"><h4>โหมดหน้าจอ</h4><div class="choices">${choices('mode', { system: ['ตามอุปกรณ์', 'monitor'], light: ['สว่าง', 'sun'], dark: ['มืด', 'moon'] })}</div></div><div class="setting-row reminder-setting"><span><b>แจ้งเตือนกำหนดส่งในเว็บ</b><small>งานที่มอบหมายให้คุณ ภายใน 3 วันและงานเลยกำหนด</small></span><button class="switch" role="switch" aria-label="แจ้งเตือนกำหนดส่งในเว็บ" aria-checked="${context.reminders().enabled}" data-alert-setting><i></i></button></div>
-    ${u.demo ? '' : '<div class="dialog-actions"><button type="button" class="secondary" data-panel="billing">แพ็กเกจและโควตาโปรเจกต์</button></div>'}<p class="form-error" data-error role="alert"></p>`);
+    ${u.demo ? '' : '<div class="dialog-actions"><button type="button" class="secondary" data-panel="billing">แพ็กเกจและโควตาโปรเจกต์</button></div>'}`);
 }
 function countDescendants(rootId: string, tasks: Task[]): number {
   const byParent = new Map<string, string[]>();
@@ -223,7 +219,6 @@ function projectDelete(projectId?: string | null) {
     <p class="form-help">${note}</p>
     ${trashCount ? '<p class="form-help">งานในถังขยะที่เคยอยู่ในโปรเจกต์นี้จะยังกู้คืนได้ตามปกติโดยไม่ผูกกับโปรเจกต์</p>' : ''}
     <form data-form="project-delete" data-id="${esc(project.id)}" data-task-count="${activeCount}">
-      <p class="form-error" data-error role="alert"></p>
       <div class="form-footer"><button type="button" class="secondary" data-close>ยกเลิก</button><button class="danger-btn" type="submit">${icon('trash-2', 15)}ลบโปรเจกต์</button></div>
     </form>`);
 }
@@ -262,7 +257,7 @@ function panel(type, returned?: BillingReturn) {
     <p class="form-help">อุปกรณ์อื่นต้องเข้าสู่ระบบใหม่ คุณจะได้รับรหัสกู้บัญชีชุดใหม่หลังบันทึก</p>${footer('เปลี่ยนรหัสผ่าน')}</form>`);
   if (type === 'recovery' && !user.demo) return content('สร้างรหัสกู้บัญชีชุดใหม่', `<form data-form="recovery">
     <p class="form-help profile-email">ใช้รหัสกู้บัญชีกับอีเมลเมื่อลืมรหัสผ่าน รหัสชุดเดิมจะหมดอายุทันทีที่สร้างชุดใหม่</p>${currentPassword()}${footer('สร้างรหัสชุดใหม่')}</form>`);
-  if (type === 'team' && user.demo) return content('สร้างทีม', `<p>เข้าสู่ระบบด้วยบัญชีของคุณเพื่อสร้างทีมและเชิญสมาชิก</p>${accountActions}<p class="form-error" data-error role="alert"></p>`);
+  if (type === 'team' && user.demo) return content('สร้างทีม', `<p>เข้าสู่ระบบด้วยบัญชีของคุณเพื่อสร้างทีมและเชิญสมาชิก</p>${accountActions}`);
   if (type === 'team') return content('สร้างทีม', `<form data-form="team">${input('ชื่อทีม', 'name', 'required maxlength="100" autocomplete="off" autofocus')}
     ${bioField('คำอธิบายทีม', 'description')}${imageEditor('โลโก้ทีม')}${footer('สร้างทีม')}</form>`);
   if (type === 'team-settings') {
@@ -304,8 +299,7 @@ function panel(type, returned?: BillingReturn) {
           <button type="submit" class="text-btn danger" aria-label="นำ ${esc(person.name)} ออกจากโปรเจกต์">นำออก</button></form></div>`).join('') || '<p class="form-help">ยังไม่มีสมาชิกโปรเจกต์</p>'}</div>
       ${available.length ? `<form data-form="project-member" data-id="${esc(project.id)}"><input type="hidden" name="action" value="add">
         <label class="field">เพิ่มสมาชิกจากพื้นที่ทำงาน<select name="userId" required><option value="">เลือกสมาชิก</option>
-        ${available.map(person => `<option value="${esc(person.id)}">${esc(person.name)}</option>`).join('')}</select></label><button class="primary" type="submit">เพิ่มสมาชิก</button></form>` : ''}
-      <p class="form-error" data-error role="alert"></p>`);
+        ${available.map(person => `<option value="${esc(person.id)}">${esc(person.name)}</option>`).join('')}</select></label><button class="primary" type="submit">เพิ่มสมาชิก</button></form>` : ''}`);
   }
   if (type === 'project-move') {
     const project = findOwnedProject(ui.projectId);
@@ -409,7 +403,6 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
       : `ยืนยันการย้ายงาน <strong>${esc(task.title)}</strong> เข้าถังขยะหรือไม่?`;
     content('ย้ายงานเข้าถังขยะ', `<p>${summary}</p><p class="form-help">คุณสามารถกู้คืนงานได้จากหน้าถังขยะภายใน 30 วัน</p>
       <form data-form="task-delete" data-id="${esc(task.id)}">
-        <p class="form-error" data-error role="alert"></p>
         <div class="form-footer"><button type="button" class="secondary" data-close>ยกเลิก</button><button class="danger-btn" type="submit">${icon('trash-2', 15)}ย้ายเข้าถังขยะ</button></div>
       </form>`);
   } else if (task) {
@@ -465,7 +458,6 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
       if ('openCreated' in d) {
         el.dataset.saving = '1';
         b.disabled = true;
-        errorLine(el, '');
         try { await openCreated(b.form); }
         finally { b.disabled = false; delete el.dataset.saving; setLoadingNotice(el); }
         return;
@@ -477,7 +469,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
           <p class="team-description">${esc(person.bio || 'ยังไม่ได้เขียนแนะนำตัว')}</p><div class="dialog-actions"><button class="secondary" data-panel="members">กลับไปที่สมาชิก</button>${person.id === context.state().user.id && !context.state().user.demo ? '<button class="primary" data-panel="profile">แก้ไขโปรไฟล์</button>' : ''}</div>`);
         return;
       }
-      if ('copyCodes' in d) { await copyText(el.querySelector<HTMLTextAreaElement>('#recovery-codes')); context.toast('คัดลอกรหัสกู้บัญชีแล้ว'); return; }
+      if ('copyCodes' in d) { await copyText(el.querySelector<HTMLTextAreaElement>('#recovery-codes')); context.notify('คัดลอกรหัสกู้บัญชีแล้ว'); return; }
       if ('saveCodes' in d) {
         const field = el.querySelector<HTMLTextAreaElement>('#recovery-codes');
         const url = URL.createObjectURL(new Blob([field.value + '\n'], { type: 'text/plain;charset=utf-8' }));
@@ -495,7 +487,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
         try {
           if (d.setting) await api('/api/settings', 'PATCH', { [d.setting]: d.value });
           else await api('/api/reminders', 'PATCH', { enabled: !context.reminders().enabled });
-          await context.refresh(); if (el.open) { settings(); el.querySelector<HTMLElement>(d.setting ? '[data-setting="' + d.setting + '"][data-value="' + d.value + '"]' : '[data-alert-setting]')?.focus(); } context.toast('บันทึกการตั้งค่าแล้ว');
+          await context.refresh(); if (el.open) { settings(); el.querySelector<HTMLElement>(d.setting ? '[data-setting="' + d.setting + '"][data-value="' + d.value + '"]' : '[data-alert-setting]')?.focus(); } context.notify('บันทึกการตั้งค่าแล้ว');
         } finally { delete el.dataset.saving; setLoadingNotice(el); }
         return;
       }
@@ -506,13 +498,13 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
         try {
           const { token, expiresAt } = await api('/api/workspaces/' + context.workspace().id + '/invites', 'POST', {});
           if (!el.open) return;
-          content('รหัสเชิญเข้ากลุ่ม', `<p class="form-help">ผู้ใช้รหัสจะเข้าถึงงานทั้งหมดในกลุ่ม ${esc(context.workspace().name)} รหัสนี้ใช้เข้าร่วมได้หลายคน ถึง ${esc(new Date(expiresAt).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }))} น.</p><label class="field">รหัสเชิญ<input id="invite-code" readonly value="${esc(token)}"></label><div class="dialog-actions"><button class="primary" data-copy>${icon('copy', 16)}คัดลอกรหัส</button></div><p class="form-error" data-error role="alert"></p>`);
+          content('รหัสเชิญเข้ากลุ่ม', `<p class="form-help">ผู้ใช้รหัสจะเข้าถึงงานทั้งหมดในกลุ่ม ${esc(context.workspace().name)} รหัสนี้ใช้เข้าร่วมได้หลายคน ถึง ${esc(new Date(expiresAt).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }))} น.</p><label class="field">รหัสเชิญ<input id="invite-code" readonly value="${esc(token)}"></label><div class="dialog-actions"><button class="primary" data-copy>${icon('copy', 16)}คัดลอกรหัส</button></div>`);
         } finally { delete el.dataset.saving; setLoadingNotice(el); }
         return;
       }
       if ('copy' in d) {
         await copyText(el.querySelector<HTMLInputElement>('#invite-code'));
-        context.toast('คัดลอกรหัสเชิญแล้ว'); return;
+        context.notify('คัดลอกรหัสเชิญแล้ว'); return;
       }
       if (d.editWorkspace) {
         const target = context.state().workspaces.find((w: Workspace) => w.id === d.editWorkspace);
@@ -531,22 +523,24 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
         const person = context.state().people.find(p => p.id === d.remove);
         content('นำสมาชิกออกจากกลุ่ม', `<p>ยืนยันการนำ ${esc(person?.name)} ออกจาก ${esc(context.workspace().name)}? สมาชิกจะเสียสิทธิ์เข้าถึงงานของกลุ่มทันที</p><form data-form="remove"><input type="hidden" name="userId" value="${esc(d.remove)}">${footer('นำออกจากกลุ่ม')}</form>`);
       }
-    } catch (error) { b.disabled = false; errorLine(el, error.message); }
+    } catch (error) { b.disabled = false; if (el.open) context.notify(error.message); }
   });
   el.addEventListener('submit', async e => {
     e.preventDefault();
     if (el.dataset.saving) return;
     const f = e.target as HTMLFormElement, data = Object.fromEntries(new FormData(f));
-    el.dataset.saving = '1'; f.inert = true; f.setAttribute('aria-busy', 'true'); errorLine(el, '');
+    const waitingForConfirmation = (f.dataset.form === 'project-member' && data.action === 'remove')
+      || ['task-board-card-move', 'task-board-column-move'].includes(f.dataset.form);
+    el.dataset.saving = '1'; f.inert = true; f.setAttribute('aria-busy', 'true');
     const button = f.querySelector<HTMLButtonElement>('[type="submit"]'); button.disabled = true;
     const closeButton = el.querySelector<HTMLButtonElement>('.dialog-head [data-close]'); closeButton.disabled = true;
-    setLoadingNotice(el, f.dataset.deleted ? 'กำลังโหลดข้อมูลล่าสุด…' : f.dataset.createdId ? 'กำลังบันทึกรูป…' : formLoadingLabels[f.dataset.form] ?? 'กำลังบันทึกข้อมูล…');
+    if (!waitingForConfirmation) setLoadingNotice(el, f.dataset.deleted ? 'กำลังโหลดข้อมูลล่าสุด…' : f.dataset.createdId ? 'กำลังบันทึกรูป…' : formLoadingLabels[f.dataset.form] ?? 'กำลังบันทึกข้อมูล…');
     try {
       await validateImageSelection(f);
       switch (f.dataset.form) {
         case 'feedback':
           await api('/api/feedback', 'POST', { subject: data.subject, message: data.message });
-          el.close(); context.toast('ส่งข้อเสนอแนะถึงทีมพัฒนาแล้ว'); break;
+          el.close(); context.notify('ส่งข้อเสนอแนะถึงทีมพัฒนาแล้ว'); break;
         case 'workspace-delete': {
           if (!f.dataset.deleted) {
             try {
@@ -567,15 +561,24 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
             workspaces();
             el.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
           }
-          context.toast(f.dataset.deleted === 'missing' ? 'ไม่พบพื้นที่ทำงานนี้ในรายการแล้ว' : 'ลบพื้นที่ทำงานแล้ว');
+          context.notify(f.dataset.deleted === 'missing' ? 'ไม่พบพื้นที่ทำงานนี้ในรายการแล้ว' : 'ลบพื้นที่ทำงานแล้ว');
           break;
         }
         case 'project-member':
-          if (data.action === 'remove' && !window.confirm('นำสมาชิกออกจากโปรเจกต์และจากงานที่มอบหมายให้คนนี้หรือไม่?')) break;
+          if (data.action === 'remove') {
+            const confirmed = await confirmAction('สมาชิกจะถูกนำออกจากโปรเจกต์และจากงานที่มอบหมายให้คนนี้', {
+              title: 'นำสมาชิกออกจากโปรเจกต์?', confirmLabel: 'นำสมาชิกออก', destructive: true,
+            });
+            if (!confirmed || !el.open || !f.isConnected) break;
+            setLoadingNotice(el, 'กำลังนำสมาชิกออก…');
+          }
           await api('/api/projects/' + encodeURIComponent(f.dataset.id) + '/members', 'PATCH', data);
           await context.refresh();
-          if (el.open) panel('project-members');
-          context.toast(data.action === 'add' ? 'เพิ่มสมาชิกโปรเจกต์แล้ว' : 'นำสมาชิกออกจากโปรเจกต์แล้ว');
+          if (el.open) {
+            panel('project-members');
+            el.querySelector<HTMLElement>('.dialog-head [data-close]')?.focus({ preventScroll: true });
+          }
+          context.notify(data.action === 'add' ? 'เพิ่มสมาชิกโปรเจกต์แล้ว' : 'นำสมาชิกออกจากโปรเจกต์แล้ว');
           break;
         case 'project-move-preview': {
           const destination: Workspace = context.state().workspaces.find(w => w.id === data.destinationId);
@@ -600,7 +603,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
           await context.refresh();
           context.switchWorkspace(data.destinationId);
           context.navigate('project', projectId);
-          context.toast('ย้ายโปรเจกต์แล้ว');
+          context.notify('ย้ายโปรเจกต์แล้ว');
           break;
         }
         case 'project-delete': {
@@ -612,7 +615,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
           }
           await context.refresh();
           if (el.open) el.close();
-          context.toast(hadTasks ? 'ลบโปรเจกต์แล้ว งานในโปรเจกต์ย้ายไปรายการรวม' : 'ลบโปรเจกต์แล้ว');
+          context.notify(hadTasks ? 'ลบโปรเจกต์แล้ว งานในโปรเจกต์ย้ายไปรายการรวม' : 'ลบโปรเจกต์แล้ว');
           break;
         }
         case 'task-folder-create': {
@@ -622,19 +625,19 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
           }
           await context.refresh();
           if (el.open) { el.close(); context.selectTaskFolder(f.dataset.createdId); }
-          context.toast('สร้างโฟลเดอร์แล้ว');
+          context.notify('สร้างโฟลเดอร์แล้ว');
           break;
         }
         case 'task-folder-move':
           await api('/api/tasks/' + encodeURIComponent(f.dataset.id) + '/folder', 'PATCH', { folderId: data.folderId || null });
-          await context.refresh(); el.close(); context.toast(data.folderId ? 'ย้ายงานเข้าโฟลเดอร์แล้ว' : 'นำงานออกจากโฟลเดอร์แล้ว'); break;
+          await context.refresh(); el.close(); context.notify(data.folderId ? 'ย้ายงานเข้าโฟลเดอร์แล้ว' : 'นำงานออกจากโฟลเดอร์แล้ว'); break;
         case 'task-project-move': {
           const current = context.state().tasks.find((item: Task) => item.id === f.dataset.id);
           if (!current) throw new Error('ไม่พบงานนี้แล้ว กรุณาลองอีกครั้ง');
           await api('/api/tasks/' + encodeURIComponent(current.id), 'PATCH', { version: current.version, projectId: data.projectId || null });
           await context.refresh();
           if (el.open) el.close();
-          context.toast(data.projectId ? 'ย้ายงานเข้าโปรเจกต์แล้ว' : 'นำงานออกจากโปรเจกต์แล้ว');
+          context.notify(data.projectId ? 'ย้ายงานเข้าโปรเจกต์แล้ว' : 'นำงานออกจากโปรเจกต์แล้ว');
           break;
         }
         case 'task-delete': {
@@ -646,30 +649,31 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
           }
           await context.refresh();
           if (el.open) el.close();
-          context.toast('ย้ายงานเข้าถังขยะแล้ว');
+          context.notify('ย้ายงานเข้าถังขยะแล้ว');
           break;
         }
         case 'task-folder-rename':
           await api('/api/task-folders/' + encodeURIComponent(f.dataset.id), 'PATCH', { name: data.name });
-          await context.refresh(); el.close(); context.toast('เปลี่ยนชื่อโฟลเดอร์แล้ว'); break;
+          await context.refresh(); el.close(); context.notify('เปลี่ยนชื่อโฟลเดอร์แล้ว'); break;
         case 'task-folder-delete':
           if (!f.dataset.deleted) {
             await api('/api/task-folders/' + encodeURIComponent(f.dataset.id), 'DELETE');
             f.dataset.deleted = '1';
           }
-          await context.refresh(); el.close(); context.toast('ลบโฟลเดอร์แล้ว งานกลับไปอยู่ในรายการรวม'); break;
+          await context.refresh(); el.close(); context.notify('ลบโฟลเดอร์แล้ว งานกลับไปอยู่ในรายการรวม'); break;
         case 'task-board-card-move': {
           const card = context.state().tasks.find((item: Task) => item.id === f.dataset.taskId);
           if (!card) throw new Error('ไม่พบงานนี้แล้ว กรุณาลองอีกครั้ง');
-          const confirmed = context.confirmBoardMove([card]);
-          if (confirmed === null) break;
+          const confirmed = await context.confirmBoardMove([card]);
+          if (confirmed === null || !el.open || !f.isConnected) break;
+          setLoadingNotice(el, formLoadingLabels[f.dataset.form]);
           await api('/api/tasks/' + encodeURIComponent(f.dataset.id) + '/board', 'PATCH', {
             action: 'place', taskId: f.dataset.taskId, sourceColumnId: f.dataset.sourceColumnId,
             columnId: data.destinationId, confirmResponsibility: confirmed,
           });
           await context.refresh();
           if (el.open) el.close();
-          context.toast('ย้ายงานแล้ว');
+          context.notify('ย้ายงานแล้ว');
           break;
         }
         case 'task-board-column-move': {
@@ -677,15 +681,16 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
           if (!taskIds.length) throw new Error('กรุณาเลือกงานที่ต้องการย้ายอย่างน้อย 1 งาน');
           const selectedCards = taskIds.map(id => context.state().tasks.find((item: Task) => item.id === id)).filter(Boolean);
           if (selectedCards.length !== taskIds.length) throw new Error('ไม่พบงานบางรายการแล้ว กรุณาลองอีกครั้ง');
-          const confirmed = context.confirmBoardMove(selectedCards);
-          if (confirmed === null) break;
+          const confirmed = await context.confirmBoardMove(selectedCards);
+          if (confirmed === null || !el.open || !f.isConnected) break;
+          setLoadingNotice(el, formLoadingLabels[f.dataset.form]);
           await api('/api/tasks/' + encodeURIComponent(f.dataset.id) + '/board', 'PATCH', {
             action: 'move', taskIds, sourceColumnId: f.dataset.columnId,
             columnId: data.destinationId, confirmResponsibility: confirmed,
           });
           await context.refresh();
           if (el.open) el.close();
-          context.toast(taskIds.length === 1 ? 'ย้ายงานแล้ว' : `ย้ายงานแล้ว ${taskIds.length} งาน`);
+          context.notify(taskIds.length === 1 ? 'ย้ายงานแล้ว' : `ย้ายงานแล้ว ${taskIds.length} งาน`);
           break;
         }
         case 'task-board-column-delete':
@@ -693,7 +698,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
             await api('/api/tasks/' + encodeURIComponent(f.dataset.id) + '/board', 'PATCH', { action: 'delete', columnId: f.dataset.columnId, destinationId: data.destinationId });
             f.dataset.deleted = '1';
           }
-          await context.refresh(); el.close(); context.toast('ลบคอลัมน์แล้ว'); break;
+          await context.refresh(); el.close(); context.notify('ลบคอลัมน์แล้ว'); break;
         case 'filters':
           Object.assign(context.ui, { status: data.status, priority: data.priority, metric: '' }); el.close(); context.render(); break;
         case 'join': {
@@ -701,7 +706,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
           await context.refresh();
           if (result.taskId) {
             context.openSharedBoard(result.taskId);
-            context.toast('เข้าร่วมงานแล้ว');
+            context.notify('เข้าร่วมงานแล้ว');
           } else context.switchWorkspace(result.id);
           break;
         }
@@ -710,19 +715,19 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
         case 'project': await createWithImage(f, data); break;
         case 'workspace-logo':
           await saveEntityImage('workspaces', f.dataset.id, f);
-          await context.refresh(); if (el.open) members(); context.toast('บันทึกรูปพื้นที่ทำงานแล้ว'); break;
+          await context.refresh(); if (el.open) members(); context.notify('บันทึกรูปพื้นที่ทำงานแล้ว'); break;
         case 'project-plan':
           await updateWithImage(f, 'projects', f.dataset.id, '/api/projects/' + f.dataset.id, 'แผนโปรเจกต์');
-          await context.refresh(); el.close(); context.toast('บันทึกโปรเจกต์แล้ว'); break;
+          await context.refresh(); el.close(); context.notify('บันทึกโปรเจกต์แล้ว'); break;
         case 'team-settings':
           await updateWithImage(f, 'workspaces', f.dataset.id, '/api/workspaces/' + f.dataset.id, 'ข้อมูลทีม');
-          await context.refresh(); if (el.open) members(); context.toast('บันทึกข้อมูลทีมแล้ว'); break;
+          await context.refresh(); if (el.open) members(); context.notify('บันทึกข้อมูลทีมแล้ว'); break;
         case 'leave':
           await api('/api/workspaces/' + f.dataset.id + '/leave', 'POST', {});
-          await context.refresh(); el.close(); context.toast('ออกจากทีมแล้ว'); break;
+          await context.refresh(); el.close(); context.notify('ออกจากทีมแล้ว'); break;
         case 'profile':
           await updateWithImage(f, 'users', context.state().user.id, '/api/profile', 'ข้อมูลโปรไฟล์');
-          await context.refresh(); if (el.open) account(); context.toast('บันทึกโปรไฟล์แล้ว'); break;
+          await context.refresh(); if (el.open) account(); context.notify('บันทึกโปรไฟล์แล้ว'); break;
         case 'password': {
           if (data.password !== data.confirmation) throw new Error('รหัสผ่านใหม่ทั้งสองช่องไม่ตรงกัน');
           const result = await api('/api/profile/password', 'POST', { currentPassword: data.currentPassword, password: data.password });
@@ -735,9 +740,9 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
           break;
         }
         case 'remove':
-          await api('/api/workspaces/' + context.workspace().id + '/remove-member', 'POST', data); await context.refresh(); members(); context.toast('นำสมาชิกออกแล้ว'); break;
+          await api('/api/workspaces/' + context.workspace().id + '/remove-member', 'POST', data); await context.refresh(); members(); context.notify('นำสมาชิกออกแล้ว'); break;
       }
-    } catch (error) { errorLine(el, error.message); }
+    } catch (error) { if (el.open) context.notify(error.message); }
     finally {
       setLoadingNotice(el);
       delete el.dataset.saving;

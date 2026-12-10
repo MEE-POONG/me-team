@@ -36,7 +36,7 @@ export interface AppState {
   projectInvites?: {id:string;title:string;role:'view'}[];
 }
 export interface TaskContext {
-  getState: () => AppState; getWorkspaceId: () => string; refresh: () => Promise<void>; toast: (message:string) => void;
+  getState: () => AppState; getWorkspaceId: () => string; refresh: () => Promise<void>; notify: (message:string) => void;
 }
 export interface Reminder {
   taskId:string; workspaceId:string; workspaceName:string; title:string; dueDate:string;

@@ -5,6 +5,13 @@ import { taskBoardColumn, taskBoardColumnIds, type BoardColumn, type TaskBoard }
 import { isDecisionStage, statusLabel, statusOrder, workflowSteps, type Plan, type Status } from '../shared/workflow';
 
 type View = 'list' | 'board' | 'calendar' | 'timeline' | 'gantt';
+export type BoardCardMove = {
+  taskId: string;
+  sourceColumnId: string;
+  columnId: string;
+  anchorId?: string;
+  after: boolean;
+};
 export interface ViewContext {
   view: View;
   listMode: 'card' | 'list';
@@ -28,10 +35,12 @@ export interface ViewContext {
   folderNames?: Map<string,string>;
   taskFolderIds?: Record<string,string | undefined>;
   onBoardChange?: (change: Record<string, unknown>) => Promise<void>;
+  onPlaceBoardCard?: (move: BoardCardMove) => void;
+  onBoardDragEnd?: () => void;
   onMoveMainCard: (id: string, status: Status) => void;
   onCreate: (initial: { dueDate?: string }) => void;
   onQuickCreate: (title: string, columnId?: string) => Promise<void>;
-  toast: (message: string) => void;
+  notify: (message: string) => void;
 }
 type ViewEnv = ReturnType<typeof scope>;
 type TreeEntry = { task: Task; depth: number };
@@ -291,7 +300,7 @@ function board(env: ViewEnv) {
       <div class="mt-card-list">${tasks.map(task => boardCard(task, env)).join('')}</div>
       ${(id === 'todo' || isCustom) && env.canCreate !== false ? `<details class="mt-board-add"><summary>${icon('plus', 15)} ${env.taskBoard ? 'เพิ่มงานย่อย' : 'เพิ่มงาน'}</summary>
         <form data-board-create${isCustom ? ` data-column-id="${id}"` : ''}><input name="title" aria-label="ชื่องาน" placeholder="ชื่องาน" maxlength="200" required>
-          <button type="submit" class="primary">เพิ่ม</button><span role="alert"></span>
+          <button type="submit" class="primary">เพิ่ม</button>
         </form></details>` : ''}
     </section>`;
   }).join('')}</div>`;
@@ -308,7 +317,6 @@ function columnEditor(column?: BoardColumn, canDelete = false, canMoveCards = fa
         ${canDelete && column ? `<button type="button" class="text-btn danger" data-action="delete-board-column" data-id="${column.id}">${icon('trash-2',14)}ลบคอลัมน์</button>` : ''}
         <button type="submit" class="primary">${column ? 'บันทึก' : 'เพิ่ม'}</button>
       </div>
-      <span role="alert"></span>
     </form>
   </details>`;
 }
@@ -467,8 +475,8 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
   function moveCard(task: Task, target: Status, anchor?: HTMLElement | null, after = false) {
     if (ctx.taskBoard) {
       if (anchor?.dataset.boardCard === task.id || task.canEdit === false || !env.visibleBoardIds.includes(target)) return;
-      void ctx.onBoardChange?.({action:'place',taskId:task.id,sourceColumnId:cardColumn(task,env),columnId:target,
-        anchorId:anchor?.dataset.boardCard,after}).catch(error=>ctx.toast(error.message));
+      ctx.onPlaceBoardCard?.({taskId:task.id,sourceColumnId:cardColumn(task,env),columnId:target,
+        anchorId:anchor?.dataset.boardCard,after});
       return;
     }
     if (canMoveMainCard(task,target)) ctx.onMoveMainCard(task.id,target);
@@ -478,18 +486,16 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
     if (!form) return;
     event.preventDefault();
     const input = form.querySelector<HTMLInputElement>('input')!;
-    const submit = form.querySelector<HTMLButtonElement>('button')!;
-    const message = form.querySelector<HTMLElement>('[role="alert"]')!;
+    const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
     if (submit.disabled) return;
     const title = input.value.trim();
     if (!title) {
-      message.textContent = form.dataset.columnAction ? 'กรุณากรอกชื่อคอลัมน์' : 'กรุณากรอกชื่องาน';
       input.focus();
+      ctx.notify(form.dataset.columnAction ? 'กรุณากรอกชื่อคอลัมน์' : 'กรุณากรอกชื่องาน');
       return;
     }
     submit.disabled = true;
     input.readOnly = true;
-    message.textContent = '';
     try {
       if (form.dataset.columnAction) {
         await ctx.onBoardChange({action:form.dataset.columnAction,columnId:form.dataset.columnId,title});
@@ -498,7 +504,7 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
       }
       form.reset();
     } catch (error) {
-      message.textContent = error.message;
+      ctx.notify(error.message);
     } finally {
       submit.disabled = false;
       input.readOnly = false;
@@ -507,6 +513,12 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
   let dragging: Task | undefined;
   const highlights = ['mt-drop', 'mt-place-before', 'mt-place-after'];
   function clearDrop() { container.querySelectorAll('.mt-drop, .mt-place-before, .mt-place-after').forEach(el => el.classList.remove(...highlights)); }
+  function endDrag() {
+    dragging = undefined;
+    delete container.dataset.boardDragging;
+    clearDrop();
+    queueMicrotask(() => ctx.onBoardDragEnd?.());
+  }
   function lowerHalf(card: HTMLElement, y: number) {
     const rect = card.getBoundingClientRect();
     return y > rect.top + rect.height / 2;
@@ -516,6 +528,7 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
     if (!card || !event.dataTransfer) return;
     dragging = ctx.tasks.find(task => task.id === card.dataset.drag);
     if (!dragging) return;
+    container.dataset.boardDragging = '';
     event.dataTransfer.effectAllowed = 'move';
     event.dataTransfer.setData('text/plain', dragging.id);
   };
@@ -544,13 +557,12 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
     const lane = closest(event.target, '[data-lane]');
     if (!dragging || !lane) return;
     event.preventDefault();
-    clearDrop();
     const task = dragging;
-    dragging = undefined;
+    endDrag();
     const anchor = closest(event.target,'[data-board-card]');
     moveCard(task, lane.dataset.lane as Status, anchor, anchor ? lowerHalf(anchor,event.clientY) : false);
   };
-  container.ondragend = () => { dragging = undefined; clearDrop(); };
+  container.ondragend = endDrag;
   const board = container.querySelector<HTMLElement>('.mt-subtask-board');
   if (!board || !ctx.onBoardChange) return;
   board.onpointerdown = event => {
@@ -600,7 +612,7 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
       preview?.remove();
       origin.classList.remove('mt-touch-origin');
       board.classList.remove('mt-touch-moving');
-      clearDrop();
+      endDrag();
       if (hit) moveCard(task,hit.lane.dataset.lane as Status,hit.card,hit.after);
     }
     grip.addEventListener('pointermove',move=>{

@@ -157,12 +157,16 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
 }
 
 async function checkedAssignees(s:Store, workspaceId:string, ids:unknown, project?:{memberIds?:string[]} | null):Promise<string[]> {
-  if (!Array.isArray(ids) || ids.length > 100) throw new ApiError(400,'รายชื่อผู้รับผิดชอบไม่ถูกต้อง');
-  const members = await rows(s,'members').find({workspaceId,userId:{$in:ids}},opt(s)).toArray();
-  const allowed = new Set(members.map(member => member.userId));
-  if (ids.some(id => !allowed.has(id))) throw new ApiError(400,'เลือกผู้รับผิดชอบจากสมาชิกในพื้นที่นี้');
-  if (project && ids.some(id=>!project.memberIds?.includes(id))) throw new ApiError(400,'เลือกผู้รับผิดชอบจากสมาชิกโปรเจกต์');
-  return [...new Set<string>(ids)].sort();
+  if (!Array.isArray(ids)) throw new ApiError(400,'รายชื่อผู้รับผิดชอบไม่ถูกต้อง');
+  const selected = [...new Set(ids.map(idField))].sort();
+  if (!selected.length) return selected;
+  const memberCount = await rows(s,'members').countDocuments({workspaceId,userId:{$in:selected}},opt(s));
+  if (memberCount !== selected.length) throw new ApiError(400,'เลือกผู้รับผิดชอบจากสมาชิกในพื้นที่นี้');
+  if (project) {
+    const projectMembers = new Set(project.memberIds);
+    if (selected.some(id => !projectMembers.has(id))) throw new ApiError(400,'เลือกผู้รับผิดชอบจากสมาชิกโปรเจกต์');
+  }
+  return selected;
 }
 
 async function setAssignees(s:Store, taskId:string, ids:string[]) {
