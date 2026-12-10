@@ -20,6 +20,8 @@ export interface ViewContext {
   canCreate?: boolean;
   taskBoard?: TaskBoard;
   onDeleteBoardColumn?: (id: string) => void;
+  onMoveBoardCard?: (id: string) => void;
+  onMoveBoardColumnCards?: (columnId: string) => void;
   onMoveToFolder?: (id: string) => void;
   onMoveToProject?: (id: string) => void;
   onDeleteTask?: (id: string) => void;
@@ -285,7 +287,7 @@ function board(env: ViewEnv) {
     const isCustom = !Object.hasOwn(statusLabel,id);
     return `<section class="mt-column mt-s-${isCustom ? 'todo' : id}${env.onBoardChange ? ' mt-editable-column' : ''}" data-lane="${id}">
       <div class="mt-column-head"><span class="mt-status"><i></i>${esc(title)}</span><span class="mt-group-count">${tasks.length}</span></div>
-      ${env.onBoardChange ? columnEditor(column,visible.length>1) : ''}
+      ${env.onBoardChange ? columnEditor(column,visible.length>1,Boolean(env.onMoveBoardColumnCards && tasks.length && visible.length>1)) : ''}
       <div class="mt-card-list">${tasks.map(task => boardCard(task, env)).join('')}</div>
       ${(id === 'todo' || isCustom) && env.canCreate !== false ? `<details class="mt-board-add"><summary>${icon('plus', 15)} ${env.taskBoard ? 'เพิ่มงานย่อย' : 'เพิ่มงาน'}</summary>
         <form data-board-create${isCustom ? ` data-column-id="${id}"` : ''}><input name="title" aria-label="ชื่องาน" placeholder="ชื่องาน" maxlength="200" required>
@@ -295,13 +297,14 @@ function board(env: ViewEnv) {
   }).join('')}</div>`;
 }
 
-function columnEditor(column?: BoardColumn, canDelete = false) {
+function columnEditor(column?: BoardColumn, canDelete = false, canMoveCards = false) {
   const label = column ? 'เปลี่ยนชื่อคอลัมน์' : 'เพิ่มคอลัมน์';
   return `<details class="mt-column-editor">
     <summary aria-label="${label}${column ? ' '+esc(column.title) : ''}" title="${label}">${icon(column ? 'pencil' : 'plus',15)}${column ? '' : label}</summary>
     <form data-board-create data-column-action="${column ? 'rename' : 'add'}"${column ? ` data-column-id="${column.id}"` : ''}>
       <input name="title" aria-label="ชื่อคอลัมน์" placeholder="ชื่อคอลัมน์" maxlength="80" value="${esc(column?.title ?? '')}" required>
       <div class="mt-column-editor-actions">
+        ${canMoveCards && column ? `<button type="button" class="text-btn" data-action="move-board-column-cards" data-id="${column.id}">${icon('arrow-left-right',14)}ย้ายงาน</button>` : ''}
         ${canDelete && column ? `<button type="button" class="text-btn danger" data-action="delete-board-column" data-id="${column.id}">${icon('trash-2',14)}ลบคอลัมน์</button>` : ''}
         <button type="submit" class="primary">${column ? 'บันทึก' : 'เพิ่ม'}</button>
       </div>
@@ -324,6 +327,7 @@ function boardCard(task: Task, env: ViewEnv) {
       ${checklistProgress(task)}
       <span class="mt-card-foot">${avatars(task, env)}${task.dueDate ? `<span>${icon('calendar', 13)}${due(task, env)}</span>` : ''}</span>
     </button>
+    ${canPlace && env.taskBoard && env.onMoveBoardCard && env.visibleBoardIds.length > 1 ? `<button type="button" class="mt-icon-button mt-board-move" data-action="move-board-card" data-id="${id}" aria-label="ย้ายงานไปคอลัมน์อื่น · ${title}" title="ย้ายไปคอลัมน์อื่น">${icon('arrow-left-right', 15)}</button>` : ''}
     ${canPlace && env.taskBoard ? `<span class="mt-touch-grip" data-touch-drag="${id}" title="ลากเพื่อย้ายงาน">${icon('grip-vertical',19)}</span>` : ''}
   </article>`;
 }
@@ -441,6 +445,8 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
       case 'move-to-project': ctx.onMoveToProject?.(id); return;
       case 'delete-task': ctx.onDeleteTask?.(id); return;
       case 'delete-board-column': ctx.onDeleteBoardColumn?.(id); return;
+      case 'move-board-card': ctx.onMoveBoardCard?.(id); return;
+      case 'move-board-column-cards': ctx.onMoveBoardColumnCards?.(id); return;
       case 'create': ctx.onCreate(date ? { dueDate: date } : {}); return;
       case 'group':
         if (collapsedGroups.has(status)) collapsedGroups.delete(status); else collapsedGroups.add(status);

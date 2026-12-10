@@ -69,6 +69,7 @@ export default function Home() {
         <div className={styles.headerInner}>
           <LandingBrand />
           <nav className={styles.headerActions} aria-label="บัญชีผู้ใช้">
+            <a className={styles.textLink} href="/guide">คู่มือการใช้งาน</a>
             <a className={styles.textLink} href={signInPath}>เข้าสู่ระบบ</a>
             <a className={`${styles.button} ${styles.primary} ${styles.headerButton}`} href="/register">
               เริ่มใช้งาน
@@ -130,7 +131,10 @@ export default function Home() {
       <footer className={styles.footer}>
         <div className={styles.footerInner}>
           <LandingBrand />
-          <span className={styles.textLink} >V1.1</span>
+          <div className={styles.headerActions}>
+            <a className={styles.textLink} href="/guide">คู่มือการใช้งาน</a>
+            <span className={styles.textLink}>V1.1</span>
+          </div>
         </div>
       </footer>
     </div>
