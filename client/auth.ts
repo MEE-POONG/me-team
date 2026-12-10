@@ -1,12 +1,13 @@
 import { api, esc, icon } from './ui';
 import { renderRecovery } from './recovery';
+import type { ShareInvite } from './task-shares';
 import { workspacePath } from '../shared/routes';
 import { googleSetupPath, signupCodeLength, usernameHint, usernamePattern } from '../shared/account';
 
 export const googleContinuation = 'continue-google';
 
-export function startGoogleAuth(inviteToken:string | null) {
-  if (inviteToken!==null) sessionStorage.setItem('meteam-google-invite',inviteToken);
+export function startGoogleAuth(invite:ShareInvite | null) {
+  if (invite) sessionStorage.setItem('meteam-google-invite',JSON.stringify(invite));
   else sessionStorage.removeItem('meteam-google-invite');
   location.assign('/api/auth/google');
 }
@@ -25,7 +26,7 @@ type GoogleSetupDetails = {email:string;username:string;usesExistingPassword:boo
 type AuthOptions = {
   resetToken?: string | null;
   forgotPassword?: boolean;
-  inviteToken?: string | null;
+  invite?: ShareInvite | null;
   message?: string;
   googleSetup?: boolean;
   registrationPage?: boolean;
@@ -62,9 +63,9 @@ function checkPasswordConfirmation(form:HTMLFormElement,data:FormData) {
   return false;
 }
 
-export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,forgotPassword=false,inviteToken=null,message='',googleSetup=false,registrationPage=false,onDemo}:AuthOptions) {
+export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,forgotPassword=false,invite=null,message='',googleSetup=false,registrationPage=false,onDemo}:AuthOptions) {
   let mode=registrationPage?'register':'login';
-  const taskInvite=inviteToken!==null;
+  const taskInvite=invite!==null;
   let googleOptions:Promise<GoogleOptions>;
   function login(){mode='login';draw();}
 
@@ -174,7 +175,7 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
     const workspaceLogin=!register && !registrationPage;
     if(workspaceLogin) document.title='เข้าสู่ระบบ · MeTeam';
     const title=register?(registrationPage?'สมัครสมาชิก':'สร้างบัญชีของคุณ'):'เข้าสู่ระบบ';
-    const intro=taskInvite ? 'ใช้อีเมลที่ระบุในคำเชิญเพื่อเข้าถึงงานที่แชร์กับคุณ' : register ? 'เริ่มจัดการงานในพื้นที่ส่วนตัวของคุณ' : 'เปิดพื้นที่ทำงานของคุณ';
+    const intro=taskInvite ? `ใช้อีเมลที่ระบุในคำเชิญเพื่อเข้าถึง${invite.kind === 'project' ? 'โปรเจกต์' : 'งาน'}ที่แชร์กับคุณ` : register ? 'เริ่มจัดการงานในพื้นที่ส่วนตัวของคุณ' : 'เปิดพื้นที่ทำงานของคุณ';
     const googleButton='<button type="button" class="auth-google" data-google hidden><img src="/google-logo.png" width="18" height="18" alt="">เข้าสู่ระบบด้วย Google</button>';
     const modeToggle=workspaceLogin && !taskInvite
       ? '<p>ยังไม่มีบัญชี? <a class="text-btn" href="/register">สมัครสมาชิก</a></p>'
@@ -203,10 +204,10 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
     googleOptions??=api<GoogleOptions>('/api/auth/options').catch(()=>({google:false}));
     void googleOptions.then(({google:available,googleOrigin})=>{
       google.onclick=()=>{
-        if(!googleOrigin) return startGoogleAuth(inviteToken);
+        if(!googleOrigin) return startGoogleAuth(invite);
         const target=new URL(workspacePath,googleOrigin);
         const fragment=new URLSearchParams({[googleContinuation]:'1'});
-        if(inviteToken!==null) fragment.set('task-invite',inviteToken);
+        if(invite) fragment.set(`${invite.kind}-invite`,invite.token);
         target.hash=fragment.toString();
         location.assign(target);
       };

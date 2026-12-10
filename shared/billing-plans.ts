@@ -1,0 +1,43 @@
+export const billingPlans = {
+  free: { label: 'ฟรี', priceBaht: 0, projectLimit: 3, joinedLimit: 3, excludesCompleted: false },
+  individual: { label: 'รายบุคคล', priceBaht: 59, projectLimit: 10, joinedLimit: null, excludesCompleted: true },
+  team: { label: 'ทีม', priceBaht: 299, projectLimit: 50, joinedLimit: null, excludesCompleted: true },
+  legacy_plus: { label: 'MeTeam Plus', priceBaht: 399, projectLimit: null, joinedLimit: null, excludesCompleted: false },
+} as const;
+
+export type CheckoutPlan = 'individual' | 'team';
+export type AccountBillingPlan = 'free' | 'individual' | 'legacy_plus';
+
+export type BillingStatus = {
+  plan: AccountBillingPlan;
+  createdProjects: number;
+  projectLimit: number | null;
+  joinedProjects: number;
+  joinedLimit: number | null;
+  paidUntil: string | null;
+  checkoutEnabled: boolean;
+  team?: {
+    workspaceId: string;
+    name: string;
+    createdProjects: number;
+    projectLimit: number;
+    paidUntil: string | null;
+    canCheckout: boolean;
+  };
+  checkoutConfirmed?: boolean;
+  checkoutWorkspaceMissing?: boolean;
+};
+
+export function activeBillingExpiry(value: unknown, now = Date.now()) {
+  return typeof value === 'string' && Date.parse(value) > now ? value : null;
+}
+
+export function accountBillingPlan(account: { paidUntil?: unknown; individualPaidUntil?: unknown }, now = Date.now()): {
+  plan: AccountBillingPlan;
+  paidUntil: string | null;
+} {
+  const legacyExpiry = activeBillingExpiry(account.paidUntil, now);
+  if (legacyExpiry) return { plan: 'legacy_plus', paidUntil: legacyExpiry };
+  const individualExpiry = activeBillingExpiry(account.individualPaidUntil, now);
+  return individualExpiry ? { plan: 'individual', paidUntil: individualExpiry } : { plan: 'free', paidUntil: null };
+}

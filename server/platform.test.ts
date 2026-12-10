@@ -13,7 +13,7 @@ import { createServer } from 'node:http';
 import { makeApiHandler, makeServer, redirectSignedInHome } from './main.ts';
 import { testStore } from './test-mongo.ts';
 import { createWorkspace, createProject, createTask, deleteTask, editTask, getTask, restoreTask } from './tasks.ts';
-import { projectQuota } from './project-quota.ts';
+import { projectQuota, teamProjectQuota } from './project-quota.ts';
 import type { TaskShareMail } from './task-invitations.ts';
 
 async function fixture(t, getShareMail?:()=>TaskShareMail | null) {
@@ -74,7 +74,7 @@ test('feedback accepts valid submissions from real accounts and has no member re
   await member.call('GET', 'feedback', undefined, 404);
 });
 
-test('free project slots are account-wide, race-safe and unaffected by joining another owner', async t => {
+test('free creation and membership have separate account-wide limits, including concurrent requests', async t => {
   const createClient = await fixture(t);
   const free = createClient(), paid = createClient();
   const {id:freeId} = await free.register('quota-free@example.test');
@@ -82,21 +82,39 @@ test('free project slots are account-wide, race-safe and unaffected by joining a
   const freeSpace = (await free.state()).workspaces[0].id;
   const {id:company} = await free.call('POST','workspaces',{name:'บริษัท',type:'organization'},201);
   const {id:team} = await paid.call('POST','workspaces',{name:'ทีม',type:'group'},201);
-  const {token} = await paid.call('POST',`workspaces/${team}/invites`,{});
-  await free.call('POST','join',{token});
+  const {id:otherTeam} = await paid.call('POST','workspaces',{name:'ทีมที่สอง',type:'group'},201);
+  for (const workspaceId of [team,otherTeam]) {
+    const {token} = await paid.call('POST',`workspaces/${workspaceId}/invites`,{});
+    await free.call('POST','join',{token});
+  }
   const activeUntil = new Date(Date.now() + 86400000).toISOString();
   await rows(paid.store,'users').updateOne({_id:paidId},{$set:{paidUntil:activeUntil}});
   const projects = rows(free.store,'projects');
   const sharedIds = [];
   for (let index = 0; index < 4; index++) {
-    const {id} = await paid.call('POST','projects',{workspaceId:team,name:`โปรเจกต์ที่ได้รับเชิญ ${index}`},201);
-    await paid.call('PATCH',`projects/${id}/members`,{action:'add',userId:freeId});
+    const workspaceId = index === 3 ? otherTeam : team;
+    const {id} = await paid.call('POST','projects',{workspaceId,name:`โปรเจกต์ที่ได้รับเชิญ ${index}`},201);
     sharedIds.push(id);
   }
+  const freeQuota = {plan:'free',createdProjects:0,projectLimit:3,joinedProjects:0,joinedLimit:3,paidUntil:null};
+  const add = (id:string,expected = 200) => paid.call('PATCH',`projects/${id}/members`,{action:'add',userId:freeId},expected);
+  assert.deepEqual(await projectQuota(free.store,freeId),freeQuota);
+  for (const id of sharedIds.slice(0,2)) await add(id);
+  const simultaneousJoins = await Promise.allSettled(sharedIds.slice(2).map(id => add(id)));
+  assert.equal(simultaneousJoins.filter(result => result.status === 'fulfilled').length,1);
+  const refusedJoin = simultaneousJoins.find(result => result.status === 'rejected');
+  assert.equal(refusedJoin?.reason.actual,409);
+  assert.match(refusedJoin?.reason.message,/เข้าร่วมโปรเจกต์ของผู้อื่นได้สูงสุด 3 โปรเจกต์/);
   const enrolled = (await free.state()).projects.filter(project => sharedIds.includes(project.id));
-  assert.equal(enrolled.filter(project => project.memberIds.includes(freeId)).length,4);
-  assert.deepEqual(await projectQuota(free.store,freeId),{createdProjects:0,projectLimit:3,paidUntil:null});
-  assert.deepEqual(await projectQuota(paid.store,paidId),{createdProjects:4,projectLimit:null,paidUntil:activeUntil});
+  assert.equal(enrolled.filter(project => project.memberIds.includes(freeId)).length,3);
+  const blockedProject = enrolled.find(project => !project.memberIds.includes(freeId)).id;
+  await add(sharedIds[0]);
+  await paid.call('PATCH',`projects/${sharedIds[0]}/members`,{action:'remove',userId:freeId});
+  await add(blockedProject);
+  assert.deepEqual(await projectQuota(free.store,freeId),{...freeQuota,joinedProjects:3});
+  assert.deepEqual(await projectQuota(paid.store,paidId),{
+    plan:'legacy_plus',createdProjects:4,projectLimit:null,joinedProjects:0,joinedLimit:null,paidUntil:activeUntil,
+  });
 
   const legacyId = 'legacy-project';
   await projects.insertOne({_id:legacyId,id:legacyId,workspaceId:freeSpace,name:'โปรเจกต์เดิม',workflow:'easy'});
@@ -114,12 +132,91 @@ test('free project slots are account-wide, race-safe and unaffected by joining a
   assert.equal((await projectQuota(free.store,freeId)).createdProjects,3);
   await free.call('DELETE',`projects/${legacyId}`);
   await free.call('POST','projects',{workspaceId:freeSpace,name:'สร้างเมื่อมีโควตาว่าง'},201);
+  await rows(free.store,'users').updateOne({_id:freeId},{$set:{individualPaidUntil:activeUntil}});
+  await add(sharedIds[0]);
+  assert.deepEqual(await projectQuota(free.store,freeId),{
+    plan:'individual',createdProjects:3,projectLimit:10,joinedProjects:4,joinedLimit:null,paidUntil:activeUntil,
+  });
 
   const expired = new Date(Date.now() - 1000).toISOString();
   await rows(paid.store,'users').updateOne({_id:paidId},{$set:{paidUntil:expired}});
   await paid.call('POST','projects',{workspaceId:team,name:'หลังหมดอายุ'},409);
-  assert.deepEqual(await projectQuota(paid.store,paidId),{createdProjects:4,projectLimit:3,paidUntil:expired});
+  assert.equal((await projectQuota(paid.store,paidId)).plan,'free');
+  assert.equal((await projectQuota(paid.store,paidId)).createdProjects,4);
   assert.deepEqual((await paid.state()).projects.map(project=>project.id).sort(),sharedIds.sort());
+});
+
+test('individual creation frees a slot only at 100% and respects reopened projects', async t => {
+  const createClient = await fixture(t);
+  const owner = createClient();
+  const {id:ownerId} = await owner.register('quota-individual@example.test');
+  const workspaceId = (await owner.state()).workspaces[0].id;
+  const individualPaidUntil = new Date(Date.now() + 86400000).toISOString();
+  await rows(owner.store,'users').updateOne({_id:ownerId},{$set:{individualPaidUntil}});
+  const create = (name:string,expected = 201) => owner.call('POST','projects',{workspaceId,name,workflow:'easy'},expected);
+  const {id:projectId} = await create('โปรเจกต์เดิม');
+  for (let index=1; index<10; index++) await create(`โปรเจกต์ ${index}`);
+  await create('โปรเจกต์ที่ 11',409);
+  const {id:parentId} = await owner.call('POST','tasks',{workspaceId,projectId,title:'งานหลัก'},201);
+  const {id:childId} = await owner.call('POST','tasks',{workspaceId,parentId,title:'งานย่อย'},201);
+  await owner.advance(parentId,'done');
+  await owner.advance(childId,'cancelled');
+  assert.equal((await projectQuota(owner.store,ownerId)).createdProjects,10);
+  await create('งานย่อยยังไม่เสร็จ',409);
+  await owner.advance(childId,'done');
+  await rows(owner.store,'projects').updateOne({_id:projectId},{$unset:{creatorId:'',incompleteSince:''}});
+  assert.equal((await projectQuota(owner.store,ownerId)).createdProjects,9);
+  await create('สร้างหลังงานเดิมเสร็จ');
+  await owner.advance(childId,'todo');
+  assert.equal((await projectQuota(owner.store,ownerId)).createdProjects,11);
+  await create('งานเดิมเปิดใหม่',409);
+  const child = (await owner.state()).tasks.find(task => task.id === childId);
+  await owner.call('DELETE',`tasks/${childId}`,{version:child.version});
+  assert.equal((await projectQuota(owner.store,ownerId)).createdProjects,10);
+});
+
+test('team quota is per subscribed workspace and blocks moves that exceed either quota', async t => {
+  const createClient = await fixture(t);
+  const owner = createClient();
+  const {id:ownerId} = await owner.register('quota-team@example.test');
+  const {id:team} = await owner.call('POST','workspaces',{name:'ทีมแบบชำระเงิน',type:'group'},201);
+  const {id:company} = await owner.call('POST','workspaces',{name:'บริษัท',type:'organization'},201);
+  const {id:otherTeam} = await owner.call('POST','workspaces',{name:'ทีมอีกแห่ง',type:'group'},201);
+  const paidUntil = new Date(Date.now() + 86400000).toISOString();
+  const workspaces = rows(owner.store,'workspaces');
+  await workspaces.updateOne({_id:team},{$set:{paidUntil}});
+  const create = (workspaceId:string,name:string,expected = 201) =>
+    owner.call('POST','projects',{workspaceId,name,workflow:'easy'},expected);
+  const {id:companyProject} = await create(company,'โปรเจกต์บริษัท');
+  await create(otherTeam,'โปรเจกต์ทีมแห่งอื่น');
+  await create(company,'โปรเจกต์บริษัท 2');
+  assert.equal((await projectQuota(owner.store,ownerId)).createdProjects,3);
+  await create(otherTeam,'ทีมแห่งอื่นยังใช้โควตาบัญชี',409);
+  const {id:teamProject} = await create(team,'โปรเจกต์ของทีม');
+  await rows(owner.store,'projects').insertMany(Array.from({length:48},(_,index) => ({
+    _id:`team-existing-${index}`,id:`team-existing-${index}`,workspaceId:team,name:`โปรเจกต์ทีม ${index}`,creatorId:ownerId,memberIds:[ownerId],
+  })));
+  const {id:lastProject} = await create(team,'โปรเจกต์ที่ 50');
+  const teamQuota = () => teamProjectQuota(owner.store,{_id:team,paidUntil});
+  assert.deepEqual(await teamQuota(),{createdProjects:50,projectLimit:50,paidUntil});
+  await create(team,'โปรเจกต์ที่ 51',409);
+  const move = async (projectId:string,destinationId:string,expected:number) => {
+    const path = `projects/${projectId}/move`;
+    const {review} = await owner.call('POST',path,{destinationId});
+    await owner.call('POST',path,{destinationId,review},expected);
+  };
+  await move(companyProject,team,409);
+  await move(lastProject,company,409);
+  const {id:taskId} = await owner.call('POST','tasks',{workspaceId:team,projectId:teamProject,title:'งานที่เสร็จ'},201);
+  await owner.advance(taskId,'done');
+  assert.equal((await teamQuota()).createdProjects,49);
+  await move(companyProject,team,200);
+  assert.equal((await teamQuota()).createdProjects,50);
+  assert.equal((await projectQuota(owner.store,ownerId)).createdProjects,2);
+  await workspaces.updateOne({_id:team},{$set:{paidUntil:new Date(Date.now()-1000).toISOString()}});
+  assert.ok((await projectQuota(owner.store,ownerId)).createdProjects > 50);
+  await create(team,'หลังทีมหมดอายุ',409);
+  assert.equal((await owner.state()).projects.find(project => project.id === companyProject).workspaceId,team);
 });
 
 test('project activity preserves the unfinished period until all active tasks reach done', async t => {

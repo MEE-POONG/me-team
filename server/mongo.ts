@@ -20,9 +20,11 @@ const indexes:Record<string,IndexDescription[]> = {
   password_reset_requests:[{key:{'challenge.expiresAt':1},expireAfterSeconds:0}],
   sessions:[{key:{expiresAt:1}},{key:{userId:1}}], workspaces:[],
   members:[{key:{userId:1,workspaceId:1}},{key:{workspaceId:1,userId:1},unique:true}],
-  invitations:[{key:{expiresAt:1}}], projects:[{key:{workspaceId:1}},{key:{creatorId:1}}],
+  invitations:[{key:{expiresAt:1}}], projects:[{key:{workspaceId:1}},{key:{creatorId:1}},{key:{memberIds:1}}],
   task_shares:[{key:{taskId:1,email:1},unique:true},{key:{userId:1,workspaceId:1}},
     {key:{tokenDigest:1},unique:true,sparse:true},{key:{targetUserId:1,expiresAt:1}}],
+  project_shares:[{key:{projectId:1,email:1},unique:true},{key:{userId:1,workspaceId:1,projectId:1}},
+    {key:{workspaceId:1}},{key:{tokenDigest:1},unique:true,sparse:true},{key:{targetUserId:1,expiresAt:1}}],
   task_invite_codes:[{key:{taskId:1}},{key:{tokenDigest:1},unique:true},{key:{expiresAt:1},expireAfterSeconds:0}],
   tasks:[{key:{workspaceId:1}},{key:{parentId:1}},{key:{deletedBatch:1}},
     {key:{projectId:1,deletedBatch:1,status:1}}],
@@ -33,11 +35,12 @@ const indexes:Record<string,IndexDescription[]> = {
   history_changes:[{key:{eventId:1,field:1},unique:true}], task_transitions:[],
   reminder_settings:[],reminder_reads:[{key:{userId:1,taskId:1}}],
   comment_images:[],image_cleanup:[],me_team_migrations:[],
-  billing_orders:[{key:{sessionId:1},unique:true,sparse:true}],
+  billing_orders:[{key:{sessionId:1},unique:true,sparse:true},{key:{userId:1,plan:1,workspaceId:1,status:1}}],
+  mcp_project_grants:[{key:{issuer:1,subject:1,projectId:1},unique:true}],
   feedback:[{key:{createdAt:-1,_id:-1}}]
 };
 
-export async function openMongo(uri:string) {
+export async function connectMongo(uri:string) {
   if (!uri) throw new Error('กรุณาตั้งค่า DATABASE_URL ของ MongoDB ใน .env');
   let databaseName:string;
   try {
@@ -51,6 +54,20 @@ export async function openMongo(uri:string) {
     const db = client.db(databaseName);
     const hello = await db.command({hello:1});
     if (!hello.setName && hello.msg !== 'isdbgrid') throw new Error('MongoDB ต้องรองรับ transaction (replica set หรือ sharded cluster)');
+    return {db,client};
+  } catch (error) {
+    await client.close();
+    throw error;
+  }
+}
+
+export async function ensureMcpGrantIndexes(store:Store) {
+  await rows(store,'mcp_project_grants').createIndexes(indexes.mcp_project_grants);
+}
+
+export async function openMongo(uri:string) {
+  const {db,client} = await connectMongo(uri);
+  try {
     const existing = new Set((await db.listCollections({}, {nameOnly:true}).toArray()).map(c => c.name));
     await Promise.all(Object.entries(indexes).map(async ([name,definitions]) => {
       if (!existing.has(name)) {

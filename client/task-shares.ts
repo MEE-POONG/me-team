@@ -1,5 +1,5 @@
 import { api, avatar, esc, icon, loadingNotice, setLoadingNotice } from './ui';
-import type { Task } from './types';
+import type { Project, Task } from './types';
 
 type ShareRole = 'view' | 'edit';
 type Share = { id: string; email: string; recipientLabel?:string; role: ShareRole; status: 'pending' | 'accepted'; expiresAt?: string };
@@ -8,12 +8,28 @@ type RecipientSuggestion = {id:string;name:string;username?:string;emailHint:str
 const shareTime = new Intl.DateTimeFormat('th-TH', {dateStyle:'medium', timeStyle:'short', timeZone:'Asia/Bangkok'});
 const roleOptions = (role: ShareRole) => `<option value="view"${role === 'view' ? ' selected' : ''}>ดูได้</option><option value="edit"${role === 'edit' ? ' selected' : ''}>แก้ไขได้</option>`;
 
-export function readTaskInvite(): string | null {
+export type ShareInvite = { kind: 'task' | 'project'; token: string };
+const invitePattern = /^[a-f0-9]{64}$/;
+
+export function readShareInvite(): ShareInvite | null {
   const params = new URLSearchParams(location.hash.slice(1));
-  if (!params.has('task-invite')) return null;
-  const token = params.get('task-invite');
+  const kind = params.has('project-invite') ? 'project' : 'task';
+  const token = params.get(`${kind}-invite`);
+  if (token === null) return null;
   history.replaceState(history.state, '', location.pathname + location.search);
-  return /^[a-f0-9]{64}$/.test(token ?? '') ? token : '';
+  return { kind, token: invitePattern.test(token) ? token : '' };
+}
+
+export function restoreGoogleShareInvite(value: string | null): ShareInvite | null {
+  if (value === null) return null;
+  if (invitePattern.test(value)) return { kind: 'task', token: value };
+  try {
+    const invite = JSON.parse(value) as ShareInvite;
+    if (['task', 'project'].includes(invite.kind) && typeof invite.token === 'string') {
+      return { kind: invite.kind, token: invitePattern.test(invite.token) ? invite.token : '' };
+    }
+  } catch { return null; }
+  return null;
 }
 
 function shareStatus(share: Share) {
@@ -24,32 +40,47 @@ function shareStatus(share: Share) {
 }
 
 export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message: string) => void, collaboration = false): () => void {
+  return openShares(task, toast, 'task', collaboration);
+}
+
+export function openProjectShares(project: Pick<Project, 'id' | 'name'>, toast: (message: string) => void,
+  legacyTask?: Pick<Task, 'id' | 'title'>): () => void {
+  return openShares({ id: project.id, title: project.name }, toast, 'project', false, { legacyTask });
+}
+
+function openShares(target: { id: string; title: string }, toast: (message: string) => void, kind: ShareInvite['kind'],
+  collaboration = false, { legacyTask, manageOnly = false }: { legacyTask?: Pick<Task, 'id' | 'title'>; manageOnly?: boolean } = {}): () => void {
   const dialog = document.createElement('dialog');
-  const endpoint = `/api/tasks/${encodeURIComponent(task.id)}/shares`;
+  const project = kind === 'project';
+  const targetPath = `/api/${project ? 'projects' : 'tasks'}/${encodeURIComponent(target.id)}`;
+  const endpoint = `${targetPath}/shares`;
   let busy = false;
   let changing = false;
   let lastLinkEmail: string | undefined;
   let lastCodeId: string | undefined;
+  let closeLegacy: (() => void) | undefined;
   dialog.className = 'app-dialog task-shares-dialog';
-  dialog.setAttribute('aria-labelledby', 'task-shares-title');
-  dialog.innerHTML = `<header class="dialog-head"><h2 id="task-shares-title">${collaboration ? 'เชิญเพื่อน' : 'แชร์งาน'}</h2><button type="button" class="icon-btn" aria-label="ปิด" data-close-shares>${icon('x',18)}</button></header>
-    <div class="dialog-body"><p class="share-task-title">${esc(task.title)}</p>
-    <p class="form-help">ผู้รับจะเข้าถึงงานนี้และงานย่อยตามสิทธิ์ที่เลือก</p>
-    <form class="share-invite-form"><div class="share-recipient" data-recipient>
+  const titleId = manageOnly ? 'legacy-task-shares-title' : 'task-shares-title';
+  dialog.setAttribute('aria-labelledby', titleId);
+  dialog.innerHTML = `<header class="dialog-head"><h2 id="${titleId}">${manageOnly ? 'จัดการสิทธิ์แชร์งานเดิม' : project ? 'แชร์โปรเจกต์' : collaboration ? 'เชิญเพื่อน' : 'แชร์งาน'}</h2><button type="button" class="icon-btn" aria-label="ปิด" data-close-shares>${icon('x',18)}</button></header>
+    <div class="dialog-body"><p class="share-task-title">${esc(target.title)}</p>
+    ${manageOnly ? '' : `<p class="form-help">${project ? 'ผู้รับจะอ่านรายละเอียดงานและงานย่อยทั้งหมดในโปรเจกต์นี้ได้' : 'ผู้รับจะเข้าถึงงานนี้และงานย่อยตามสิทธิ์ที่เลือก'}</p>`}
+    <form class="share-invite-form${project ? ' project-share-invite-form' : ''}"${manageOnly ? ' hidden' : ''}><div class="share-recipient" data-recipient>
       <div class="share-selected-recipient" data-selected-recipient role="group" aria-label="บัญชีที่เลือก" hidden></div>
       <label class="field"><span></span><input name="identifier" maxlength="254" required autofocus></label>
       <div class="share-suggestions" id="share-recipient-suggestions" role="listbox" aria-label="บัญชี MeTeam ที่ตรงกัน" hidden></div>
       <p class="form-help" data-recipient-status role="status" hidden></p>
     </div>
-    <label class="field">สิทธิ์<select name="role">${roleOptions(collaboration ? 'edit' : 'view')}</select></label>
+    ${project ? '' : `<label class="field">สิทธิ์<select name="role">${roleOptions(collaboration ? 'edit' : 'view')}</select></label>`}
     <label class="field">วิธีเชิญ<select name="delivery">
-      <option value="account"${collaboration ? ' selected' : ''}>เชิญบัญชี MeTeam</option><option value="code">สร้างรหัสเชิญ</option>
+      <option value="account"${collaboration ? ' selected' : ''}>เชิญบัญชี MeTeam</option>${project ? '' : '<option value="code">สร้างรหัสเชิญ</option>'}
       <option value="link"${collaboration ? '' : ' selected'}>สร้างลิงก์เพื่อส่งเอง</option><option value="email">ส่งทางอีเมล</option>
     </select></label>
     <p class="form-help" data-delivery-help></p><button class="primary" type="submit" data-invite-submit></button></form>
     <p class="form-error" data-share-error role="alert" hidden></p>
     <div class="share-created" data-share-created hidden></div>
-    <section class="share-access"><h3>ผู้ที่ได้รับสิทธิ์</h3><div data-share-list aria-live="polite"></div></section></div>${loadingNotice('', true)}`;
+    <section class="share-access"><h3>ผู้ที่ได้รับสิทธิ์</h3><div data-share-list aria-live="polite"></div></section>
+    ${legacyTask ? '<button type="button" class="text-btn" data-legacy-shares>จัดการสิทธิ์แชร์งานเดิม</button>' : ''}</div>${loadingNotice('', true)}`;
   const list = dialog.querySelector<HTMLElement>('[data-share-list]');
   const form = dialog.querySelector<HTMLFormElement>('form');
   const errorBox = dialog.querySelector<HTMLElement>('[data-share-error]');
@@ -66,7 +97,7 @@ export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message
   let highlighted = -1;
   let searchGeneration = 0;
   let searchTimer: ReturnType<typeof setTimeout>;
-  const close = () => { clearSuggestions(); if (dialog.open) dialog.close(); dialog.remove(); };
+  const close = () => { closeLegacy?.(); clearSuggestions(); if (dialog.open) dialog.close(); dialog.remove(); };
   function setRecipientStatus(message: string) {
     recipientStatus.textContent = message;
     recipientStatus.hidden = !message;
@@ -79,7 +110,7 @@ export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message
     suggestions.hidden = true;
     suggestions.replaceChildren();
     identifier.removeAttribute('aria-activedescendant');
-    if (delivery.value === 'account') identifier.setAttribute('aria-expanded','false');
+    if (!project && delivery.value === 'account') identifier.setAttribute('aria-expanded','false');
     setRecipientStatus('');
   }
   function updateRecipientSelection() {
@@ -108,7 +139,7 @@ export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message
       const photo = new Image();
       photo.alt = '';
       photo.addEventListener('load',()=>badge.replaceChildren(photo),{once:true});
-      photo.src = `/api/tasks/${encodeURIComponent(task.id)}/invite-recipients/${encodeURIComponent(match.id)}/image`;
+      photo.src = `${targetPath}/invite-recipients/${encodeURIComponent(match.id)}/image`;
     }
   }
   function chooseRecipient(index:number) {
@@ -123,12 +154,12 @@ export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message
   function suggestRecipients() {
     clearSuggestions();
     const query = identifier.value.trim();
-    if (delivery.value !== 'account' || !query || query === '@') return;
+    if (project || delivery.value !== 'account' || !query || query === '@') return;
     const generation = searchGeneration;
     searchTimer = setTimeout(async()=>{
       setRecipientStatus('กำลังค้นหาบัญชี…');
       try {
-        const {recipients} = await api<{recipients:RecipientSuggestion[]}>(`/api/tasks/${encodeURIComponent(task.id)}/invite-recipients?q=${encodeURIComponent(query)}`);
+        const {recipients} = await api<{recipients:RecipientSuggestion[]}>(`${targetPath}/invite-recipients?q=${encodeURIComponent(query)}`);
         if (generation !== searchGeneration || !dialog.open) return;
         matches = recipients.filter(match=>!selectedRecipients.has(match.id));
         suggestions.innerHTML = matches.map((match,index)=>`<button type="button" id="share-recipient-${index}" tabindex="-1"
@@ -150,7 +181,7 @@ export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message
     identifier.disabled = busy || mode === 'code';
     identifier.type = mode === 'account' ? 'text' : 'email';
     identifier.autocomplete = mode === 'account' ? 'off' : 'email';
-    if (mode === 'account') {
+    if (mode === 'account' && !project) {
       identifier.setAttribute('role','combobox');
       identifier.setAttribute('aria-autocomplete','list');
       identifier.setAttribute('aria-controls',suggestions.id);
@@ -161,7 +192,7 @@ export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message
     recipient.querySelector('.field span').textContent = mode === 'account' ? 'อีเมลหรือชื่อผู้ใช้' : 'อีเมลผู้รับเชิญ';
     updateRecipientSelection();
     const help = {
-      account:'พิมพ์ตัวแรกของอีเมลหรือชื่อผู้ใช้ ผู้รับจะเห็นคำเชิญในเมนู งานที่แชร์กับฉัน',
+      account:project ? 'ระบุอีเมลหรือชื่อผู้ใช้ ผู้รับจะเห็นคำเชิญในเมนู งานที่แชร์กับฉัน' : 'พิมพ์ตัวแรกของอีเมลหรือชื่อผู้ใช้ ผู้รับจะเห็นคำเชิญในเมนู งานที่แชร์กับฉัน',
       code:'ให้เพื่อนกรอกรหัสในเมนู ใช้รหัสเชิญ รหัสใช้ได้ครั้งเดียวภายใน 7 วัน',
       link:'ผู้รับต้องมีบัญชี MeTeam ที่ใช้อีเมลนี้อยู่แล้ว',
       email:'ผู้รับใช้ลิงก์จากอีเมลเพื่อรับคำเชิญหลังเข้าสู่ระบบหรือสมัครสมาชิก',
@@ -172,8 +203,8 @@ export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message
   }
   function showLink(link: string, email: string) {
     const url = new URL(link, location.origin);
-    const token = new URLSearchParams(url.hash.slice(1)).get('task-invite');
-    if (url.origin !== location.origin || !/^[a-f0-9]{64}$/.test(token ?? '')) {
+    const token = new URLSearchParams(url.hash.slice(1)).get(`${kind}-invite`);
+    if (url.origin !== location.origin || !invitePattern.test(token ?? '')) {
       throw new Error('ลิงก์คำเชิญที่ได้รับไม่ถูกต้อง');
     }
     lastLinkEmail = email.toLowerCase();
@@ -222,7 +253,7 @@ export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message
     }
     list.innerHTML = shares.length ? `<ul class="share-people">${shares.map(share =>
       `<li><div class="row-text"><b>${esc(share.recipientLabel ?? share.email)}</b><small>${esc(shareStatus(share))}</small></div>
-      <select data-share-role data-share-id="${esc(share.id)}" data-current-role="${share.role}" aria-label="สิทธิ์ของ ${esc(share.email)}">${roleOptions(share.role)}</select>
+      ${project ? '' : `<select data-share-role data-share-id="${esc(share.id)}" data-current-role="${share.role}" aria-label="สิทธิ์ของ ${esc(share.email)}">${roleOptions(share.role)}</select>`}
       <button type="button" class="text-btn danger" data-remove-share data-share-id="${esc(share.id)}" data-share-email="${esc(share.email)}" aria-label="ถอนสิทธิ์ของ ${esc(share.email)}">ถอนสิทธิ์</button></li>`
     ).join('')}</ul>` : '<p class="form-help">ยังไม่มีผู้รับเชิญ</p>';
     if (codes.length) list.insertAdjacentHTML('beforeend',`<h3>รหัสเชิญที่ยังใช้ได้</h3><ul class="share-people">${codes.map(code=>
@@ -261,6 +292,9 @@ export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message
   dialog.addEventListener('close', close, {once:true});
   dialog.addEventListener('cancel', event => { if (changing) event.preventDefault(); });
   dialog.querySelector('[data-close-shares]').addEventListener('click', () => { if (!changing) close(); });
+  dialog.querySelector('[data-legacy-shares]')?.addEventListener('click', () => {
+    closeLegacy = openShares(legacyTask, toast, 'task', false, { manageOnly: true });
+  });
   delivery.addEventListener('change', () => {
     clearSuggestions();
     showDelivery();
@@ -302,10 +336,11 @@ export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message
   });
   form.addEventListener('submit', event => {
     event.preventDefault();
+    if (manageOnly) return;
     const data = new FormData(form);
     const recipient = String(data.get('identifier') ?? '').trim();
     const mode = data.get('delivery');
-    const role = data.get('role');
+    const role = project ? 'view' : data.get('role');
     const recipientIds = mode === 'account' ? [...selectedRecipients.keys()] : [];
     if (recipientIds.length && recipient) {
       showError('เลือกบัญชีจากผลค้นหาหรือล้างช่องค้นหาก่อนส่งคำเชิญ');
@@ -366,7 +401,7 @@ export function openTaskShares(task: Pick<Task, 'id' | 'title'>, toast: (message
     if (button?.dataset.revokeCode) {
       const id = button.dataset.revokeCode;
       void perform(async () => {
-        await api(`/api/tasks/${encodeURIComponent(task.id)}/invite-codes/${encodeURIComponent(id)}`,'DELETE');
+        await api(`${targetPath}/invite-codes/${encodeURIComponent(id)}`,'DELETE');
         if (id === lastCodeId) {
           created.hidden = true;
           created.replaceChildren();

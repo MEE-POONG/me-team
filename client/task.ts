@@ -2,7 +2,7 @@ import { api, avatar, esc, icon, loadingNotice, priorityLabel, setLoadingNotice 
 import { bindImagePreviews, dialogPreviewUrl, checkImage, entityImageSrc, imageEditor, imageTypes, saveEntityImage, validateImageSelection } from './entity-image';
 import { planSummary, statusLabel, workflowNames, workflowSteps } from '../shared/workflow';
 import { handlePlanFieldChange, planFields, updatePlanFields } from './plan-fields';
-import { openTaskShares } from './task-shares';
+import { openProjectShares, openTaskShares } from './task-shares';
 import type { AppState, Task, TaskContext } from './types';
 import type { Status, Workflow } from '../shared/workflow';
 
@@ -191,6 +191,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   const accountId = ctx.getState().user?.id;
   const originalWorkspaceId = initial.workspaceId || ctx.getWorkspaceId();
   const protectedId = () => mode === 'create' ? defaults.parentId : taskId;
+  const creatingInProject = () => mode === 'create' && Boolean(defaults.projectId);
   const endpoint = () => `/api/tasks/${encodeURIComponent(taskId)}`;
   const current = () => activeDialog === dialog && dialog.isConnected && dialog.open;
   const $ = <T extends HTMLElement = HTMLElement>(selector: string) => dialog.querySelector<T>(selector);
@@ -311,7 +312,10 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       parentId = parent.parentId;
     }
     const space = state.workspaces.find(item => item.id === task.workspaceId);
-    return `<nav class="td-trail" aria-label="เส้นทางงาน"><span>${esc(task.shared ? 'งานที่แชร์กับฉัน' : space?.name || 'พื้นที่ทำงาน')}</span>${ancestors.reverse().map(item => `${icon('chevron-right', 13)}${item}`).join('')}</nav>`;
+    const project = task.shared ? state.sharedProjects?.find(item => item.id === task.projectId)
+      : creatingInProject() ? state.projects.find(item => item.id === task.projectId) : undefined;
+    const projectTrail = project ? `${icon('chevron-right', 13)}<span>${esc(project.name)}</span>` : '';
+    return `<nav class="td-trail" aria-label="เส้นทางงาน"><span>${esc(task.shared ? 'งานที่แชร์กับฉัน' : space?.name || 'พื้นที่ทำงาน')}</span>${projectTrail}${ancestors.reverse().map(item => `${icon('chevron-right', 13)}${item}`).join('')}</nav>`;
   }
 
   function subtasks(state: AppState) {
@@ -478,12 +482,13 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   function editBody(state: AppState) {
     const projects = state.projects.filter(project => project.workspaceId === task.workspaceId);
     const title = mode === 'edit' ? 'แก้ไขงาน' : (task.parentId ? 'สร้างงานย่อย' : 'สร้างงาน');
+    const inheritsPlan = Boolean(task.parentId) || creatingInProject();
     return `<h2 id="td-title" tabindex="-1">${title}</h2><form id="td-edit-form" data-form="edit" class="td-edit">
       <label class="td-field td-wide"><span>ชื่องาน <em>*</em></span><input name="title" required maxlength="200" value="${esc(task.title)}" placeholder="ระบุชื่องาน" autocomplete="off"></label>
       <label class="td-field td-wide"><span>รายละเอียด</span><textarea name="description" maxlength="10000" rows="3" placeholder="เพิ่มรายละเอียดของงาน">${esc(task.description)}</textarea></label>
       ${imageEditor('รูปปกงาน',task.id ? entityImageSrc('tasks',task.id,task.imageUrl) : '')}
-      ${task.shared || task.parentId ? '' : `<label class="td-field"><span>โปรเจกต์</span><select name="projectId"><option value="">ไม่ระบุโปรเจกต์</option>${projects.map(project => `<option value="${esc(project.id)}"${project.id === task.projectId ? ' selected' : ''}>${esc(project.name)}</option>`).join('')}</select></label>`}
-      ${task.parentId ? '' : workflowEditor(task, mode === 'create' || task.canEditWorkflow)}
+      ${task.shared || inheritsPlan ? '' : `<label class="td-field"><span>โปรเจกต์</span><select name="projectId"><option value="">ไม่ระบุโปรเจกต์</option>${projects.map(project => `<option value="${esc(project.id)}"${project.id === task.projectId ? ' selected' : ''}>${esc(project.name)}</option>`).join('')}</select></label>`}
+      ${inheritsPlan ? '' : workflowEditor(task, mode === 'create' || task.canEditWorkflow)}
       <label class="td-field"><span>วันที่เริ่ม</span><input type="date" name="startDate" value="${esc(task.startDate || '')}"></label>
       <label class="td-field"><span>กำหนดส่ง</span><input type="date" name="dueDate" value="${esc(task.dueDate || '')}"></label>
       <label class="td-field"><span>ความสำคัญ</span><select name="priority">${options(priorities, priorityLabel, task.priority)}</select></label>
@@ -512,7 +517,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     dialog.toggleAttribute('data-subtask', Boolean(task.parentId));
     dialog.innerHTML = `<header class="td-top">${trail(state)}<button type="button" class="td-icon-btn" data-act="close" aria-label="ปิดหน้าต่าง">${icon('x', 19)}</button></header>
       <div class="td-scroll"><div class="td-alert" role="alert" hidden></div>${isDetail ? detailBody(state) : isDelete ? `<h2 id="td-title" tabindex="-1">ย้ายงานเข้าถังขยะ?</h2><p class="td-delete-note">งาน “${esc(task.title)}” และงานย่อย ${taskFamily(task, state.tasks).descendantCount} งาน รวมถึงความคิดเห็นและประวัติของงานเหล่านี้ จะถูกย้ายไปพร้อมกัน คุณกู้คืนได้จากถังขยะภายในเวลาที่กำหนด</p>` : editBody(state)}</div>
-      <footer class="td-footer">${isDetail ? `${task.canDelete === false ? '' : action('delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger-plain')}<div class="td-push"></div>${task.canShare ? action('share', 'แชร์งาน', 'user-plus', 'td-btn-secondary') : ''}${task.canEdit === false ? '' : action('edit', 'แก้ไขงาน', 'pencil', 'td-btn-primary')}` : `${action('cancel', 'ยกเลิก', '', 'td-btn-secondary')} ${isDelete ? action('confirm-delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger') : `<button type="submit" form="td-edit-form" class="td-btn td-btn-primary">${icon(mode === 'create' ? 'plus' : 'check', 16)} ${mode === 'create' ? (task.parentId ? 'สร้างงานย่อย' : 'สร้างงาน') : 'บันทึก'}</button>`}`}</footer>`;
+      <footer class="td-footer">${isDetail ? `${task.canDelete === false ? '' : action('delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger-plain')}<div class="td-push"></div>${task.canShare ? action('share', task.projectId ? 'แชร์โปรเจกต์' : 'แชร์งาน', 'user-plus', 'td-btn-secondary') : ''}${task.canEdit === false ? '' : action('edit', 'แก้ไขงาน', 'pencil', 'td-btn-primary')}` : `${action('cancel', 'ยกเลิก', '', 'td-btn-secondary')} ${isDelete ? action('confirm-delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger') : `<button type="submit" form="td-edit-form" class="td-btn td-btn-primary">${icon(mode === 'create' ? 'plus' : 'check', 16)} ${mode === 'create' ? (task.parentId ? 'สร้างงานย่อย' : 'สร้างงาน') : 'บันทึก'}</button>`}`}</footer>`;
     if (isDetail) renderActivity();
     dialog.insertAdjacentHTML('beforeend', loadingNotice('', true));
     if (dialog.open) {
@@ -669,9 +674,14 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         break;
       case 'child':
         defaults = { parentId: task.id }; mode = 'create'; render(); break;
-      case 'share':
-        if (task.canShare && task.id) closeShares = openTaskShares({id:task.id, title:task.title}, ctx.toast);
+      case 'share': {
+        if (!task.canShare || !task.id) break;
+        const target = { id: task.id, title: task.title };
+        const project = ctx.getState().projects.find(item => item.id === task.projectId);
+        if (project?.canShare) closeShares = openProjectShares(project, ctx.toast, target);
+        else if (!task.projectId) closeShares = openTaskShares(target, ctx.toast);
         break;
+      }
       case 'edit': mode = 'edit'; render(); break;
       case 'delete': mode = 'delete'; render(); break;
       case 'reload':
@@ -752,7 +762,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       ...(data.has('workflow') ? { workflow: String(data.get('workflow')) as Workflow, requiresTest: data.get('requiresTest')==='true' } : {}),
       startDate: data.get('startDate'), dueDate: data.get('dueDate'),
       ...(!base.shared ? {
-        projectId: base.parentId ? base.projectId : (data.get('projectId') || null),
+        projectId: base.parentId || creatingInProject() ? base.projectId : (data.get('projectId') || null),
         assigneeIds: data.getAll('assigneeId').sort(),
       } : {}),
       blocked: data.has('blocked'),

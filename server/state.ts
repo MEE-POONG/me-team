@@ -3,6 +3,8 @@ import { rows, type Store } from './mongo.ts';
 import { imageUrlFor } from './image-url.ts';
 import { shareWorkspaceTypes, taskShareRoles } from './task-shares.ts';
 import { listAccountTaskInvites } from './task-invitations.ts';
+import { listAccountProjectInvites } from './project-invitations.ts';
+import { projectShareScopes } from './project-share-access.ts';
 import { protectedWorkspaceId, workspaceOrder } from './workspace-deletion.ts';
 
 function groupUsers(links: Document[], key: 'taskId' | 'workspaceId') {
@@ -23,7 +25,15 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   const roles = new Map(memberships.map(link => [link.workspaceId, link.role]));
   const inWorkspace = { workspaceId: { $in: workspaceIds } };
   const shareRoles = user.demo ? new Map<string, 'view' | 'edit'>() : await taskShareRoles(store, user.id, workspaceIds);
-  const taskScope = shareRoles.size ? { $or: [inWorkspace, { _id: { $in: [...shareRoles.keys()] }, deletedBatch: null }] } : inWorkspace;
+  const projectScopes = user.demo ? [] : await projectShareScopes(store,user.id,workspaceIds);
+  const externalProjects = projectScopes.length ? await rows(store,'projects').find({
+    $or:projectScopes.map(scope=>({workspaceId:scope.workspaceId,_id:{$in:scope.projectIds}})),
+  },{...options,projection:{_id:1,workspaceId:1,name:1,color:1,imageUrl:imageUrlFor('projects')}}).sort(byCreation).toArray() : [];
+  const externalProjectWorkspaces = new Map(externalProjects.map(project=>[project._id,project.workspaceId]));
+  const sharedProjects = externalProjects.map(project=>({id:project._id,name:project.name,color:project.color,imageUrl:project.imageUrl}));
+  const externalTaskScopes:Document[] = externalProjects.map(project=>({workspaceId:project.workspaceId,projectId:project._id,deletedBatch:null}));
+  if (shareRoles.size) externalTaskScopes.push({_id:{$in:[...shareRoles.keys()]},deletedBatch:null});
+  const taskScope = externalTaskScopes.length ? {$or:[inWorkspace,...externalTaskScopes]} : inWorkspace;
   const members = await rows(store, 'members').find(inWorkspace, options).sort(byCreation).toArray();
   const memberIds = groupUsers(members, 'workspaceId');
   const available = (await rows(store, 'workspaces').find({ _id: { $in: workspaceIds } }, {
@@ -36,7 +46,9 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   const shareWorkspaces = new Set(workspaces.filter(row => shareWorkspaceTypes.includes(row.type)).map(row => row.id));
   const projects = (await rows(store, 'projects').find(inWorkspace, {
     ...options, projection: { _id: 0, id: 1, workspaceId: 1, name: 1, color: 1, workflow: 1, requiresTest: 1, memberIds:1, imageUrl:imageUrlFor('projects') },
-  }).sort(byCreation).toArray()).map(row => ({ ...row, requiresTest: Boolean(row.requiresTest),memberIds:row.memberIds ?? [] }));
+  }).sort(byCreation).toArray()).map(row => ({ ...row, requiresTest: Boolean(row.requiresTest),memberIds:row.memberIds ?? [],
+    canShare:!user.demo && shareWorkspaces.has(row.workspaceId) && ['owner','manager'].includes(roles.get(row.workspaceId)),
+  }));
   const personIds = [...new Set(members.map(member => member.userId))];
   const people = await rows(store, 'users').find({ _id: { $in: personIds } }, {
     ...options, projection: { _id: 0, id: 1, name: 1, bio:1, imageUrl:imageUrlFor('users') },
@@ -64,6 +76,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
 
   const deletedCounts = new Map<string, number>();
   const parentIds = new Map(data.map(row => [row.id, row.parentId]));
+  const projectIds = new Map(data.map(row => [row.id, row.projectId]));
   const startedParents = new Set<string>();
   for (const row of data) {
     if (row.deletedBatch) deletedCounts.set(row.deletedBatch, (deletedCounts.get(row.deletedBatch) ?? 0) + 1);
@@ -83,10 +96,12 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
       requiresTest: Boolean(row.requiresTest),
     };
     const share = shareRoles.get(row.id);
-    if (share) {
+    const projectShare = externalProjectWorkspaces.has(row.projectId) && externalProjectWorkspaces.get(row.projectId) === row.workspaceId;
+    if (share || projectShare) {
       const { creatorId, ...task } = item;
-      tasks.push({ ...task, shared: true, workspaceId: '', projectId: null,
-        parentId: shareRoles.has(row.parentId) ? row.parentId : null, canEdit: share === 'edit',
+      tasks.push({ ...task, shared: true, workspaceId: '', projectId: projectShare ? row.projectId : null,
+        parentId: (projectShare ? projectIds.get(row.parentId) === row.projectId : shareRoles.has(row.parentId)) ? row.parentId : null,
+        canEdit: share === 'edit',
         canDelete: false, canApprove: false, canEditWorkflow: false, canShare: false, assigneeIds: [] });
       continue;
     }
@@ -108,5 +123,6 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   const folderLinks = await rows(store,'task_folder_links').find({userId:user.id,taskId:{$in:tasks.map(task=>task.id)}},options).toArray();
   const taskFolderIds = Object.fromEntries(folderLinks.map(link=>[link.taskId,link.folderId]));
   const taskInvites = user.demo ? [] : await listAccountTaskInvites(store,user.id);
-  return { user, workspaces, projects, people, tasks, trash, taskFolders, taskFolderIds, taskInvites };
+  const projectInvites = user.demo ? [] : await listAccountProjectInvites(store,user.id);
+  return { user, workspaces, projects, sharedProjects, people, tasks, trash, taskFolders, taskFolderIds, taskInvites, projectInvites };
 }

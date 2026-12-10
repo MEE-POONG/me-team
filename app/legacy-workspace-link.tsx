@@ -11,7 +11,7 @@ export default function LegacyWorkspaceLink() {
       const fragment = new URLSearchParams(url.hash.slice(1));
       const isGoogleResult = auth === 'google-success' || auth === 'google-error';
 
-      if (url.pathname !== '/' || (!isGoogleResult && !fragment.has('reset') && !fragment.has('task-invite'))) return;
+      if (url.pathname !== '/' || (!isGoogleResult && !['reset', 'task-invite', 'project-invite'].some(key => fragment.has(key)))) return;
 
       url.pathname = workspacePath;
       window.location.replace(url);

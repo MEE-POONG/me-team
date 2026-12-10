@@ -1,6 +1,7 @@
 import { rows, type Store } from './mongo.ts';
+import { shareWorkspaceTypes } from './project-share-access.ts';
 
-export const shareWorkspaceTypes = ['personal', 'group'] as const;
+export { shareWorkspaceTypes } from './project-share-access.ts';
 export type ShareRole = 'view' | 'edit';
 
 type ShareTask = {id:string; workspaceId:string; parentId?:string | null; projectId?:string | null};

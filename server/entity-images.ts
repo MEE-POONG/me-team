@@ -8,6 +8,7 @@ import { redirectImage } from './image-resource.ts';
 import type { UploadedImage } from './resource.ts';
 import { ApiError, getTask, recordEvent } from './tasks.ts';
 import { taskInviteRecipientImage } from './task-invitations.ts';
+import { projectShareAccess } from './project-share-access.ts';
 import { updateProjectActivity } from './project-activity.ts';
 
 const models = {users:'User', workspaces:'Workspace', projects:'Project', tasks:'Task'} as const;
@@ -37,6 +38,9 @@ async function imageState(store:Store, target:Target, userId:string, edit:boolea
   if (kind !== 'users') {
     const workspaceId = kind === 'workspaces' ? id : document.workspaceId;
     const member = await rows(store,'members').findOne({workspaceId,userId},options);
+    if (!member && !edit && kind === 'projects' && await projectShareAccess(store,userId,id,workspaceId)) {
+      return {image:document.image,shared:true};
+    }
     if (!member) throw missing();
     if (edit && member.role !== 'owner') throw new ApiError(403,'เฉพาะเจ้าของพื้นที่เท่านั้นที่เปลี่ยนรูปนี้ได้');
     if (lock && kind === 'projects') await rows(store,'workspaces').updateOne({_id:workspaceId},{$inc:{mutationVersion:1}},options);
@@ -137,7 +141,7 @@ export async function handleEntityImage(store:Store,req:IncomingMessage,res:Serv
     await sendImage(res,service,before.image,before.shared ? () => atomic(store,async tx => {
       const user = await currentUser(tx,req);
       if (!user) throw new ApiError(401,'กรุณาเข้าสู่ระบบ');
-      await getTask(tx,user.id,target.id);
+      await imageState(tx,target,user.id,false);
     }) : undefined);
     return true;
   }

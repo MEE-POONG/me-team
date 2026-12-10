@@ -8,8 +8,9 @@ import { atomic, rows, nextSeq as seq } from './mongo.ts';
 import type { Store } from './mongo.ts';
 import type { UploadedImage } from './resource.ts';
 import { taskShareAccess } from './task-shares.ts';
+import { projectShareAccess } from './project-share-access.ts';
 import { setTaskFolder } from './task-folders.ts';
-import { requireProjectSlot } from './project-quota.ts';
+import { requireJoinedProjectSlot, requireProjectSlot } from './project-quota.ts';
 import { updateProjectActivity } from './project-activity.ts';
 
 export { ApiError, choice, stringField } from './task-validation.ts';
@@ -54,15 +55,19 @@ export async function editTeam(s:Store,actorId:string,id:string,input:Input) {
   return {ok:true};
 }
 
+function projectColor(value:unknown) {
+  if (typeof value !== 'string' || !/^(?:#[0-9a-fA-F]{6}|[a-zA-Z]{3,16})$/.test(value)) throw new ApiError(400,'สีของโปรเจกต์ไม่ถูกต้อง');
+  return value;
+}
+
 export async function createProject(s:Store, actorId:string, input:Input) {
   return atomic(s,async tx => {
     const workspaceId = idField(input.workspaceId);
     if (await workspaceRole(tx,actorId,workspaceId,true) !== 'owner') throw new ApiError(403,'เฉพาะเจ้าของพื้นที่เท่านั้นที่สร้างโปรเจกต์ได้');
-    const color = input.color === undefined ? 'green' : input.color;
-    if (typeof color !== 'string' || !/^(?:#[0-9a-fA-F]{6}|[a-zA-Z]{3,16})$/.test(color)) throw new ApiError(400,'สีของโปรเจกต์ไม่ถูกต้อง');
+    const color = input.color === undefined ? 'green' : projectColor(input.color);
     const plan = resolvePlan(input);
     const name = stringField(input.name,'ชื่อโปรเจกต์',100,true);
-    await requireProjectSlot(tx,actorId);
+    await requireProjectSlot(tx,actorId,workspaceId);
     const id = randomUUID();
     const createdAt = new Date().toISOString();
     await rows(tx,'projects').insertOne({_id:id,id,workspaceId,name,color,creatorId:actorId,
@@ -77,7 +82,9 @@ export async function editProject(s:Store, actorId:string, id:string, input:Inpu
   if (!project) throw noAccess();
   if (await workspaceRole(s,actorId,project.workspaceId,true) !== 'owner') throw new ApiError(403,'เฉพาะเจ้าของพื้นที่เท่านั้นที่แก้ไขกระบวนการของโปรเจกต์ได้');
   const plan = resolvePlan(input,{workflow:project.workflow,requiresTest:project.requiresTest});
-  const change = await rows(s,'projects').updateOne({_id:id},{$set:{workflow:plan.workflow,requiresTest:Number(plan.requiresTest)}},opt(s));
+  const changes = {workflow:plan.workflow,requiresTest:Number(plan.requiresTest),
+    ...(input.color === undefined ? {} : {color:projectColor(input.color)})};
+  const change = await rows(s,'projects').updateOne({_id:id},{$set:changes},opt(s));
   if (change.modifiedCount) await updateProjectActivity(s,id);
 }
 
@@ -89,6 +96,7 @@ export async function deleteProject(s:Store, actorId:string, id:string):Promise<
   if (await workspaceRole(s,actorId,project.workspaceId,true) !== 'owner') throw new ApiError(403,'เฉพาะเจ้าของพื้นที่เท่านั้นที่ลบโปรเจกต์ได้');
   const removed = await projects.deleteOne({_id:projectId,workspaceId:project.workspaceId},opt(s));
   if (!removed.deletedCount) throw noAccess();
+  await rows(s,'project_shares').deleteMany({projectId},opt(s));
   const tasks = rows(s,'tasks');
   const affected = await tasks.find(
     {workspaceId:project.workspaceId,projectId},
@@ -129,7 +137,9 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
   await checkedAssignees(s,project.workspaceId,[userId]);
   const memberIds:string[] = project.memberIds ?? [];
   if (action==='add') {
-    const change = await projects.updateOne({_id:projectId},{$set:{memberIds:[...new Set([...memberIds,userId])]}},opt(s));
+    if (memberIds.includes(userId)) return {ok:true};
+    await requireJoinedProjectSlot(s,userId,{_id:projectId,creatorId:project.creatorId,workspaceId:project.workspaceId});
+    const change = await projects.updateOne({_id:projectId},{$set:{memberIds:[...memberIds,userId]}},opt(s));
     if (change.modifiedCount) await updateProjectActivity(s,projectId);
     return {ok:true};
   }
@@ -186,7 +196,8 @@ export async function getTask(s:Store, actorId:string, id:unknown, deleted = fal
   if (!task) throw noAccess();
   const member = await memberRole(s,actorId,task.workspaceId,access === 'write');
   const share = !member && !deleted
-    ? await taskShareAccess(s,actorId,{id:task.id,workspaceId:task.workspaceId,parentId:task.parentId,projectId:task.projectId},access === 'write')
+    ? await taskShareAccess(s,actorId,{id:task.id,workspaceId:task.workspaceId,parentId:task.parentId,projectId:task.projectId},access === 'write') ??
+      (task.projectId && await projectShareAccess(s,actorId,task.projectId,task.workspaceId) ? 'view' : null)
     : null;
   if (!member && !share) throw noAccess();
   if (share === 'view' && access !== 'read') throw new ApiError(403,'คุณมีสิทธิ์ดูงานนี้เท่านั้น');

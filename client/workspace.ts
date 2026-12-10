@@ -1,7 +1,7 @@
 import { api, ApiError, avatar, dateLabel, entityImageSrc, esc, icon, projectColor, setLoadingNotice, shiftDate, terminal, todayKey } from './ui';
 import { readResetToken } from './recovery';
 import { openTask, syncTaskAccess } from './task';
-import { openTaskShares, readTaskInvite } from './task-shares';
+import { openProjectShares, openTaskShares, readShareInvite, restoreGoogleShareInvite, type ShareInvite } from './task-shares';
 import { renderViews, type ViewContext } from './views';
 import { matchesOverviewMetric, overviewMetrics, renderOverview } from './workspace-summary';
 import { showDialog, closeDialog, setupDialogs } from './dialogs';
@@ -36,16 +36,18 @@ export function mountWorkspace(app: HTMLElement): () => void {
   let checking = false;
   const progressHost = document.getElementById('workspace-loading');
   const pendingActions = new Map<symbol, string>();
-  let inviteToken: string | null = null;
+  let shareInvite: ShareInvite | null = null;
   let inviteError = '';
   let acceptingInvite = false;
+  let shareDialog: { close: () => void; projectId?: string; taskId?: string } | undefined;
   const narrowScreen = matchMedia('(max-width: 900px)');
   let lastFocus;
   const taskContext: TaskContext = { getState: () => state, getWorkspaceId: () => ui.workspaceId, refresh, toast };
   const workspace = () => state.workspaces.find(w => w.id === ui.workspaceId);
   const project = () => state.projects.find(p => p.id === ui.projectId);
+  const sharedProject = () => ui.page === 'shared' ? state.sharedProjects?.find(p => p.id === ui.projectId) : undefined;
   const boardTask = () => state.tasks.find(task => task.id === taskBoardPath.at(-1));
-  const title = () => ui.page === 'project' ? project()?.name || 'โปรเจกต์' : pageNames[ui.page];
+  const title = () => ui.page === 'project' ? project()?.name || 'โปรเจกต์' : sharedProject()?.name ?? pageNames[ui.page];
   const workspaceTasks = () => state.tasks.filter(t => t.workspaceId === ui.workspaceId);
   const unread = () => reminders.items.filter(item => !item.alreadyRead).length;
   const hasFilters = () => Boolean(ui.status || ui.priority || ui.metric);
@@ -85,7 +87,12 @@ export function mountWorkspace(app: HTMLElement): () => void {
       history.replaceState(history.state, '', current);
     }
   }
+  function closeShareDialog() {
+    shareDialog?.close();
+    shareDialog = undefined;
+  }
   function navigate(page: WorkspacePage = 'overview', projectId: string | null = null, metric = '', historyMode: 'push' | 'replace' | 'none' = 'push') {
+    closeShareDialog();
     taskBoardPath.length = 0;
     listScope = 'all';
     activeTaskFolder = null;
@@ -113,7 +120,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     return `<aside class="sidebar" id="sidebar"><a class="brand" href="${workspaceRoutePath('overview')}" data-page="overview"><img width="36" height="36" src="/api/branding/logo" alt=""><span>MeTeam</span></a>
     <button class="ws-picker" data-action="workspaces" aria-haspopup="dialog" aria-label="พื้นที่ทำงานปัจจุบัน: ${esc(ws.name)} เปิดรายการพื้นที่ทำงาน"><span class="ws-symbol">${logo ? `<img src="${esc(logo)}" alt="">` : icon(ws.type === 'personal' ? 'user-round' : ws.type === 'organization' ? 'building-2' : 'layers', 18)}</span><span class="ws-lines"><b>${esc(ws.name)}</b></span>${icon('chevrons-up-down', 15)}</button>
     <nav class="side-nav" aria-label="เมนูหลัก"><div class="nav-label">พื้นที่ทำงาน</div>
-    ${navButton('overview', 'ภาพรวมงาน', 'layout-dashboard')}${navButton('mine', 'งานของฉัน', 'circle-check-big')}${state.user.demo ? '' : navButton('shared', sharedPage, 'user-round-plus', state.taskInvites?.length)}${navButton('inbox', 'การแจ้งเตือน', 'bell', unread())}
+    ${navButton('overview', 'ภาพรวมงาน', 'layout-dashboard')}${navButton('mine', 'งานของฉัน', 'circle-check-big')}${state.user.demo ? '' : navButton('shared', sharedPage, 'user-round-plus', (state.taskInvites?.length ?? 0) + (state.projectInvites?.length ?? 0))}${navButton('inbox', 'การแจ้งเตือน', 'bell', unread())}
     <div class="nav-section"><div class="nav-label">โปรเจกต์ ${ws.role === 'owner' ? `<button class="icon-btn small" data-action="project" aria-label="เพิ่มโปรเจกต์">${icon('plus', 15)}</button>` : ''}</div>
     ${state.projects.filter(p => p.workspaceId === ws.id).map(p => {
       const current = ui.page === 'project' && ui.projectId === p.id;
@@ -214,7 +221,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
       <div class="project-completion"><span>เสร็จ ${done} จาก ${tasks.length} งาน</span><strong>${percent}%</strong>
         ${tasks.length ? `<progress aria-label="งานในโปรเจกต์ที่เสร็จแล้ว" value="${done}" max="${tasks.length}"></progress>` : ''}
       </div></div></div>
-      <div class="heading-actions">${planControl}${createButton}</div></header>`;
+      <div class="heading-actions">${p.canShare ? `<button type="button" class="secondary" data-action="project-share">${icon('user-round-plus', 16)}แชร์โปรเจกต์</button>` : ''}${planControl}${createButton}</div></header>`;
     } else if (ui.page === 'mine') {
       const day = new Intl.DateTimeFormat('th-TH', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Bangkok' }).format(new Date());
       header = `<div class="heading"><div><div class="day">${icon('calendar-days', 15)}${esc(day)}</div>
@@ -249,7 +256,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
         <div class="task-board-progress"><span>${children.length ? `เสร็จแล้ว ${done} จาก ${children.length} งานย่อย` : '0 งานย่อย'}</span>${children.length ? `<progress aria-label="งานย่อยที่เสร็จแล้ว" value="${done}" max="${children.length}"></progress>` : ''}</div>
       </div></div>
       <div class="heading-actions">
-        ${parent.canShare ? `<button type="button" class="secondary" data-action="board-invite">${icon('user-round-plus', 16)}เชิญเพื่อน</button>` : ''}
+        ${parent.canShare ? `<button type="button" class="secondary" data-action="board-invite">${icon('user-round-plus', 16)}${parent.projectId ? 'แชร์โปรเจกต์' : 'เชิญเพื่อน'}</button>` : ''}
         <button type="button" class="secondary" data-action="task-board-details">${icon('clipboard-list', 15)}รายละเอียดงาน</button>
         ${parent.canEdit ? `<button type="button" class="primary" data-action="create">${icon('plus', 17)}เพิ่มงานย่อย</button>` : ''}
       </div>
@@ -320,22 +327,23 @@ export function mountWorkspace(app: HTMLElement): () => void {
     });
   }
   function invitePrompt() {
-    if (inviteToken === null) return '';
-    const error = inviteError || (inviteToken === '' ? 'ลิงก์คำเชิญนี้ไม่ถูกต้อง' : '');
-    return `<section class="invite-prompt" aria-labelledby="task-invite-title"><div><h2 id="task-invite-title">คำเชิญเข้าถึงงาน</h2>
+    if (!shareInvite) return '';
+    const error = inviteError || (!shareInvite.token ? 'ลิงก์คำเชิญนี้ไม่ถูกต้อง' : '');
+    return `<section class="invite-prompt" aria-labelledby="share-invite-title"><div><h2 id="share-invite-title">คำเชิญเข้าถึง${shareInvite.kind === 'project' ? 'โปรเจกต์' : 'งาน'}</h2>
     <p class="form-help">คุณเข้าสู่ระบบด้วย ${esc(state.user.email)} โปรดใช้อีเมลเดียวกับที่ได้รับคำเชิญ</p>
     <p class="form-error" data-invite-error role="alert"${error ? '' : ' hidden'}>${esc(error)}</p></div>
-    <div class="invite-actions">${inviteToken === '' ? '' : `<button class="primary" data-action="invite-accept"${acceptingInvite ? ' disabled' : ''}>${icon('check', 16)}${acceptingInvite ? 'กำลังรับคำเชิญ…' : 'รับคำเชิญ'}</button>
+    <div class="invite-actions">${!shareInvite.token ? '' : `<button class="primary" data-action="invite-accept"${acceptingInvite ? ' disabled' : ''}>${icon('check', 16)}${acceptingInvite ? 'กำลังรับคำเชิญ…' : 'รับคำเชิญ'}</button>
     <button class="secondary" data-action="invite-switch"${acceptingInvite ? ' disabled' : ''}>เปลี่ยนบัญชี</button>`}
     <button class="text-btn" data-action="invite-dismiss"${acceptingInvite ? ' disabled' : ''}>ปิดคำเชิญ</button></div></section>`;
   }
   function sharedTasks() {
     const query = ui.query.trim().toLocaleLowerCase('th');
-    const shared = state.tasks.filter(task => task.shared);
+    const selected = sharedProject();
+    const shared = state.tasks.filter(task => task.shared && task.projectId === (selected?.id ?? null));
     const names = new Map(shared.map(task => [task.id, task.title]));
     const items = shared.filter(task => query
-      ? [task.title, task.description].some(text => text.toLocaleLowerCase('th').includes(query))
-      : !task.parentId);
+      ? [task.title, task.description].some(text => text?.toLocaleLowerCase('th').includes(query))
+      : selected || !task.parentId);
     return `<div class="utility-list" aria-label="รายการงานที่แชร์">${items.length ? items.map(task => {
       const parent = names.get(task.parentId);
       return `<button type="button" class="utility-row shared-task-row" data-shared-task="${esc(task.id)}">
@@ -343,24 +351,44 @@ export function mountWorkspace(app: HTMLElement): () => void {
       <span class="row-text"><b>${esc(task.title)}</b><small>${esc([parent, statusLabel[task.status], task.dueDate ? 'ครบกำหนด ' + dateLabel(task.dueDate) : ''].filter(Boolean).join(' · '))}</small></span>
       <span class="shared-task-role">${task.canEdit ? 'แก้ไขได้' : 'ดูได้'}</span>${icon('chevron-right', 16)}</button>`;
     }).join('') : `<div class="empty-panel"><span>${icon(query ? 'search' : 'user-round-plus', 25)}</span>
-      <h2>${query ? 'ไม่พบงานที่ค้นหา' : 'ยังไม่มีงานที่แชร์กับคุณ'}</h2>${query ? '' : '<p>งานจะปรากฏที่นี่หลังจากคุณรับคำเชิญ</p>'}</div>`}</div>`;
+      <h2>${query ? 'ไม่พบงานที่ค้นหา' : selected ? 'โปรเจกต์นี้ยังไม่มีงาน' : 'ยังไม่มีงานที่แชร์กับคุณ'}</h2></div>`}</div>`;
   }
   function sharedPageContent() {
-    const invitations = (state.taskInvites ?? []).map(invite => `<div class="utility-row">
-    <span class="utility-icon upcoming">${icon('user-round-plus', 18)}</span><span class="row-text"><b>${esc(invite.title)}</b><small>${invite.role === 'edit' ? 'แก้ไขได้' : 'ดูได้'}</small></span>
-    <button type="button" class="secondary" data-account-invite="${esc(invite.id)}">รับคำเชิญ</button></div>`).join('');
-    return `<div class="heading basic"><div><h1>${sharedPage}</h1><p>เปิดงานที่ได้รับสิทธิ์จากบุคคลอื่น</p></div></div>
+    const selected = sharedProject();
+    const cover = selected && entityImageSrc('projects', selected.id, selected.imageUrl);
+    if (selected) return `<button type="button" class="secondary task-board-back" data-page="shared">${icon('arrow-left', 15)}${sharedPage}</button>
+    <header class="project-heading"><div class="project-identity"><span class="project-symbol" style="--project:${projectColor(selected.color)}" aria-hidden="true">${cover ? `<img src="${esc(cover)}" alt="">` : icon('folder', 22)}</span>
+    <div><h1 id="task-page-title" tabindex="-1">${esc(selected.name)}</h1><p class="form-help">ดูรายละเอียดงานในโปรเจกต์ได้</p></div></div></header>
+    <div data-shared-list>${sharedTasks()}</div>`;
+    const invites = [...(state.projectInvites ?? []).map(invite => ({ ...invite, kind: 'project' })),
+      ...(state.taskInvites ?? []).map(invite => ({ ...invite, kind: 'task' }))];
+    const invitations = invites.map(invite => `<div class="utility-row">
+    <span class="utility-icon upcoming">${icon('user-round-plus', 18)}</span><span class="row-text"><b>${esc(invite.title)}</b><small>${invite.kind === 'project' ? 'โปรเจกต์ · ดูได้' : invite.role === 'edit' ? 'แก้ไขได้' : 'ดูได้'}</small></span>
+    <button type="button" class="secondary" data-account-invite="${esc(invite.id)}" data-invite-kind="${invite.kind}">รับคำเชิญ</button></div>`).join('');
+    const projects = (state.sharedProjects ?? []).map(p => `<a class="utility-row shared-project-row" href="${workspaceRoutePath('shared', p.id)}" data-shared-project="${esc(p.id)}">
+      <span class="project-symbol" style="--project:${projectColor(p.color)}" aria-hidden="true">${icon('folder', 18)}</span><span class="row-text"><b>${esc(p.name)}</b><small>ดูได้</small></span>${icon('chevron-right', 16)}</a>`).join('');
+    return `<div class="heading basic"><div><h1>${sharedPage}</h1><p>เปิดโปรเจกต์และงานที่ได้รับสิทธิ์</p></div></div>
     <div data-invite-prompt>${invitePrompt()}</div>
     ${invitations ? `<section class="shared-invitations"><h2>คำเชิญที่รอการตอบรับ</h2><div class="utility-list">${invitations}</div></section>` : ''}
-    <div data-shared-list>${sharedTasks()}</div>`;
+    ${projects ? `<section class="shared-invitations"><h2>โปรเจกต์ที่แชร์กับคุณ</h2><div class="utility-list">${projects}</div></section>` : ''}
+    <div data-shared-list${projects && !state.tasks.some(task => task.shared && !task.projectId) ? ' hidden' : ''}>${sharedTasks()}</div>`;
   }
   function openSharedBoard(taskId: string) {
     navigate('shared');
     openTaskBoard(taskId);
   }
-  async function acceptTaskInvite() {
-    const token = inviteToken;
-    if (!token || acceptingInvite || state.user.demo) return;
+  async function redeemShare(kind: ShareInvite['kind'], input: { token: string } | { inviteId: string }) {
+    return api<{ taskId?: string; projectId?: string }>(`/api/${kind}-shares/accept`, 'POST', input);
+  }
+  function openRedeemedShare(result: { taskId?: string; projectId?: string }) {
+    if (result.projectId && state.sharedProjects?.some(p => p.id === result.projectId)) {
+      navigate('shared', result.projectId);
+      app.querySelector<HTMLElement>('#task-page-title')?.focus({ preventScroll: true });
+    } else if (result.taskId && state.tasks.some(task => task.id === result.taskId)) openSharedBoard(result.taskId);
+  }
+  async function acceptShareInvite() {
+    const invite = shareInvite;
+    if (!invite?.token || acceptingInvite || state.user.demo) return;
     const accountId = state.user.id;
     const updatePrompt = () => {
       const host = app.querySelector<HTMLElement>('[data-invite-prompt]');
@@ -370,9 +398,9 @@ export function mountWorkspace(app: HTMLElement): () => void {
     inviteError = '';
     updatePrompt();
     try {
-      const { taskId } = await api<{ taskId: string }>('/api/task-shares/accept', 'POST', { token });
-      if (inviteToken !== token || state?.user.id !== accountId) return;
-      inviteToken = null;
+      const result = await redeemShare(invite.kind, { token: invite.token });
+      if (shareInvite !== invite || state?.user.id !== accountId) return;
+      shareInvite = null;
       updatePrompt();
       try {
         await refresh();
@@ -380,10 +408,10 @@ export function mountWorkspace(app: HTMLElement): () => void {
         toast('รับคำเชิญแล้ว แต่โหลดรายการงานไม่ได้ กรุณาลองรีเฟรช');
         return;
       }
-      if (state?.user.id === accountId && state.tasks.some(task => task.id === taskId)) openSharedBoard(taskId);
+      if (state?.user.id === accountId) openRedeemedShare(result);
       toast('รับคำเชิญแล้ว');
     } catch (error) {
-      if (inviteToken !== token) return;
+      if (shareInvite !== invite) return;
       if (error instanceof ApiError && error.status === 401) { await loginPage(); return; }
       inviteError = error.message;
     } finally {
@@ -497,6 +525,9 @@ export function mountWorkspace(app: HTMLElement): () => void {
   function applyState(next, alerts) {
     const differentUser = state && state.user.id !== next.user.id;
     const lostWorkspace = ui.workspaceId && !next.workspaces.some(w => w.id === ui.workspaceId);
+    if (shareDialog && (differentUser || lostWorkspace || (shareDialog.projectId
+      ? !next.projects.some(p => p.id === shareDialog.projectId && p.canShare)
+      : !next.tasks.some(task => task.id === shareDialog.taskId && task.canShare)))) closeShareDialog();
     if (differentUser || lostWorkspace) {
       closeDialog();
       taskBoardPath.length = 0;
@@ -517,7 +548,9 @@ export function mountWorkspace(app: HTMLElement): () => void {
     }
     ui.workspaceId ??= state.workspaces[0]?.id;
     if (next.user.demo && ui.page === 'shared') ui.page = 'overview';
-    if (ui.projectId && !next.projects.some(p => p.id === ui.projectId && p.workspaceId === ui.workspaceId)) {
+    const hasProject = ui.page === 'shared' ? Boolean(sharedProject())
+      : next.projects.some(p => p.id === ui.projectId && p.workspaceId === ui.workspaceId);
+    if (ui.projectId && !hasProject) {
       closeDialog();
       activeTaskFolder = null;
       selectedDueDate = '';
@@ -540,7 +573,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     }
   }
   function requireWorkspaceAccess(next: AppState, requireAccount = false) {
-    if (next.user.demo && (requireAccount || inviteToken !== null || sessionStorage.getItem(demoAccountKey) !== next.user.id)) {
+    if (next.user.demo && (requireAccount || shareInvite !== null || sessionStorage.getItem(demoAccountKey) !== next.user.id)) {
       throw new ApiError('กรุณาเข้าสู่ระบบ', 401);
     }
   }
@@ -567,14 +600,20 @@ export function mountWorkspace(app: HTMLElement): () => void {
     const outcome = url.searchParams.get('billing');
     if (outcome !== 'success' && outcome !== 'cancelled') return;
     const sessionId = url.searchParams.get('session_id');
+    const workspaceId = url.searchParams.get('workspace_id');
     const clear = () => {
       const current = new URL(location.href);
-      if (current.searchParams.get('billing') !== outcome || current.searchParams.get('session_id') !== sessionId) return;
+      if (current.searchParams.get('billing') !== outcome || current.searchParams.get('session_id') !== sessionId
+        || current.searchParams.get('workspace_id') !== workspaceId) return;
       current.searchParams.delete('billing');
       current.searchParams.delete('session_id');
+      current.searchParams.delete('workspace_id');
       history.replaceState(history.state, '', current);
     };
-    showDialog('billing', undefined, { outcome, sessionId: /^cs_(?:test|live)_[a-zA-Z0-9]{1,200}$/.test(sessionId ?? '') ? sessionId : null, clear });
+    showDialog('billing', undefined, {
+      outcome, sessionId: /^cs_(?:test|live)_[a-zA-Z0-9]{1,200}$/.test(sessionId ?? '') ? sessionId : null,
+      workspaceId: workspaceId ?? undefined, clear,
+    });
   }
   async function enter() {
     taskBoardPath.length = 0;
@@ -585,7 +624,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     clearFilters();
     await withLoading('กำลังโหลดพื้นที่ทำงาน…', () => refresh());
     clearSignInRequest();
-    if (inviteToken !== null && !state?.user.demo) navigate('shared', null, '', 'replace');
+    if (shareInvite && !state?.user.demo) navigate('shared', null, '', 'replace');
     openBillingReturn();
   }
   async function enterDemo() {
@@ -598,9 +637,10 @@ export function mountWorkspace(app: HTMLElement): () => void {
     state = null;
     loading = false;
     syncTaskAccess(null);
+    closeShareDialog();
     closeDialog();
     sessionStorage.removeItem(demoAccountKey);
-    showAuth(app, enter, { resetToken, forgotPassword, inviteToken, message, googleSetup, onDemo: enterDemo });
+    showAuth(app, enter, { resetToken, forgotPassword, invite: shareInvite, message, googleSetup, onDemo: enterDemo });
     if (location.hash === '#demo-enter') app.querySelector<HTMLButtonElement>('#demo-enter')?.focus();
   }
   async function signedOut({ goHome = false } = {}) {
@@ -615,8 +655,9 @@ export function mountWorkspace(app: HTMLElement): () => void {
     signedOut, loginPage, enter, render, focusReturn: () => lastFocus
   });
   app.addEventListener('click', async event => {
-    const b = (event.target as Element).closest<HTMLButtonElement>('[data-page],[data-action],[data-project],[data-view],[data-list-mode],[data-list-scope],[data-task-folder],[data-metric],[data-unfilter],[data-restore],[data-reminder],[data-shared-task],[data-account-invite]');
+    const b = (event.target as Element).closest<HTMLButtonElement | HTMLAnchorElement>('[data-page],[data-action],[data-project],[data-view],[data-list-mode],[data-list-scope],[data-task-folder],[data-metric],[data-unfilter],[data-restore],[data-reminder],[data-shared-project],[data-shared-task],[data-account-invite]');
     if (!b || !state) return;
+    if (b instanceof HTMLAnchorElement && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
     event.preventDefault();
     lastFocus = b;
     const d = b.dataset;
@@ -627,24 +668,27 @@ export function mountWorkspace(app: HTMLElement): () => void {
         return;
       }
       if (d.page) return navigate(d.page as WorkspacePage);
+      if (d.sharedProject) { openRedeemedShare({ projectId: d.sharedProject }); return; }
       if (d.sharedTask) {
-        if (state.tasks.some(task => task.shared && task.id === d.sharedTask)) openTaskBoard(d.sharedTask);
+        const shared = state.tasks.find(task => task.shared && task.id === d.sharedTask);
+        if (shared && shared.projectId === sharedProject()?.id) openTask(taskContext, shared.id);
+        else if (shared && !shared.projectId) openTaskBoard(shared.id);
         return;
       }
       if (d.accountInvite) {
-        if (b.disabled) return;
+        if (!(b instanceof HTMLButtonElement) || b.disabled) return;
         b.disabled = true;
         try {
-          const { taskId } = await api<{ taskId: string }>('/api/task-shares/accept', 'POST', { inviteId: d.accountInvite });
+          const result = await redeemShare(d.inviteKind === 'project' ? 'project' : 'task', { inviteId: d.accountInvite });
           await refresh();
-          openSharedBoard(taskId);
+          openRedeemedShare(result);
           toast('รับคำเชิญแล้ว');
         } finally { b.disabled = false; }
         return;
       }
-      if (d.action === 'invite-accept') { await acceptTaskInvite(); return; }
+      if (d.action === 'invite-accept') { await acceptShareInvite(); return; }
       if (d.action === 'invite-switch') { await signedOut(); return; }
-      if (d.action === 'invite-dismiss') { inviteToken = null; inviteError = ''; render(); return; }
+      if (d.action === 'invite-dismiss') { shareInvite = null; inviteError = ''; render(); return; }
       const selectedView = subtaskTabs.find(([id]) => id === d.view)?.[0];
       if (selectedView && boardTask()) {
         subtaskView = selectedView;
@@ -699,7 +743,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
       if (d.unfilter) { ui[d.unfilter] = ''; render(); return; }
       if (d.restore) {
         const t = state.trash.find(t => t.id === d.restore);
-        if (!t || b.disabled) return;
+        if (!t || !(b instanceof HTMLButtonElement) || b.disabled) return;
         b.disabled = true;
         try {
           await withLoading('กำลังกู้คืนงาน…', async () => {
@@ -711,7 +755,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
         return;
       }
       if (d.reminder) {
-        if (b.disabled) return;
+        if (!(b instanceof HTMLButtonElement) || b.disabled) return;
         b.disabled = true;
         try {
           await withLoading('กำลังโหลดข้อมูล…', async () => {
@@ -723,7 +767,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
         return;
       }
       if (d.action === 'read-all') {
-        if (b.disabled) return;
+        if (!(b instanceof HTMLButtonElement) || b.disabled) return;
         b.disabled = true;
         try {
           await withLoading('กำลังบันทึกการแจ้งเตือน…', async () => {
@@ -736,7 +780,24 @@ export function mountWorkspace(app: HTMLElement): () => void {
       if (d.action === 'menu') { ui.menu = !ui.menu; render(); app.querySelector<HTMLElement>(ui.menu ? '.ws-picker' : '.mobile-menu')?.focus(); return; }
       if (d.action === 'back-task-board') { closeTaskBoard(); return; }
       if (d.action === 'task-board-details') { const parent = boardTask(); if (parent) openTask(taskContext, parent.id); return; }
-      if (d.action === 'board-invite') { const parent = boardTask(); if (parent?.canShare) openTaskShares(parent, toast, true); return; }
+      if (d.action === 'project-share') {
+        const selected = project();
+        if (selected?.canShare) {
+          closeShareDialog();
+          shareDialog = { projectId: selected.id, close: openProjectShares(selected, toast) };
+        }
+        return;
+      }
+      if (d.action === 'board-invite') {
+        const parent = boardTask();
+        if (parent?.canShare) {
+          const selected = state.projects.find(p => p.id === parent.projectId);
+          closeShareDialog();
+          if (selected?.canShare) shareDialog = { projectId: selected.id, close: openProjectShares(selected, toast, parent) };
+          else if (!parent.projectId) shareDialog = { taskId: parent.id, close: openTaskShares(parent, toast, true) };
+        }
+        return;
+      }
       if (d.action === 'task-folder-manage') { if (activeTaskFolder) showDialog(d.action, activeTaskFolder); return; }
       if (d.action === 'project-delete') { showDialog('project-delete', d.projectId); return; }
       if (d.action === 'create') { if (boardTask()?.canEdit || ui.page !== 'shared') createTask(); return; }
@@ -785,17 +846,16 @@ export function mountWorkspace(app: HTMLElement): () => void {
       history.replaceState(history.state, '', url);
       return loginPage(null, '', false, true);
     }
-    inviteToken = readTaskInvite();
+    shareInvite = readShareInvite();
     if (new URLSearchParams(url.hash.slice(1)).get(googleContinuation) === '1') {
       url.hash = '';
       history.replaceState(history.state, '', url);
-      return startGoogleAuth(inviteToken);
+      return startGoogleAuth(shareInvite);
     }
     const signInRequested = url.searchParams.get('signin') === '1';
     const googleResult = url.searchParams.get('auth');
     if (googleResult === 'google-success' || googleResult === 'google-error' || googleResult === 'google-setup') {
-      const savedInvite = sessionStorage.getItem('meteam-google-invite');
-      if (inviteToken === null && savedInvite !== null) inviteToken = savedInvite;
+      shareInvite ??= restoreGoogleShareInvite(sessionStorage.getItem('meteam-google-invite'));
       if (googleResult === 'google-setup') return loginPage(null, '', true);
       sessionStorage.removeItem('meteam-google-invite');
       const reason = url.searchParams.get('reason');
@@ -815,7 +875,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     }
     if (!state) return;
     if (signInRequested) clearSignInRequest();
-    if (inviteToken !== null) navigate('shared');
+    if (shareInvite) navigate('shared');
     openBillingReturn();
   }
   window.addEventListener('popstate', () => {
@@ -823,6 +883,10 @@ export function mountWorkspace(app: HTMLElement): () => void {
     const route = parseWorkspaceRoute(location.pathname);
     if (!route) return navigate('overview', null, '', 'replace');
     if (route.page === 'shared' && state.user.demo) return navigate('overview', null, '', 'replace');
+    if (route.page === 'shared' && route.projectId) {
+      return state.sharedProjects?.some(p => p.id === route.projectId)
+        ? navigate('shared', route.projectId, '', 'none') : navigate('shared', null, '', 'replace');
+    }
     if (route.page === 'project' && route.projectId) {
       const matched = state.projects.find(p => p.id === route.projectId);
       if (!matched || !state.workspaces.some(w => w.id === matched.workspaceId)) return navigate('overview', null, '', 'replace');
@@ -834,9 +898,9 @@ export function mountWorkspace(app: HTMLElement): () => void {
   window.addEventListener('hashchange', () => {
     const token = readResetToken();
     if (token) { void loginPage(token); return; }
-    const incoming = readTaskInvite();
+    const incoming = readShareInvite();
     if (incoming === null) return;
-    inviteToken = incoming;
+    shareInvite = incoming;
     inviteError = '';
     if (!state || state.user.demo) void loginPage();
     else navigate('shared');
@@ -853,6 +917,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     clearTimeout(toastTimer);
     setLoadingNotice(progressHost);
     syncTaskAccess(null);
+    closeShareDialog();
     closeDialog();
   };
 }

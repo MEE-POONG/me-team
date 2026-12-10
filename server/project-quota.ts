@@ -1,50 +1,135 @@
+import type { Document } from 'mongodb';
+import { accountBillingPlan, activeBillingExpiry, billingPlans } from '../shared/billing-plans.ts';
 import { rows, type Store } from './mongo.ts';
+import { projectShareAccess, projectShareScopes } from './project-share-access.ts';
 import { ApiError } from './task-validation.ts';
 
-const freeProjectLimit = 3;
-type ProjectAccount = { demo?: boolean | number; paidUntil?: string };
+type ProjectAccount = { _id:string; demo?:boolean | number; individualPaidUntil?:string; paidUntil?:string; projectQuotaVersion?:number };
+type QuotaWorkspace = { _id:string; type?:string; paidUntil?:string };
 
-function paidExpiry(account:ProjectAccount) {
-  return typeof account.paidUntil === 'string' ? account.paidUntil : null;
+async function projectAccount(store:Store, userId:string, lock = false) {
+  const users = store.db.collection<ProjectAccount>('users');
+  const filter = {_id:userId};
+  const options = {session:store.session,projection:{demo:1,individualPaidUntil:1,paidUntil:1}};
+  // Serialize quota increases per account, including invitations to two different workspaces.
+  const account = lock
+    ? await users.findOneAndUpdate(filter,{$inc:{projectQuotaVersion:1}},options)
+    : await users.findOne(filter,options);
+  if (!account) throw new ApiError(401,'กรุณาเข้าสู่ระบบ');
+  return account;
 }
 
-function hasPaidPlan(paidUntil:string | null) {
-  return Boolean(paidUntil && Date.parse(paidUntil) > Date.now());
+async function ownedWorkspaceIds(store:Store, userId:string):Promise<string[]> {
+  const memberships = await rows(store,'members').find<{workspaceId:string}>({userId,role:'owner'},
+    {session:store.session,projection:{_id:0,workspaceId:1}}).toArray();
+  return memberships.map(member => member.workspaceId);
 }
 
-async function countCreatedProjects(store:Store, userId:string, demo:ProjectAccount['demo'], limit?:number) {
+async function ownProjectFilter(store:Store, userId:string, demo:ProjectAccount['demo'], now:number) {
   const options = {session:store.session};
-  const owned = {creatorId:userId,demoSeed:{$ne:true}};
-  // Old demo samples have no creator field. They are ready-made data, so only count
-  // explicit user-created projects in a demo session.
-  const filter = demo ? owned : {$or:[owned,{
-    creatorId:null,
-    workspaceId:{$in:await rows(store,'members').distinct('workspaceId',{userId,role:'owner'},options)},
-  }]};
-  return rows(store,'projects').countDocuments(filter,{...options,limit});
+  const owned = await ownedWorkspaceIds(store,userId);
+  const groups = await rows(store,'workspaces').find<QuotaWorkspace>({
+    _id:{$in:owned},type:'group',paidUntil:{$type:'string'},
+  },{...options,projection:{paidUntil:1}}).toArray();
+  const teamIds = groups.filter(group => activeBillingExpiry(group.paidUntil,now)).map(group => group._id);
+  return {
+    demoSeed:{$ne:true},
+    workspaceId:{$nin:teamIds},
+    // Imported projects have no creator. Attribute them to the owner of their workspace.
+    ...(demo ? {creatorId:userId} : {$or:[{creatorId:userId},{creatorId:null,workspaceId:{$in:owned}}]}),
+  };
+}
+
+async function countProjects(store:Store, filter:Document, excludesCompleted:boolean, limit?:number) {
+  const projects = rows(store,'projects');
+  const options = {session:store.session};
+  if (!excludesCompleted) return projects.countDocuments(filter,{...options,limit});
+  // A project has 100% progress when it has at least one active task and every
+  // active task (including subtasks) is done. This also covers imported projects.
+  const list = await projects.find<{_id:string}>(filter,{...options,projection:{_id:1}}).toArray();
+  let count = 0;
+  for (let offset = 0; offset < list.length; offset += 100) {
+    const projectIds = list.slice(offset,offset+100).map(project => project._id);
+    const complete = await rows(store,'tasks').aggregate([
+      {$match:{projectId:{$in:projectIds},deletedBatch:null}},
+      {$group:{_id:'$projectId',unfinished:{$max:{$cond:[{$eq:['$status','done']},0,1]}}}},
+      {$match:{unfinished:0}},
+    ],options).toArray();
+    count += projectIds.length - complete.length;
+    if (limit !== undefined && count >= limit) return limit;
+  }
+  return count;
+}
+
+async function joinedProjects(store:Store, userId:string, limit?:number) {
+  const owned = await ownedWorkspaceIds(store,userId);
+  const shared = await projectShareScopes(store,userId);
+  return rows(store,'projects').countDocuments({
+    creatorId:{$ne:userId},demoSeed:{$ne:true},
+    $and:[
+      {$or:[{memberIds:userId},...shared.map(scope=>({workspaceId:scope.workspaceId,_id:{$in:scope.projectIds}}))]},
+      {$or:[{creatorId:{$type:'string'}},{workspaceId:{$nin:owned}}]},
+    ],
+  },{session:store.session,limit});
 }
 
 export async function projectQuota(store:Store, userId:string) {
-  const account = await rows(store,'users').findOne<ProjectAccount>({_id:userId},
-    {session:store.session,projection:{demo:1,paidUntil:1}});
-  if (!account) throw new ApiError(401,'กรุณาเข้าสู่ระบบ');
-  const paidUntil = paidExpiry(account);
-  const projectLimit = hasPaidPlan(paidUntil) ? null : freeProjectLimit;
-  const createdProjects = await countCreatedProjects(store,userId,account.demo);
-  return {createdProjects,projectLimit,paidUntil};
+  const account = await projectAccount(store,userId);
+  const now = Date.now();
+  const {plan,paidUntil} = accountBillingPlan(account,now);
+  const {projectLimit,joinedLimit,excludesCompleted} = billingPlans[plan];
+  const filter = await ownProjectFilter(store,userId,account.demo,now);
+  return {
+    plan,projectLimit,joinedLimit,paidUntil,
+    createdProjects:await countProjects(store,filter,excludesCompleted),
+    joinedProjects:await joinedProjects(store,userId),
+  };
 }
 
-export async function requireProjectSlot(store:Store, userId:string) {
-  // Mutate the account in the creation transaction to serialize requests across
-  // workspaces and app instances, using the same account as payment activation.
-  const account = await rows(store,'users').findOneAndUpdate({_id:userId},{$inc:{projectQuotaVersion:1}},
-    {session:store.session,projection:{demo:1,paidUntil:1}});
-  if (!account) throw new ApiError(401,'กรุณาเข้าสู่ระบบ');
-  if (hasPaidPlan(paidExpiry(account))) return;
-  const used = await countCreatedProjects(store,userId,account.demo,freeProjectLimit);
-  if (used >= freeProjectLimit) {
+const teamProjectFilter = (workspaceId:string) => ({workspaceId,demoSeed:{$ne:true}});
+
+export async function teamProjectQuota(store:Store, workspace:QuotaWorkspace) {
+  const {projectLimit,excludesCompleted} = billingPlans.team;
+  return {
+    projectLimit,paidUntil:activeBillingExpiry(workspace.paidUntil),
+    createdProjects:await countProjects(store,teamProjectFilter(workspace._id),excludesCompleted),
+  };
+}
+
+export async function requireProjectSlot(
+  store:Store, userId:string, workspaceId:string, movingProjectId?:string,
+) {
+  const options = {session:store.session,projection:{type:1,paidUntil:1}};
+  const workspaces = rows(store,'workspaces');
+  const workspace = await workspaces.findOne<QuotaWorkspace>({_id:workspaceId},options);
+  const account = await projectAccount(store,userId,true);
+  const now = Date.now();
+  const team = workspace?.type === 'group' && activeBillingExpiry(workspace.paidUntil,now);
+  const plan = team ? 'team' : accountBillingPlan(account,now).plan;
+  const {projectLimit,excludesCompleted,label} = billingPlans[plan];
+  if (projectLimit === null) return;
+  const filter = team ? teamProjectFilter(workspaceId) : await ownProjectFilter(store,userId,account.demo,now);
+  if (movingProjectId) {
+    if (await rows(store,'projects').findOne({_id:movingProjectId,...filter},{session:store.session,projection:{_id:1}})) return;
+    if (excludesCompleted && !await countProjects(store,{_id:movingProjectId},true)) return;
+  }
+  const used = await countProjects(store,filter,excludesCompleted,projectLimit);
+  if (used >= projectLimit) {
     throw new ApiError(409,account.demo
-      ? `โหมดลองใช้สร้างได้สูงสุด ${freeProjectLimit} โปรเจกต์ กรุณาลบโปรเจกต์ที่สร้างไว้เพื่อสร้างรายการใหม่`
-      : `บัญชีฟรีสร้างได้สูงสุด ${freeProjectLimit} โปรเจกต์ กรุณาลบโปรเจกต์ที่สร้างไว้หรืออัปเกรดแพ็กเกจ`);
+      ? `โหมดลองใช้สร้างได้สูงสุด ${projectLimit} โปรเจกต์ กรุณาลบโปรเจกต์ที่สร้างไว้เพื่อสร้างรายการใหม่`
+      : `${plan === 'free' ? 'บัญชีฟรี' : 'แพ็กเกจ' + label}สร้างได้สูงสุด ${projectLimit} โปรเจกต์${excludesCompleted ? 'ที่ยังไม่เสร็จ' : ''}`);
+  }
+}
+
+export async function requireJoinedProjectSlot(store:Store, userId:string, project:{_id:string;creatorId?:string;workspaceId:string}) {
+  if (project.creatorId === userId) return;
+  if (!project.creatorId && await rows(store,'members').findOne({workspaceId:project.workspaceId,userId,role:'owner'},
+    {session:store.session,projection:{_id:1}})) return;
+  const account = await projectAccount(store,userId,true);
+  const {joinedLimit} = billingPlans[accountBillingPlan(account).plan];
+  if (joinedLimit !== null &&
+      !await projectShareAccess(store,userId,project._id,project.workspaceId) &&
+      await joinedProjects(store,userId,joinedLimit) >= joinedLimit) {
+    throw new ApiError(409,`บัญชีฟรีเข้าร่วมโปรเจกต์ของผู้อื่นได้สูงสุด ${joinedLimit} โปรเจกต์`);
   }
 }

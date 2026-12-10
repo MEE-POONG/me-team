@@ -22,9 +22,13 @@ test('MeTeam billing verifies the payment, extends once, and isolates checkout s
       webhooks: stripe.webhooks,
       checkout: { sessions: {
         async create(params: Stripe.Checkout.SessionCreateParams, options: Stripe.RequestOptions) {
-          assert.equal(params.success_url, 'https://meteam.example.test/workspace?billing=success&session_id={CHECKOUT_SESSION_ID}');
-          assert.equal(params.cancel_url, 'https://meteam.example.test/workspace?billing=cancelled');
-          assert.equal(params.line_items?.[0]?.price_data?.unit_amount, 39900);
+          const workspaceId = params.metadata?.workspaceId;
+          const suffix = workspaceId ? `&workspace_id=${workspaceId}` : '';
+          assert.equal(params.success_url, `https://meteam.example.test/workspace?billing=success&session_id={CHECKOUT_SESSION_ID}${suffix}`);
+          assert.equal(params.cancel_url, `https://meteam.example.test/workspace?billing=cancelled${suffix}`);
+          const amount = workspaceId ? 29900 : 5900;
+          assert.equal(params.metadata?.plan, workspaceId ? 'me-team-team-annual' : 'me-team-individual-annual');
+          assert.equal(params.line_items?.[0]?.price_data?.unit_amount, amount);
           assert.equal(params.line_items?.[0]?.price_data?.currency, 'thb');
           assert.equal(params.adaptive_pricing?.enabled, false);
           assert.equal(options.idempotencyKey, params.client_reference_id);
@@ -33,7 +37,7 @@ test('MeTeam billing verifies the payment, extends once, and isolates checkout s
           const id = `cs_test_fixture${keys.size + 1}`;
           const session = {
             id, object: 'checkout.session', status: 'open', payment_status: 'unpaid', mode: 'payment', livemode: false,
-            client_reference_id: params.client_reference_id, metadata: params.metadata, currency: 'thb', amount_total: 39900,
+            client_reference_id: params.client_reference_id, metadata: params.metadata, currency: 'thb', amount_total: amount,
             url: `https://checkout.stripe.com/pay/${id}`, payment_intent: `pi_fixture${keys.size + 1}`,
           } as Stripe.Checkout.Session;
           keys.set(options.idempotencyKey, id);
@@ -76,13 +80,17 @@ test('MeTeam billing verifies the payment, extends once, and isolates checkout s
   await request('billing', 401);
   const owner = await registration('billing-owner@example.test');
   const other = await registration('billing-other@example.test');
-  const post = { method: 'POST', headers: owner.headers };
+  const post = {
+    method: 'POST', headers: { ...owner.headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ plan: 'individual', amount: 1 }),
+  };
   const get = { headers: owner.headers };
   assert.deepEqual((await request('billing', 200, get)).body, {
-    createdProjects: 0, projectLimit: 3, paidUntil: null, priceBaht: 399, checkoutEnabled: false,
+    plan: 'free', createdProjects: 0, projectLimit: 3, joinedProjects: 0, joinedLimit: 3, paidUntil: null, checkoutEnabled: false,
   });
   await request('billing/checkout', 503, post);
   enabled = true;
+  await request('billing/checkout', 400, { ...post, body: JSON.stringify({ plan: 'legacy_plus' }) });
   await request('billing/checkout', 403, { ...post, headers: { ...owner.headers, Origin: 'https://elsewhere.example.test' } });
   const starts = await Promise.all([request('billing/checkout', 200, post), request('billing/checkout', 200, post)]);
   assert.equal(starts[0].body.url, starts[1].body.url);
@@ -99,7 +107,9 @@ test('MeTeam billing verifies the payment, extends once, and isolates checkout s
   await Promise.all([event('checkout.session.completed', paid), event('checkout.session.async_payment_succeeded', paid)]);
   const activated = (await request(firstStatus, 200, get)).body;
   assert.equal(activated.checkoutConfirmed, true);
-  assert.equal(activated.projectLimit, null);
+  assert.equal(activated.plan, 'individual');
+  assert.equal(activated.projectLimit, 10);
+  assert.equal(activated.joinedLimit, null);
   assert.ok(Date.parse(activated.paidUntil) > Date.now());
   assert.equal((await request(firstStatus, 200, { headers: other.headers })).body.checkoutConfirmed, false);
 
@@ -122,4 +132,69 @@ test('MeTeam billing verifies the payment, extends once, and isolates checkout s
   const next = (await request('billing/checkout', 200, post)).body;
   assert.notEqual(next.url, third.url);
   assert.equal(await rows(store, 'billing_orders').countDocuments({ userId: owner.id, status: 'paid' }), 2);
+
+  const { body: team } = await request('workspaces', 201, {
+    ...post, body: JSON.stringify({ name: 'Team billing fixture', type: 'group' }),
+  });
+  const { id: workspaceId } = team;
+  assert.ok(workspaceId);
+  const teamQuery = `workspace_id=${workspaceId}`;
+  const teamPost = { ...post, body: JSON.stringify({ plan: 'team', workspaceId }) };
+  const otherHeaders = { ...post.headers, ...other.headers };
+  const otherGet = { headers: other.headers };
+  const teamBefore = (await request(`billing?${teamQuery}`, 200, get)).body.team;
+  assert.deepEqual(teamBefore, { workspaceId, name: 'Team billing fixture', createdProjects: 0, projectLimit: 50, paidUntil: null, canCheckout: true });
+  assert.equal((await request(`billing?${teamQuery}`, 200, otherGet)).body.team, undefined);
+  await request('billing/checkout', 403, { ...teamPost, headers: otherHeaders });
+  await rows(store, 'members').insertOne({
+    _id: JSON.stringify([workspaceId, other.id]), workspaceId, userId: other.id, role: 'member',
+  });
+  assert.equal((await request(`billing?${teamQuery}`, 200, otherGet)).body.team.canCheckout, false);
+  await request('billing/checkout', 403, { ...teamPost, headers: otherHeaders });
+
+  const testTeamSession = async () => {
+    await request('billing/checkout', 200, teamPost);
+    const draft = Array.from(sessions.values()).at(-1);
+    const paid = { ...draft, status: 'complete' as const, payment_status: 'paid' as const };
+    sessions.set(paid.id, paid);
+    return paid;
+  };
+  const teamPayment = await testTeamSession();
+  const teamStatus = `billing?${teamQuery}&session_id=${teamPayment.id}`;
+  await event('checkout.session.completed', { ...teamPayment, metadata: { ...teamPayment.metadata, workspaceId: 'other-team' } });
+  assert.equal((await request(teamStatus, 200, get)).body.checkoutConfirmed, false);
+  await Promise.all([event('checkout.session.completed', teamPayment), event('checkout.session.async_payment_succeeded', teamPayment)]);
+  const teamPaid = (await request(teamStatus, 200, get)).body;
+  assert.equal(teamPaid.checkoutConfirmed, true);
+  assert.ok(Date.parse(teamPaid.team.paidUntil) > Date.now());
+  assert.equal(teamPaid.plan, 'individual');
+  const teamMember = (await request(teamStatus, 200, otherGet)).body;
+  assert.equal(teamMember.plan, 'free');
+  assert.equal(teamMember.team.paidUntil, teamPaid.team.paidUntil);
+  assert.equal(teamMember.checkoutConfirmed, false);
+
+  const removedTeamPayment = await testTeamSession();
+  await rows(store, 'workspaces').deleteOne({ _id: workspaceId });
+  await event('checkout.session.completed', removedTeamPayment);
+  const removedTeam = (await request(`billing?session_id=${removedTeamPayment.id}`, 200, get)).body;
+  assert.equal(removedTeam.checkoutConfirmed, false);
+  assert.equal(removedTeam.checkoutWorkspaceMissing, true);
+  assert.equal(await rows(store, 'billing_orders').countDocuments({ userId: owner.id, status: 'paid', plan: 'team' }), 2);
+
+  const legacyOrder = {
+    _id: 'legacy-open-order', userId: owner.id, status: 'open', amount: 39900, live: false,
+    origin: mock.origin, expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  };
+  await rows(store, 'billing_orders').insertOne(legacyOrder);
+  const legacyPaid = { ...paid, id: 'cs_test_legacy', client_reference_id: legacyOrder._id,
+    metadata: { plan: 'me-team-plus-annual' }, amount_total: legacyOrder.amount };
+  sessions.set(legacyPaid.id, legacyPaid);
+  await event('checkout.session.completed', legacyPaid);
+  const legacy = (await request(`billing?session_id=${legacyPaid.id}`, 200, get)).body;
+  assert.equal(legacy.checkoutConfirmed, true);
+  assert.equal(legacy.plan, 'legacy_plus');
+  assert.equal(legacy.projectLimit, null);
+  await request('billing/checkout', 409, post);
+  await rows(store, 'users').updateOne({ _id: owner.id }, { $set: { paidUntil: '2000-01-01T00:00:00.000Z' } });
+  assert.equal((await request('billing', 200, get)).body.plan, 'individual');
 });

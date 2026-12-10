@@ -1,4 +1,4 @@
-import { ApiError, api, avatar, esc, icon, loadingNotice, priorityLabel, setLoadingNotice, statusLabel } from './ui';
+import { ApiError, api, avatar, esc, icon, loadingNotice, priorityLabel, projectColor, setLoadingNotice, statusLabel } from './ui';
 import { planFields, handlePlanFieldChange } from './plan-fields';
 import { bindImagePreviews, entityImageSrc, imageEditor, saveEntityImage, validateImageSelection, type ImageEntity } from './entity-image';
 import type { Project, Task, Workspace } from './types';
@@ -27,11 +27,35 @@ const options = (choices, current) => Object.entries(choices).map(([key, val]) =
 const footer = (text) => `<p class="form-error" data-error role="alert"></p><div class="form-footer"><button type="button" class="secondary" data-close>ยกเลิก</button><button class="primary" type="submit">${text}</button></div>`;
 const bioField = (label: string, name: string, value = '') => `<label class="field">${label}<textarea name="${name}" rows="3" maxlength="500">${esc(value)}</textarea></label>`;
 const currentPassword = () => input('รหัสผ่านปัจจุบัน', 'currentPassword', 'type="password" required maxlength="256" autocomplete="current-password"');
+const projectColors = {
+  '#599b88': 'เขียว', '#638ec5': 'น้ำเงิน', '#9271bf': 'ม่วง', '#c9894e': 'ส้ม',
+  '#c47689': 'ชมพู', '#c76161': 'แดง', '#ca9b35': 'เหลืองทอง', '#759747': 'เขียวมะกอก',
+  '#388e9c': 'ฟ้าอมเขียว', '#5275b5': 'คราม', '#a05287': 'ม่วงอมชมพู', '#697687': 'เทาอมฟ้า',
+};
+function projectColorFields(value = '#599b88') {
+  const color = projectColor(value).toLowerCase();
+  const presets = Object.entries(projectColors).map(([hex, name]) =>
+    `<button type="button" class="project-swatch" data-project-color="${hex}" style="--swatch:${hex}" aria-label="${name}" aria-pressed="${hex === color}" title="${name}">${icon('check', 15)}</button>`
+  ).join('');
+  return `<fieldset class="project-color-picker"><legend>สีประจำโปรเจกต์</legend>
+    <div class="project-swatches" role="group" aria-label="สีสำเร็จรูป">${presets}</div>
+    <label class="project-custom-color"><input type="color" name="color" value="${color}"> เลือกสีเอง</label>
+  </fieldset>`;
+}
+
+function syncProjectSwatches(picker: HTMLInputElement) {
+  const field = picker.closest('.project-color-picker');
+  if (!field) return;
+  for (const button of field.querySelectorAll<HTMLButtonElement>('[data-project-color]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.projectColor === picker.value.toLowerCase()));
+  }
+}
+
 type EditValues = Record<string, string | boolean>;
 const savedValues = new WeakMap<HTMLFormElement, EditValues>();
 function editValues(form: HTMLFormElement): EditValues {
   const data = new FormData(form);
-  if (form.dataset.form === 'project-plan') return { workflow: String(data.get('workflow')), requiresTest: data.get('requiresTest') === 'true' };
+  if (form.dataset.form === 'project-plan') return { color: String(data.get('color')), workflow: String(data.get('workflow')), requiresTest: data.get('requiresTest') === 'true' };
   if (form.dataset.form === 'profile') {
     const username = String(data.get('username') ?? '').trim();
     return { name: String(data.get('name') ?? '').trim(), bio: String(data.get('bio') ?? '').trim(), ...(username ? { username } : {}) };
@@ -124,7 +148,7 @@ async function createWithImage(form: HTMLFormElement, data: Record<string, FormD
       form.dataset.form === 'team' ? { ...data, type: 'group' } : data;
     const { id } = await api('/api/' + kind, 'POST', payload);
     form.dataset.createdId = id;
-    for (const field of form.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('[name]')) field.disabled = true;
+    for (const field of form.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | HTMLButtonElement>('[name], [data-project-color]')) field.disabled = true;
   }
   try { await saveEntityImage(kind, form.dataset.createdId, form); }
   catch (error) {
@@ -219,7 +243,7 @@ function panel(type, returned?: BillingReturn) {
   if (type === 'billing') {
     if (user.demo) return account();
     content('แพ็กเกจและโควตาโปรเจกต์', billingMarkup);
-    return bindBillingPanel(modal, returned);
+    return bindBillingPanel(modal, context.state().workspaces, context.workspace()?.id, returned);
   }
   if (type === 'workspaces') return workspaces();
   if (type === 'members') return members();
@@ -244,7 +268,8 @@ function panel(type, returned?: BillingReturn) {
     const ws = context.workspace();
     if (user.demo || ws.type !== 'group' || ws.role !== 'owner') return members();
     return content('ตั้งค่าทีม', `<form data-form="team-settings" data-id="${esc(ws.id)}">${input('ชื่อทีม', 'name', `required maxlength="100" autofocus value="${esc(ws.name)}"`)}
-      ${bioField('คำอธิบายทีม', 'description', ws.description)}${imageEditor('โลโก้ทีม', entityImageSrc('workspaces', ws.id, ws.imageUrl))}${footer('บันทึกข้อมูลทีม')}</form>`);
+      ${bioField('คำอธิบายทีม', 'description', ws.description)}${imageEditor('โลโก้ทีม', entityImageSrc('workspaces', ws.id, ws.imageUrl))}${footer('บันทึกข้อมูลทีม')}</form>
+      <div class="dialog-actions"><button type="button" class="secondary" data-panel="billing">ดูแพ็กเกจและโควตาทีม</button></div>`);
   }
   if (type === 'workspace-logo') {
     const ws = context.workspace();
@@ -256,12 +281,12 @@ function panel(type, returned?: BillingReturn) {
     return content('ออกจากทีม', `<form data-form="leave" data-id="${esc(ws.id)}"><p>ยืนยันการออกจาก ${esc(ws.name)}? คุณจะเข้าถึงงานของทีมนี้ได้อีกครั้งเมื่อเข้าร่วมด้วยรหัสเชิญใหม่</p>${footer('ยืนยันออกจากทีม')}</form>`);
   }
   if (type === 'workspace') return content('สร้างพื้นที่ทำงาน', `<form data-form="workspace">${input('ชื่อพื้นที่ทำงาน', 'name', 'required maxlength="100" autocomplete="off" autofocus')}<label class="field">ประเภทพื้นที่<select name="type">${options({ personal: 'ส่วนตัว', organization: 'องค์กร' }, 'personal')}</select></label>${imageEditor('โลโก้พื้นที่ทำงาน')}${footer('สร้างพื้นที่')}</form>`);
-  if (type === 'project') return content('สร้างโปรเจกต์', `<form data-form="project">${input('ชื่อโปรเจกต์', 'name', 'required maxlength="100" autocomplete="off" autofocus')}<label class="field">สีประจำโปรเจกต์<select name="color">${options({ '#599b88': 'เขียว', '#638ec5': 'น้ำเงิน', '#9271bf': 'ม่วง', '#c9894e': 'ส้ม', '#c47689': 'ชมพู' }, '#599b88')}</select></label>${planFields()}${imageEditor('ภาพปกโปรเจกต์')}${footer('สร้างโปรเจกต์')}</form>
+  if (type === 'project') return content('สร้างโปรเจกต์', `<form data-form="project">${input('ชื่อโปรเจกต์', 'name', 'required maxlength="100" autocomplete="off" autofocus')}${projectColorFields()}${planFields()}${imageEditor('ภาพปกโปรเจกต์')}${footer('สร้างโปรเจกต์')}</form>
     ${user.demo ? '' : '<div class="dialog-actions"><button type="button" class="text-btn" data-panel="billing">ดูแพ็กเกจและโควตาโปรเจกต์</button></div>'}`);
   if (type === 'project-plan') {
     const project = findOwnedProject(ui.projectId);
     if (!project) return;
-    return content('ตั้งค่าโปรเจกต์', `<form data-form="project-plan" data-id="${esc(project.id)}"><p class="form-help plan-note">แผนเริ่มต้นสำหรับงานที่สร้างใหม่ใน ${esc(project.name)} ผู้สร้างงานเลือกแผนเฉพาะงานได้</p>${planFields(project.workflow, project.requiresTest)}${imageEditor('ภาพปกโปรเจกต์', entityImageSrc('projects', project.id, project.imageUrl))}${footer('บันทึกโปรเจกต์')}</form>
+    return content('ตั้งค่าโปรเจกต์', `<form data-form="project-plan" data-id="${esc(project.id)}">${projectColorFields(project.color)}<p class="form-help plan-note">งานใหม่ที่สร้างในโปรเจกต์ ${esc(project.name)} จะใช้ขั้นตอนนี้</p>${planFields(project.workflow, project.requiresTest)}${imageEditor('ภาพปกโปรเจกต์', entityImageSrc('projects', project.id, project.imageUrl))}${footer('บันทึกโปรเจกต์')}</form>
       <div class="dialog-actions"><button type="button" class="secondary" data-panel="project-members">${icon('users', 16)}สมาชิกโปรเจกต์</button>
       ${user.demo ? '' : `<button type="button" class="secondary" data-panel="project-move">${icon('arrow-right', 16)}ย้ายโปรเจกต์</button>`}<button type="button" class="text-btn danger" data-panel="project-delete">${icon('trash-2', 16)}ลบโปรเจกต์</button></div>`);
   }
@@ -374,6 +399,10 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
   el.showModal();
   if (type === 'project-delete' || type === 'task-delete') el.querySelector<HTMLElement>('[data-close]')?.focus();
   el.addEventListener('change', handlePlanFieldChange);
+  el.addEventListener('input', event => {
+    const picker = event.target;
+    if (picker instanceof HTMLInputElement && picker.name === 'color') syncProjectSwatches(picker);
+  });
   el.addEventListener('cancel', e => { if (el.dataset.saving) e.preventDefault(); });
   el.addEventListener('close', () => {
     el.remove();
@@ -392,6 +421,12 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
     const d = b.dataset;
     if (b.form && b.type === 'submit') return;
     try {
+      if (d.projectColor) {
+        const picker = b.closest('.project-color-picker').querySelector<HTMLInputElement>('input[name="color"]');
+        picker.value = d.projectColor;
+        syncProjectSwatches(picker);
+        return;
+      }
       if ('close' in d) { el.close(); return; }
       if ('confirmFolderDelete' in d && folder) {
         content('ลบโฟลเดอร์', `<p>ลบโฟลเดอร์ <strong>${esc(folder.name)}</strong> หรือไม่? งานในโฟลเดอร์จะกลับไปอยู่ในรายการรวม</p>

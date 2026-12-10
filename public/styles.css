@@ -284,6 +284,14 @@ h1,h2,h3,h4,p{margin:0}
 .dialog-head h2{font-size:19px;font-weight:650}
 .dialog-body{padding:19px}.dialog-body h3{font-size:15px;font-weight:630}.dialog-body h4,.reminder-setting b{font-size:13px;font-weight:600}.dialog-body .form-help{font-size:12.5px}
 [data-billing-panel] [hidden]{display:none}
+[data-billing-panel] [data-billing-status]:not(:empty){margin:0 0 12px}
+.billing-account{padding:11px 13px;border-radius:10px;background:var(--accent-soft)}
+.billing-plans{display:grid;gap:12px;margin-top:14px}
+.billing-plan{border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.billing-team-picker,.billing-checkout{margin-top:9px}
+.dialog-body .billing-terms{margin-top:12px}
+.app-dialog:modal:has([data-billing-panel]){overscroll-behavior:contain}
+.app-dialog:has([data-billing-panel])::backdrop{overflow:hidden;overscroll-behavior:contain}
 .dialog-body>p+.field,.dialog-body>p+.picker-list,.dialog-body>p+form{margin-top:14px}
 .dialog-actions,.form-footer,.choices{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .dialog-actions{margin:17px 0 0}.form-footer{justify-content:flex-end;margin-top:17px}
@@ -309,6 +317,8 @@ h1,h2,h3,h4,p{margin:0}
 .task-shares-dialog{width:min(520px,calc(100vw - 28px))}
 .share-task-title{font-weight:650;overflow-wrap:anywhere}
 .share-invite-form{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}
+.share-invite-form[hidden]{display:none}
+.project-share-invite-form{grid-template-columns:minmax(0,1fr)}
 .share-invite-form .field{margin:0}
 .share-recipient,.share-invite-form .form-help{grid-column:1/-1}
 .share-recipient .form-help{margin-top:5px}
@@ -342,6 +352,16 @@ h1,h2,h3,h4,p{margin:0}
 .team-description{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;margin:12px 0;color:var(--text)}
 .profile-email{margin-bottom:14px!important;overflow-wrap:anywhere}
 .field textarea{width:100%;min-width:0;padding:8px 10px;border:1px solid var(--line);border-radius:7px;background:var(--surface);color:var(--text);font:inherit;font-weight:400;resize:vertical}
+.project-color-picker{min-width:0;margin:12px 0;padding:10px 13px 12px;border:1px solid var(--line);border-radius:8px}
+.project-color-picker legend{padding-inline:4px;font-size:13px;font-weight:600}
+.project-swatches{display:flex;flex-wrap:wrap;gap:6px}
+.project-swatch{display:grid;place-items:center;width:34px;height:34px;padding:0;border-radius:7px;border:1px solid var(--line);background:var(--swatch);color:#101923}
+.project-swatch[aria-pressed="true"]{box-shadow:inset 0 0 0 2px white,inset 0 0 0 4px #101923}
+.project-swatch[aria-pressed="false"]>.icon{visibility:hidden}
+.project-swatch:focus-visible,.project-custom-color input:focus-visible{outline:2px solid var(--accent-strong);outline-offset:2px}
+.project-custom-color{display:inline-flex;align-items:center;gap:8px;margin-top:10px;font-size:13px;cursor:pointer}
+.project-custom-color input{width:46px;height:34px;padding:3px;border:1px solid var(--line);border-radius:7px;background:var(--surface);cursor:pointer}
+@media (pointer:coarse){.project-swatch,.project-custom-color input{min-width:44px;min-height:44px}}
 .entity-image-editor{min-width:0;margin:12px 0;padding:11px 13px;border:1px solid var(--line);border-radius:8px}
 .entity-image-editor legend{padding-inline:4px;font-size:13px;font-weight:600}
 .entity-image-editor .field{margin:0 0 5px}
@@ -455,3 +475,4 @@ h1,h2,h3,h4,p{margin:0}
 .shared-invitations{margin-bottom:18px}
 .shared-invitations h2{font-size:16px;margin:0 0 8px}
 .shared-invitations .utility-row>.secondary{padding:5px 10px;flex:none}
+.shared-project-row .project-symbol{width:36px;height:36px;border-radius:8px}

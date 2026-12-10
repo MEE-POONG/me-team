@@ -11,8 +11,9 @@ export interface Workspace {
 }
 export interface Project extends Plan {
   id: string; workspaceId: string; name: string; color: string; imageUrl?: string;
-  memberIds: string[];
+  memberIds: string[]; canShare?: boolean;
 }
+export type SharedProject = Pick<Project, 'id' | 'name' | 'color' | 'imageUrl'>;
 export interface Task extends Plan {
   id: string; workspaceId: string; projectId: string | null; parentId: string | null;
   creatorId?: string;
@@ -31,6 +32,8 @@ export interface AppState {
   user: User; workspaces: Workspace[]; projects: Project[]; people: Person[]; tasks: Task[]; trash: TrashedTask[];
   taskFolders: TaskFolder[]; taskFolderIds: Record<string,string | undefined>;
   taskInvites: {id:string;title:string;role:'view'|'edit'}[];
+  sharedProjects?: SharedProject[];
+  projectInvites?: {id:string;title:string;role:'view'}[];
 }
 export interface TaskContext {
   getState: () => AppState; getWorkspaceId: () => string; refresh: () => Promise<void>; toast: (message:string) => void;

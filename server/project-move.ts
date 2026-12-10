@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { rows, type Store } from './mongo.ts';
+import { requireProjectSlot } from './project-quota.ts';
 import { ApiError, idField, noAccess } from './task-validation.ts';
 
 export async function moveProject(store:Store, actorId:string, projectId:string, destination:unknown, confirmation?:unknown) {
@@ -35,21 +36,25 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
   const people = await rows(store,'users').find({_id:{$in:[...new Set(removed.map(row=>row.userId))]}},{...options,projection:{name:1}}).sort({_id:1}).toArray();
   const shares = rows(store,'task_shares');
   const codes = rows(store,'task_invite_codes');
+  const projectShares = rows(store,'project_shares');
   const shareIds = await shares.distinct('_id',linked,options);
   const codeIds = await codes.distinct('_id',linked,options);
+  const projectShareIds = await projectShares.distinct('_id',{projectId},options);
   const review = createHash('sha256').update(JSON.stringify([
     projectId,sourceId,destinationId,moving.map(task=>task._id),destinationMembers.map(member=>member.userId).sort(),
-    projectMembers,removed.map(row=>row._id),shareIds.sort(),codeIds.sort(),
+    projectMembers,removed.map(row=>row._id),shareIds.sort(),codeIds.sort(),projectShareIds.sort(),
   ])).digest('hex');
   if (confirmation === undefined) return {
     review, tasks:moving.filter(task=>!task.parentId).length, subtasks:moving.filter(task=>task.parentId).length,
     removedAssignees:people.map(person=>person.name), removedAssignments:removed.length,
-    revokedShares:shareIds.length+codeIds.length,
+    revokedShares:shareIds.length+codeIds.length+projectShareIds.length,
   };
   if (confirmation!==review) throw new ApiError(409,'ข้อมูลเปลี่ยนไป กรุณาเปิดหน้าตรวจสอบการย้ายอีกครั้ง');
+  await requireProjectSlot(store,actorId,destinationId,projectId);
   await assignments.deleteMany(removedAssignment,options);
   await shares.deleteMany(linked,options);
   await codes.deleteMany(linked,options);
+  await projectShares.deleteMany({projectId},options);
   await tasks.updateMany(source,{$set:{workspaceId:destinationId},$inc:{version:1}},options);
   await projects.updateOne({_id:projectId,workspaceId:sourceId},{$set:{workspaceId:destinationId,memberIds,
     creatorId:project.creatorId ?? actorId},$max:{lastActivityAt:new Date().toISOString()}},options);

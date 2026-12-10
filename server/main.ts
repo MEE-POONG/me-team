@@ -22,9 +22,12 @@ import { googleAuthOptions, handleGoogleAuth } from './google-auth.ts';
 import { googleSetupPath } from '../shared/account.ts';
 import { workspacePath } from '../shared/routes.ts';
 import { beginCheckout, billingConfig, billingStatus, receiveStripeEvent } from './billing.ts';
+import { handleMcp } from './mcp.ts';
+import { acceptProjectInvite, inviteToProject, listProjectShares, revokeProjectShare } from './project-invitations.ts';
 import { acceptTaskInvite, findTaskInviteRecipients, inviteToTask, listTaskShares, redeemTaskInviteCode, revokeTaskInviteCode, revokeTaskShare, taskShareMail, updateTaskShare } from './task-invitations.ts';
 
 const taskSharePath = /^\/api\/tasks\/([\w-]+)\/shares(?:\/([\w-]+))?$/;
+const projectSharePath = /^\/api\/projects\/([\w-]+)\/shares(?:\/([\w-]+))?$/;
 const inviteRecipientPath = /^\/api\/tasks\/([\w-]+)\/invite-recipients$/;
 
 function json(res: ServerResponse, status: number, data: unknown) {
@@ -120,6 +123,13 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, pa
     return { ok: true };
   }
   if (method === 'POST' && path === '/api/task-shares/accept') return acceptTaskInvite(store, user, body.token, body.inviteId);
+  if (method === 'POST' && path === '/api/project-shares/accept') return acceptProjectInvite(store,user,body.token,body.inviteId);
+  const projectShare = projectSharePath.exec(path);
+  if (projectShare) {
+    const [, projectId, shareId] = projectShare;
+    if (method === 'GET' && !shareId) return { ...await listProjectShares(store,user,projectId), emailAvailable:Boolean(getShareMail()) };
+    if (method === 'DELETE' && shareId) return revokeProjectShare(store,user,projectId,shareId);
+  }
   const inviteRecipients = inviteRecipientPath.exec(path);
   if (method === 'GET' && inviteRecipients) {
     const query = new URL(req.url, 'http://localhost').searchParams.get('q');
@@ -167,6 +177,7 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       const url = new URL(req.url, 'http://localhost');
       const path = url.pathname;
       const method = req.method;
+      if (await handleMcp(store, req, res, path, throttle)) return;
       if (!path.startsWith('/api/')) throw new ApiError(404, 'ไม่พบ API ที่เรียกใช้');
       if (path === logoPath && (method === 'GET' || method === 'HEAD')) {
         const logo = await rows(store,'site_branding').findOne({_id:'logo'}, {projection:{publicUrl:1}});
@@ -201,15 +212,15 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
         const config = getBilling();
         if (checkout) {
           throttle(req, `${path}/${user.id}`);
-          await readJson(req);
-          return json(res, 200, await beginCheckout(store, user, config));
+          return json(res, 200, await beginCheckout(store, user, config, await readJson(req)));
         }
-        const result = await atomic(store, tx => billingStatus(tx, user, config, url.searchParams.get('session_id')));
+        const result = await atomic(store, tx => billingStatus(tx, user, config,
+          url.searchParams.get('session_id'), url.searchParams.get('workspace_id')));
         return json(res, 200, result);
       }
       if (method === 'GET' && inviteRecipientPath.test(path)) throttle(req, '/api/tasks/invite-recipients', 150);
       if (method === 'POST' && ['/api/login', '/api/demo', '/api/register', '/api/password/forgot', '/api/password/reset',
-        '/api/email/verify', '/api/email/resend', '/api/profile/password', '/api/profile/recovery-codes', '/api/join', '/api/task-shares/accept', googleSetupPath].includes(path)) throttle(req, path);
+        '/api/email/verify', '/api/email/resend', '/api/profile/password', '/api/profile/recovery-codes', '/api/join', '/api/task-shares/accept', '/api/project-shares/accept', googleSetupPath].includes(path)) throttle(req, path);
       if (method === 'GET' && path === '/api/auth/options') return json(res, 200, googleAuthOptions(req));
       if (await handleGoogleAuth(store, req, res, path)) return;
       if (await handleRecovery(store, req, res, path)) return;
@@ -248,6 +259,11 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       if (method === 'POST' && share && !share[2]) {
         throttle(req, '/api/tasks/shares');
         return json(res, 200, await inviteToTask(store, req, share[1], body, getShareMail));
+      }
+      const projectShare = projectSharePath.exec(path);
+      if (method === 'POST' && projectShare && !projectShare[2]) {
+        throttle(req,'/api/projects/shares');
+        return json(res,200,await inviteToProject(store,req,projectShare[1],body,getShareMail));
       }
       const workspaceDelete = method === 'DELETE' ? /^\/api\/workspaces\/([\w-]+)$/.exec(path) : null;
       if (workspaceDelete) {
