@@ -14,6 +14,7 @@ const formLoadingLabels: Record<string, string> = {
   'task-folder-create': 'กำลังสร้างโฟลเดอร์…', 'workspace-delete': 'กำลังลบพื้นที่ทำงาน…',
   'project-delete': 'กำลังลบโปรเจกต์…', 'task-delete': 'กำลังย้ายงานเข้าถังขยะ…',
   'task-folder-delete': 'กำลังลบโฟลเดอร์…', 'task-board-column-delete': 'กำลังลบคอลัมน์…',
+  'task-board-card-move': 'กำลังย้ายงาน…', 'task-board-column-move': 'กำลังย้ายงาน…',
   feedback: 'กำลังส่งข้อเสนอแนะ…',
 };
 export function setupDialogs(value) { context = value; }
@@ -297,25 +298,52 @@ function panel(type, returned?: BillingReturn) {
   if (type === 'filters') return content('ตัวกรองงาน', `<form data-form="filters"><label class="field">สถานะ<select name="status">${options({ '': 'ทุกสถานะ', ...statusLabel }, ui.status)}</select></label><label class="field">ความสำคัญ<select name="priority">${options({ '': 'ทุกระดับ', ...priorityLabel }, ui.priority)}</select></label><div class="form-footer"><button type="button" class="secondary" data-clear>ล้างตัวกรอง</button><button class="primary" type="submit">แสดงงาน</button></div></form>`);
 }
 export function showDialog(type, itemId?: string, returned?: BillingReturn) {
-  if (!['account', 'settings', 'billing', 'feedback', 'workspaces', 'workspace', 'team', 'team-settings', 'profile', 'project', 'project-plan', 'project-delete', 'join', 'filters', 'members', 'task-folder-create', 'task-folder-move', 'task-folder-manage', 'task-project-move', 'task-delete', 'task-board-column-delete'].includes(type)) return;
+  if (!['account', 'settings', 'billing', 'feedback', 'workspaces', 'workspace', 'team', 'team-settings', 'profile', 'project', 'project-plan', 'project-delete', 'join', 'filters', 'members', 'task-folder-create', 'task-folder-move', 'task-folder-manage', 'task-project-move', 'task-delete', 'task-board-column-delete', 'task-board-card-move', 'task-board-column-move'].includes(type)) return;
   const targetProject = type === 'project-delete' ? findOwnedProject(itemId ?? context.ui.projectId)
     : type === 'project-plan' ? findOwnedProject(context.ui.projectId) : null;
   if ((type === 'project-delete' || type === 'project-plan') && !targetProject) return;
-  const task = ['task-folder-move', 'task-project-move', 'task-delete'].includes(type) ? context.state().tasks.find(item => item.id === itemId) : null;
+  const task = ['task-folder-move', 'task-project-move', 'task-delete', 'task-board-card-move'].includes(type) ? context.state().tasks.find(item => item.id === itemId) : null;
   const folder = type === 'task-folder-manage' ? context.state().taskFolders?.find(item => item.id === itemId) : null;
-  const boardParent = type === 'task-board-column-delete' ? context.boardTask() : null;
-  const columnName = boardParent ? boardParent.board?.names?.[itemId] ?? boardParent.board?.columns?.find(column => column.id === itemId)?.title ?? statusLabel[itemId] : null;
+  const boardParent = ['task-board-column-delete', 'task-board-card-move', 'task-board-column-move'].includes(type) ? context.boardTask() : null;
+  const boardColumnName = (columnId?: string) => boardParent && columnId ? boardParent.board?.names?.[columnId] ?? boardParent.board?.columns?.find(column => column.id === columnId)?.title ?? statusLabel[columnId] : null;
+  const columnName = ['task-board-column-delete', 'task-board-column-move'].includes(type) ? boardColumnName(itemId) : null;
   if (type === 'task-folder-move' && !task) return;
   if (type === 'task-project-move' && (!task || task.parentId || task.shared || task.canEdit === false)) return;
   if (type === 'task-delete' && (!task || !task.canDelete)) return;
   if (type === 'task-folder-manage' && !folder) return;
-  if (type === 'task-board-column-delete' && !columnName) return;
+  if ((type === 'task-board-column-delete' || type === 'task-board-column-move') && !columnName) return;
+  if (type === 'task-board-card-move' && (!boardParent || !boardParent.canEdit || !task || task.parentId !== boardParent.id || task.canEdit === false)) return;
   closeDialog();
   const el = document.createElement('dialog');
   modal = el;
   el.className = 'app-dialog';
   document.body.append(el);
-  if (columnName) {
+  if (type === 'task-board-card-move' && boardParent && task) {
+    const board = boardParent.board ?? {};
+    const ids = taskBoardColumnIds(board);
+    const sourceColumnId = taskBoardColumn(task, ids);
+    const sourceName = boardColumnName(sourceColumnId) ?? sourceColumnId;
+    const destinations = ids.filter(id => id !== sourceColumnId).map(id => `<option value="${esc(id)}">${esc(boardColumnName(id) ?? id)}</option>`).join('');
+    content('ย้ายงานไปคอลัมน์อื่น', `<p class="form-help"><strong>${esc(task.title)}</strong> · คอลัมน์ปัจจุบัน: ${esc(sourceName)}</p>
+      <p class="form-help">ย้ายเฉพาะงานนี้ งานอื่นจะยังอยู่ในคอลัมน์เดิมและคอลัมน์จะไม่ถูกลบ</p>
+      <form data-form="task-board-card-move" data-id="${esc(boardParent.id)}" data-task-id="${esc(task.id)}" data-source-column-id="${esc(sourceColumnId)}">
+        <label class="field">ย้ายไปคอลัมน์<select name="destinationId" required autofocus><option value="">เลือกคอลัมน์ปลายทาง</option>${destinations}</select></label>
+        ${footer('ย้ายงาน')}</form>`);
+  } else if (type === 'task-board-column-move' && boardParent && columnName) {
+    const board = boardParent.board ?? {};
+    const ids = taskBoardColumnIds(board);
+    const cards = context.state().tasks
+      .filter((item: Task) => item.parentId === boardParent.id && taskBoardColumn(item, ids) === itemId)
+      .sort((a: Task, b: Task) => (a.boardPlacement?.rank ?? Infinity) - (b.boardPlacement?.rank ?? Infinity));
+    const destinations = ids.filter(id => id !== itemId).map(id => `<option value="${esc(id)}">${esc(boardColumnName(id) ?? id)}</option>`).join('');
+    content('ย้ายงานจากคอลัมน์', `<p class="form-help">เลือกเฉพาะงานที่ต้องการย้ายจาก <strong>${esc(columnName)}</strong> งานอื่นจะยังอยู่ในคอลัมน์เดิมและคอลัมน์นี้จะไม่ถูกลบ</p>
+      <form data-form="task-board-column-move" data-id="${esc(boardParent.id)}" data-column-id="${esc(itemId)}">
+        <fieldset class="board-move-fieldset"><legend>เลือกงานที่ต้องการย้าย (${cards.length} งาน)</legend>
+          <div class="board-move-list">${cards.map((card: Task) => `<label class="board-move-item"><input type="checkbox" name="taskId" value="${esc(card.id)}"${cards.length === 1 ? ' checked' : ''}><span>${esc(card.title)}</span></label>`).join('')}</div>
+        </fieldset>
+        <label class="field">ย้ายไปคอลัมน์<select name="destinationId" required autofocus><option value="">เลือกคอลัมน์ปลายทาง</option>${destinations}</select></label>
+        ${footer('ย้ายงานที่เลือก')}</form>`);
+  } else if (columnName) {
     const board = boardParent.board ?? {};
     const ids = taskBoardColumnIds(board);
     const count = context.state().tasks.filter(task => task.parentId === boardParent.id && taskBoardColumn(task, ids) === itemId).length;
@@ -595,6 +623,36 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
             f.dataset.deleted = '1';
           }
           await context.refresh(); el.close(); context.toast('ลบโฟลเดอร์แล้ว งานกลับไปอยู่ในรายการรวม'); break;
+        case 'task-board-card-move': {
+          const card = context.state().tasks.find((item: Task) => item.id === f.dataset.taskId);
+          if (!card) throw new Error('ไม่พบงานนี้แล้ว กรุณาลองอีกครั้ง');
+          const confirmed = context.confirmBoardMove([card]);
+          if (confirmed === null) break;
+          await api('/api/tasks/' + encodeURIComponent(f.dataset.id) + '/board', 'PATCH', {
+            action: 'place', taskId: f.dataset.taskId, sourceColumnId: f.dataset.sourceColumnId,
+            columnId: data.destinationId, confirmResponsibility: confirmed,
+          });
+          await context.refresh();
+          if (el.open) el.close();
+          context.toast('ย้ายงานแล้ว');
+          break;
+        }
+        case 'task-board-column-move': {
+          const taskIds = new FormData(f).getAll('taskId').map(String).filter(Boolean);
+          if (!taskIds.length) throw new Error('กรุณาเลือกงานที่ต้องการย้ายอย่างน้อย 1 งาน');
+          const selectedCards = taskIds.map(id => context.state().tasks.find((item: Task) => item.id === id)).filter(Boolean);
+          if (selectedCards.length !== taskIds.length) throw new Error('ไม่พบงานบางรายการแล้ว กรุณาลองอีกครั้ง');
+          const confirmed = context.confirmBoardMove(selectedCards);
+          if (confirmed === null) break;
+          await api('/api/tasks/' + encodeURIComponent(f.dataset.id) + '/board', 'PATCH', {
+            action: 'move', taskIds, sourceColumnId: f.dataset.columnId,
+            columnId: data.destinationId, confirmResponsibility: confirmed,
+          });
+          await context.refresh();
+          if (el.open) el.close();
+          context.toast(taskIds.length === 1 ? 'ย้ายงานแล้ว' : `ย้ายงานแล้ว ${taskIds.length} งาน`);
+          break;
+        }
         case 'task-board-column-delete':
           if (!f.dataset.deleted) {
             await api('/api/tasks/' + encodeURIComponent(f.dataset.id) + '/board', 'PATCH', { action: 'delete', columnId: f.dataset.columnId, destinationId: data.destinationId });

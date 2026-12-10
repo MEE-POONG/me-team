@@ -805,6 +805,45 @@ test('deleting a subtask board column keeps its cards and their workflow status'
   await owner.call('PATCH',path,{action:'delete',columnId:'doing'},400);
 });
 
+test('moving selected cards between subtask board columns keeps remaining cards and preserves the source column', async t => {
+  const newClient = await fixture(t);
+  const owner = newClient();
+  const {id:ownerId} = await owner.register('board-move-owner@example.test');
+  const {id:workspaceId} = (await owner.state()).workspaces[0];
+  const {id:parentId} = await owner.call('POST','tasks',{workspaceId,title:'งานหลักของฉัน',assigneeIds:[ownerId]},201);
+  const path = 'tasks/' + parentId + '/board';
+  const parent = async () => (await owner.state()).tasks.find(task=>task.id===parentId);
+  const card = async (id:string) => (await owner.state()).tasks.find(task=>task.id===id);
+
+  await owner.call('PATCH',path,{action:'add',title:'คอลัมน์สำรอง'});
+  const [custom] = (await parent()).board.columns;
+  const {id:firstId} = await owner.call('POST','tasks',{workspaceId,parentId,title:'งานที่ 1',assigneeIds:[ownerId],boardColumn:custom.id},201);
+  const {id:secondId} = await owner.call('POST','tasks',{workspaceId,parentId,title:'งานที่ 2',assigneeIds:[ownerId],boardColumn:custom.id},201);
+  const {id:thirdId} = await owner.call('POST','tasks',{workspaceId,parentId,title:'งานที่ 3',assigneeIds:[ownerId],boardColumn:custom.id},201);
+
+  await owner.call('PATCH',path,{action:'move',sourceColumnId:custom.id,columnId:'doing',taskIds:[]},400);
+  await owner.call('PATCH',path,{action:'move',sourceColumnId:custom.id,columnId:custom.id,taskIds:[firstId]},400);
+  await owner.call('PATCH',path,{action:'move',sourceColumnId:'todo',columnId:'doing',taskIds:[firstId]},409);
+
+  await owner.call('PATCH',path,{action:'move',sourceColumnId:custom.id,columnId:'doing',taskIds:[secondId]});
+  const columnsAfterPartial = taskBoardColumnIds((await parent()).board ?? {});
+  assert.ok(columnsAfterPartial.includes(custom.id));
+  assert.equal(taskBoardColumn(await card(secondId),columnsAfterPartial),'doing');
+  assert.equal((await card(secondId)).status,'doing');
+  assert.equal(taskBoardColumn(await card(firstId),columnsAfterPartial),custom.id);
+  assert.equal(taskBoardColumn(await card(thirdId),columnsAfterPartial),custom.id);
+  assert.equal((await card(firstId)).status,'todo');
+  assert.equal((await card(thirdId)).status,'todo');
+
+  await owner.call('PATCH',path,{action:'move',sourceColumnId:custom.id,columnId:'done',taskIds:[firstId,thirdId]});
+  const columnsAfterAllMoved = taskBoardColumnIds((await parent()).board ?? {});
+  assert.ok(columnsAfterAllMoved.includes(custom.id));
+  assert.equal(taskBoardColumn(await card(firstId),columnsAfterAllMoved),'done');
+  assert.equal(taskBoardColumn(await card(thirdId),columnsAfterAllMoved),'done');
+  assert.equal((await card(firstId)).status,'done');
+  assert.equal((await card(thirdId)).status,'done');
+});
+
 test('main board moves bypass workflow steps without modifying subtasks', async t => {
   const owner = (await fixture(t))();
   const {id:userId} = await owner.register('main-board-owner@example.test');

@@ -308,9 +308,13 @@
 .mt-board [draggable="true"] { cursor: grab; }
 .mt-board [draggable="true"]:active { cursor: grabbing; }
 .mt-view .mt-board-card { position: relative; padding: 0; gap: 0; }
+.mt-board-card:has(.mt-board-move) .mt-board-open { padding-inline-end: 38px; }
+.mt-board-move { position: absolute; inset: 8px 8px auto auto; z-index: 1; width: 28px; height: 28px; }
 .mt-touch-grip { display:none; }
 @media (pointer:coarse), (max-width:620px) {
   .mt-board-card:has(.mt-touch-grip) .mt-board-open {padding-inline-end:50px}
+  .mt-board-card:has(.mt-board-move):has(.mt-touch-grip) .mt-board-open {padding-inline-end:90px}
+  .mt-board-move {inset:10px 52px auto auto;width:34px;height:34px}
   .mt-touch-grip {position:absolute;inset:6px 4px auto auto;display:grid;place-items:center;width:44px;height:44px;border-radius:8px;color:var(--accent);background:var(--accent-soft);touch-action:none;user-select:none;cursor:grab}
 }
 .mt-view .mt-board.mt-touch-moving {scroll-snap-type:none;user-select:none}

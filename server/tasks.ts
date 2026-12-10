@@ -484,6 +484,57 @@ export async function editTaskBoard(s:Store, actorId:string, parentId:string, in
     await updateProjectActivity(s,parent.projectId);
     return;
   }
+  const moveCardStatusAndHistory = async (task:Awaited<ReturnType<typeof activeCards>>[number], targetColumn:string, assignOnMove:boolean) => {
+    const hasChildren = statusColumn && await collection.findOne({parentId:task.id,deletedBatch:null},opt(s));
+    // Placement drives this board. A standard lane also updates a leaf task's status in the rest of MeTeam.
+    const statusChanged = Boolean(statusColumn && statusColumn !== task.status && !hasChildren);
+    await collection.updateOne({_id:task.id},{
+      ...(statusChanged ? {$set:{status:statusColumn,manualStatus:statusColumn}} : {}),$inc:{version:1}
+    },opt(s));
+    const assigned = assignOnMove && await addAssignee(s,task.id,actorId);
+    const title = board.names?.[targetColumn] ?? customColumn?.title ?? statusLabel[statusColumn];
+    const eventId = await recordEvent(s,task.id,actorId,`ย้ายไปคอลัมน์ “${title}”${assigned ? ' และเพิ่มผู้รับผิดชอบ' : ''}`);
+    if (statusChanged && statusColumn) await recordTransition(s,eventId,task.status,statusColumn,null);
+    return statusChanged;
+  };
+  if (input.action === 'move') {
+    if (typeof columnId !== 'string' || !visible.includes(columnId)) throw new ApiError(400,'ตำแหน่งการ์ดไม่ถูกต้อง');
+    const sourceColumnId = input.sourceColumnId;
+    if (typeof sourceColumnId !== 'string' || !visible.includes(sourceColumnId) || sourceColumnId === columnId) {
+      throw new ApiError(400,'กรุณาเลือกคอลัมน์ปลายทางสำหรับการ์ด');
+    }
+    if (!Array.isArray(input.taskIds) || !input.taskIds.length) throw new ApiError(400,'กรุณาเลือกงานที่ต้องการย้าย');
+    const requestedIds = [...new Set(input.taskIds.map(id => idField(id)))];
+    const siblings = await activeCards();
+    const byId = new Map(siblings.map(item => [item.id, item]));
+    const requestedSet = new Set(requestedIds);
+    for (const id of requestedIds) {
+      const card = byId.get(id);
+      if (!card) throw noAccess();
+      if (taskBoardColumn(card,visible) !== sourceColumnId) throw new ApiError(409,'การ์ดย้ายไปแล้ว กรุณาลองอีกครั้ง');
+    }
+    const sourceCards = inColumn(siblings,sourceColumnId);
+    const selected = sourceCards.filter(card => requestedSet.has(card.id));
+    const remaining = sourceCards.filter(card => !requestedSet.has(card.id));
+    const assignMap = new Map<string,boolean>();
+    for (const card of selected) {
+      const assign = await confirmBoardResponsibility(s,actorId,{
+        id:card.id,workspaceId:parent.workspaceId,projectId:parent.projectId,shared:parent.shared,
+      },input.confirmResponsibility);
+      assignMap.set(card.id, assign);
+    }
+    const destinationLane = [...inColumn(siblings,columnId).filter(card => !requestedSet.has(card.id)), ...selected];
+    await collection.updateOne({_id:parent.id},{$inc:{boardRevision:1}},opt(s));
+    await saveOrder(destinationLane,columnId);
+    if (remaining.length) await saveOrder(remaining,sourceColumnId);
+    let anyStatusChanged = false;
+    for (const card of selected) {
+      if (await moveCardStatusAndHistory(card, columnId, Boolean(assignMap.get(card.id)))) anyStatusChanged = true;
+    }
+    if (anyStatusChanged) await recalculateAncestors(s,parent.workspaceId,parent.id);
+    await updateProjectActivity(s,parent.projectId,anyStatusChanged);
+    return;
+  }
   if (input.action !== 'place' || typeof columnId !== 'string' || !visible.includes(columnId)) throw new ApiError(400,'ตำแหน่งการ์ดไม่ถูกต้อง');
   const taskId = idField(input.taskId);
   const siblings = await activeCards();
@@ -504,19 +555,8 @@ export async function editTaskBoard(s:Store, actorId:string, parentId:string, in
   await saveOrder(lane,columnId);
   if (fromColumn === columnId) return updateProjectActivity(s,parent.projectId);
 
-  const hasChildren = statusColumn && await collection.findOne({parentId:taskId,deletedBatch:null},opt(s));
-  // Placement drives this board. A standard lane also updates a leaf task's status in the rest of MeTeam.
-  const statusChanged = Boolean(statusColumn && statusColumn !== task.status && !hasChildren);
-  await collection.updateOne({_id:taskId},{
-    ...(statusChanged ? {$set:{status:statusColumn,manualStatus:statusColumn}} : {}),$inc:{version:1}
-  },opt(s));
-  const assigned = assignOnMove && await addAssignee(s,taskId,actorId);
-  const title = board.names?.[columnId] ?? customColumn?.title ?? statusLabel[statusColumn];
-  const eventId = await recordEvent(s,taskId,actorId,`ย้ายไปคอลัมน์ “${title}”${assigned ? ' และเพิ่มผู้รับผิดชอบ' : ''}`);
-  if (statusChanged && statusColumn) {
-    await recordTransition(s,eventId,task.status,statusColumn,null);
-    await recalculateAncestors(s,parent.workspaceId,parent.id);
-  }
+  const statusChanged = await moveCardStatusAndHistory(task, columnId, assignOnMove);
+  if (statusChanged && statusColumn) await recalculateAncestors(s,parent.workspaceId,parent.id);
   await updateProjectActivity(s,parent.projectId,statusChanged);
 }
 

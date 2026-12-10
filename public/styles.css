@@ -306,6 +306,13 @@ h1,h2,h3,h4,p{margin:0}
 }
 .field{display:flex;flex-direction:column;gap:6px;margin:0 0 14px;font-size:13px;font-weight:560}
 .field input,.field select{width:100%;min-height:40px;padding:8px 10px;border:1px solid var(--line);border-radius:7px;background:var(--surface);font-size:14px;font-weight:400}
+.board-move-fieldset{border:0;margin:0 0 14px;padding:0}
+.board-move-fieldset legend{font-size:13px;font-weight:560;margin-bottom:8px}
+.board-move-list{display:grid;gap:6px;max-height:min(36dvh,240px);overflow:auto;padding:2px}
+.board-move-item{display:flex;align-items:flex-start;gap:10px;padding:9px 11px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);font-size:13.5px;cursor:pointer}
+.board-move-item:hover{border-color:var(--accent);background:color-mix(in srgb,var(--accent-soft) 55%,var(--surface))}
+.board-move-item input{margin:3px 0 0;flex:none;accent-color:var(--accent);width:16px;height:16px}
+.board-move-item span{min-width:0;overflow-wrap:anywhere;line-height:1.45}
 .task-shares-dialog{width:min(520px,calc(100vw - 28px))}
 .share-task-title{font-weight:650;overflow-wrap:anywhere}
 .share-invite-form{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px}

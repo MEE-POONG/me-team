@@ -288,6 +288,8 @@ export function mountWorkspace(app: HTMLElement): () => void {
         people: state.people, workspaces: state.workspaces, showProject: false, showWorkspace: false, defaultPlan: parent,
         canCreate: parent.canEdit, taskBoard: parent.board ?? {},
         onDeleteBoardColumn: id => showDialog('task-board-column-delete', id),
+        onMoveBoardCard: parent.canEdit ? id => showDialog('task-board-card-move', id) : undefined,
+        onMoveBoardColumnCards: parent.canEdit ? columnId => showDialog('task-board-column-move', columnId) : undefined,
         onBoardChange: parent.canEdit ? change => changeTaskBoard(parent.id, change) : undefined, toast, onOpen: id => openTask(taskContext, id),
         onMoveMainCard: moveMainCard, onCreate: createTask, onQuickCreate: quickCreateTask
       });
@@ -446,6 +448,19 @@ export function mountWorkspace(app: HTMLElement): () => void {
       return null;
     }
     return window.confirm(`ยืนยันรับผิดชอบงาน “${task.title}” และย้ายการ์ดหรือไม่?`) ? true : null;
+  }
+  function confirmBoardMove(cards: Task[]): boolean | null {
+    if (cards.length === 1) return confirmCardResponsibility(cards[0]);
+    const unassigned = cards.filter(task => !task.shared && !task.assigneeIds.includes(state.user.id));
+    if (!unassigned.length) return false;
+    for (const task of unassigned) {
+      const project = state.projects.find(project => project.id === task.projectId);
+      if (project && !project.memberIds.includes(state.user.id)) {
+        toast('ต้องเป็นสมาชิกโปรเจกต์ก่อนย้ายการ์ด');
+        return null;
+      }
+    }
+    return window.confirm(`ยืนยันรับผิดชอบงานที่เลือก ${unassigned.length} งาน และย้ายการ์ดหรือไม่?`) ? true : null;
   }
   async function moveMainCard(id: string, status: Status) {
     const t = state.tasks.find(t => t.id === id);
@@ -610,7 +625,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
   }
   setupDialogs({
     state: () => state, workspace, ui, reminders: () => reminders, refresh, toast, navigate, switchWorkspace,
-    boardTask, openSharedBoard,
+    boardTask, openSharedBoard, confirmBoardMove,
     selectTaskFolder: (id: string) => { activeTaskFolder = id; render(); },
     signedOut, loginPage, enter, render, focusReturn: () => lastFocus
   });
