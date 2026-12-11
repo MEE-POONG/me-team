@@ -49,7 +49,7 @@ export async function deleteWorkspace(store: Store, user: { id: string; demo?: b
   const eventIds = events.map(event => event._id);
   await rows(store, 'history_changes').deleteMany({ eventId: { $in: eventIds } }, options);
   await rows(store, 'task_transitions').deleteMany({ _id: { $in: eventIds } }, options);
-  for (const name of ['assignments', 'comments', 'history', 'task_folder_links', 'reminder_reads', 'task_notifications', 'comment_images']) {
+  for (const name of ['assignments', 'comments', 'history', 'task_folder_links', 'reminder_reads', 'task_notifications', 'comment_images', 'attachments', 'attachment_chunks']) {
     await rows(store, name).deleteMany(inTasks, options);
   }
   for (const name of ['members', 'invitations', 'task_shares', 'task_invite_codes', 'project_shares', 'projects', 'tasks']) {

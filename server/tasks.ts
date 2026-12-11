@@ -14,6 +14,7 @@ import { setTaskFolder } from './task-folders.ts';
 import { requireJoinedProjectSlot, requireProjectSlot } from './project-quota.ts';
 import { updateProjectActivity } from './project-activity.ts';
 import { recordTaskActivity } from './notifications.ts';
+import { attachmentPath, type Attachment } from '../shared/attachments.ts';
 
 export { ApiError, choice, stringField } from './task-validation.ts';
 export { statusLabel as statusNames } from '../shared/workflow.ts';
@@ -633,7 +634,7 @@ export async function restoreTask(s:Store, actorId:string, id:string, version:un
   await updateProjectActivity(s,task.projectId,true);
 }
 
-export async function validateComment(s:Store, actorId:string, taskId:string, input:Input, withImage:boolean, forWrite = false) {
+export async function validateComment(s:Store, actorId:string, taskId:string, input:Input, withAttachment:boolean, forWrite = false) {
   const task = await getTask(s,actorId,taskId,false,forWrite ? 'write' : 'edit');
   const source = 'bodyHtml' in input ? stringField(input.bodyHtml,'รูปแบบความคิดเห็น',65536) : null;
   const tagged = task.shared || !source ? [] : commentMentionIds(source).filter(id => id !== actorId);
@@ -644,7 +645,7 @@ export async function validateComment(s:Store, actorId:string, taskId:string, in
     ...opt(s),projection:{name:1},
   }).toArray() : [];
   const rich = source === null ? null : cleanTaskDescription(source,new Map(people.map(person => [person._id,person.name])));
-  const body = stringField(rich ? rich.text : input.body ?? '','ความคิดเห็น',4000,!withImage && !rich?.hasStructure);
+  const body = stringField(rich ? rich.text : input.body ?? '','ความคิดเห็น',4000,!withAttachment && !rich?.hasStructure);
   const bodyHtml = rich && (body || rich.hasStructure) ? rich.html : undefined;
   const parentId = input.parentId ? idField(input.parentId) : null;
   const parent = parentId ? await rows(s,'comments').findOne({_id:parentId,taskId},opt(s)) : null;
@@ -652,11 +653,12 @@ export async function validateComment(s:Store, actorId:string, taskId:string, in
   return {body,bodyHtml,parentId,parentAuthorId:parent?.authorId,projectId:task.projectId,creatorId:task.creatorId,mentionIds:rich?.mentionIds ?? []};
 }
 
-export async function addComment(s:Store, actorId:string, taskId:string, input:Input, image?:{commentId:string,name:string}) {
-  const {body,bodyHtml,parentId,parentAuthorId,projectId,creatorId,mentionIds} = await validateComment(s,actorId,taskId,input,Boolean(image),true);
-  const id = image?.commentId ?? randomUUID();
+export async function addComment(s:Store, actorId:string, taskId:string, input:Input,
+  {id = randomUUID(), imageName, hasFiles = false}:{id?:string;imageName?:string;hasFiles?:boolean} = {},
+) {
+  const {body,bodyHtml,parentId,parentAuthorId,projectId,creatorId,mentionIds} = await validateComment(s,actorId,taskId,input,Boolean(imageName || hasFiles),true);
   await rows(s,'comments').insertOne({_id:id,id,taskId,authorId:actorId,body,parentId,createdAt:new Date().toISOString(),
-    ...(bodyHtml ? {bodyHtml} : {}),imageName:image?.name ?? null,seq:seq()},opt(s));
+    ...(bodyHtml ? {bodyHtml} : {}),imageName:imageName ?? null,seq:seq()},opt(s));
   const recipients = await taskParticipants(s,taskId,creatorId);
   const mentioned = new Set(mentionIds);
   await recordTaskActivity(s,taskId,actorId,recipients.filter(userId => userId !== parentAuthorId && !mentioned.has(userId)),{kind:'comment',commentId:id});
@@ -719,6 +721,17 @@ export async function editChecklist(s:Store, actorId:string, taskId:string, inpu
 export async function taskDetails(s:Store, actorId:string, taskId:string) {
   const task = await getTask(s,actorId,taskId);
   const rawComments = await rows(s,'comments').find({taskId},opt(s)).sort({seq:1,createdAt:1,_id:1}).toArray();
+  const storedFiles = await rows(s,'attachments').find({taskId},opt(s)).sort({seq:1,_id:1}).toArray();
+  const taskFiles: (Attachment & {url:string})[] = [];
+  const commentFiles = new Map<string, typeof taskFiles>();
+  for (const {_id:id,name,size,commentId} of storedFiles) {
+    const file = {id,name,size,url:attachmentPath(taskId,id,commentId ?? undefined)};
+    if (!commentId) taskFiles.push(file);
+    else {
+      if (!commentFiles.has(commentId)) commentFiles.set(commentId,[]);
+      commentFiles.get(commentId)!.push(file);
+    }
+  }
   const events = await historyForTask(s,taskId);
   const authorIds = [...new Set([...rawComments,...events].map(row => row.authorId).filter(Boolean))];
   const users = await rows(s,'users').find({_id:{$in:authorIds}},{...opt(s),projection:{id:1,name:1}}).toArray();
@@ -726,7 +739,8 @@ export async function taskDetails(s:Store, actorId:string, taskId:string) {
   const comments = rawComments.map(({id,authorId,body,bodyHtml,parentId,createdAt,imageName}) => ({
     id,authorId,authorName:names.get(authorId),body,parentId,createdAt,
     ...(bodyHtml ? {bodyHtml} : {}),
-    ...(imageName ? {image:{name:imageName,url:`/api/tasks/${taskId}/comments/${id}/image`}} : {})
+    ...(imageName ? {image:{name:imageName,url:`/api/tasks/${taskId}/comments/${id}/image`}} : {}),
+    ...(commentFiles.has(id) ? {attachments:commentFiles.get(id)} : {}),
   }));
   const transitions = await rows(s,'task_transitions').find({_id:{$in:events.map(event => event.id)}},opt(s)).toArray();
   const transitionById = new Map(transitions.map(row => [row.eventId,row]));
@@ -746,7 +760,7 @@ export async function taskDetails(s:Store, actorId:string, taskId:string) {
     if (transition && terminal.has(transition.fromStatus) && !terminal.has(transition.toStatus)) currentCycle = false;
     return {id,authorName,body,createdAt,reviewFeedback:feedback,changes:byEvent.get(id) ?? []};
   });
-  return {comments,history,reviewFeedback,checklist:task.checklist ?? []};
+  return {comments,history,reviewFeedback,checklist:task.checklist ?? [],attachments:taskFiles};
 }
 
 export async function undoField(s:Store, actorId:string, id:string, {version,historyId,field}:Input) {

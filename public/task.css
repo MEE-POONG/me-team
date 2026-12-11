@@ -189,6 +189,18 @@
 .td-reply[data-depth="3"] { margin-inline-start: 38px; }
 .td-compose { margin-top: 12px; display: flex; flex-direction: column; gap: 7px; }
 .td-compose-actions, .td-image-selection { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.td-attach-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.td-task-attachments:empty, [data-task-file-draft]:empty, [data-comment-file-draft]:empty { display: none; }
+.td-attachment-list { display: grid; gap: 6px; padding: 0; margin: 7px 0 0; list-style: none; }
+.td-attachment { display: flex; align-items: center; gap: 4px; min-width: 0; padding-inline-end: 6px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); }
+.td-file-link { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; padding: 7px 10px; color: var(--text); font-size: 13px; border-radius: 7px; }
+a.td-file-link:hover { color: var(--accent-strong); background: var(--accent-soft); }
+.td-file-link>svg { color: var(--accent-strong); }
+.td-file-label { display: grid; gap: 1px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.td-file-label small, .td-task-file-editor small { color: var(--muted); font-size: 12px; }
+.td-task-file-editor { min-width: 0; margin: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; }
+.td-task-file-editor>legend { padding-inline: 4px; font-weight: 650; }
+.td-task-file-editor .td-attachment-list+.td-attach-actions { margin-top: 8px; }
 .td-image-selection:empty { display: none; }
 .td-image-selection { background: var(--surface-2); padding: 4px 8px; border-radius: 7px; font-size: 13px; }
 .td-image-selection span { overflow-wrap: anywhere; }

@@ -12,7 +12,8 @@ import { getReminders, updateReminders } from './reminders.ts';
 import { getNotifications, updateNotifications } from './notifications.ts';
 import { loadThemeImage, saveTheme } from './theme.ts';
 import { checkOrigin, readJson } from './request.ts';
-import { attachImage, loadCommentImage, type ImageService } from './comment-files.ts';
+import { addTaskAttachments, loadCommentImage, loadFileAttachment, postCommentWithAttachments, removeTaskAttachment, saveTaskWithAttachments, type ImageService } from './comment-files.ts';
+import { downloadFileHeader } from './attachments.ts';
 import { ImageStorageError, redirectImage } from './image-resource.ts';
 import * as resource from './resource.ts';
 import { cleanupAfterCommit, cleanupQueuedImages, handleEntityImage } from './entity-images.ts';
@@ -244,6 +245,23 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       if (await handleGoogleAuth(store, req, res, path)) return;
       if (await handleRecovery(store, req, res, path)) return;
       if (await handleEntityImage(store, req, res, path, service)) return;
+      const fileRoute = /^\/api\/tasks\/([\w-]+)(?:\/comments\/([\w-]+))?\/files(?:\/([\w-]+))?$/.exec(path);
+      if (fileRoute) {
+        const [, taskId, commentId, fileId] = fileRoute;
+        if (method === 'GET' && fileId) {
+          const file = await loadFileAttachment(store, req, taskId, commentId ?? null, fileId);
+          res.writeHead(200, {
+            'Content-Type': 'application/octet-stream', 'Content-Length': file.bytes.length,
+            'Content-Disposition': downloadFileHeader(file.name), 'Cache-Control': 'private, no-store',
+            'Content-Security-Policy': "sandbox; default-src 'none'",
+          });
+          res.end(file.bytes);
+          return;
+        }
+        if (!commentId && method === 'POST' && !fileId) return json(res, 201, await addTaskAttachments(store, req, taskId));
+        if (!commentId && method === 'DELETE' && fileId) return json(res, 200, await removeTaskAttachment(store, req, taskId, fileId));
+        throw new ApiError(405, 'วิธีเรียกใช้ไฟล์แนบไม่ถูกต้อง');
+      }
       const imageRoute = /^\/api\/tasks\/([\w-]+)\/comments\/([\w-]+)\/image$/.exec(path);
       if (method === 'GET' && imageRoute) {
         const result = await loadCommentImage(store, req, imageRoute[1], imageRoute[2], service);
@@ -253,8 +271,11 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
         return;
       }
       const comments = /^\/api\/tasks\/([\w-]+)\/comments$/.exec(path);
-      if (method === 'POST' && comments && /^multipart\/form-data\b/i.test(req.headers['content-type'] ?? '')) {
-        return json(res, 201, await attachImage(store, req, comments[1], service));
+      if (/^multipart\/form-data\b/i.test(req.headers['content-type'] ?? '')) {
+        if (method === 'POST' && comments) return json(res, 201, await postCommentWithAttachments(store, req, comments[1], service));
+        if (method === 'POST' && path === '/api/tasks') return json(res, 201, await saveTaskWithAttachments(store, req));
+        const editedTask = method === 'PATCH' && /^\/api\/tasks\/([\w-]+)$/.exec(path);
+        if (editedTask) return json(res, 200, await saveTaskWithAttachments(store, req, editedTask[1]));
       }
       const body = method === 'GET' ? {} : await readJson(req, method === 'POST' && comments ? 256 * 1024 : undefined);
       const projectMcp = projectMcpPath.exec(path);

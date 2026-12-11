@@ -8,6 +8,8 @@ import { openProjectShares, openTaskShares } from './task-shares';
 import { copyTaskLink, copyTaskLinkButton, taskCardId } from './task-links';
 import type { AppState, Task, TaskContext } from './types';
 import type { Status, Workflow } from '../shared/workflow';
+import { attachmentSelectionError } from '../shared/attachments';
+import { attachmentDraftList, attachmentList, fileUploadForm, taskUploadPayload, type ListedAttachment } from './task-attachments';
 
 type TaskDefaults = Partial<Pick<Task, 'workspaceId' | 'projectId' | 'parentId' | 'title' | 'priority' | 'assigneeIds' | 'startDate' | 'dueDate'>> & {
   folderId?:string; activity?: { tab:'comments' | 'history'; id:string };
@@ -15,11 +17,11 @@ type TaskDefaults = Partial<Pick<Task, 'workspaceId' | 'projectId' | 'parentId' 
 type DraftTask = Pick<Task, 'workspaceId' | 'parentId' | 'projectId' | 'title' | 'description' | 'status' | 'workflow' | 'requiresTest' | 'priority' | 'blocked' | 'assigneeIds' | 'startDate' | 'dueDate'> & Partial<Task>;
 type Feedback = { part: string, note: string, stage: Status, authorName: string, createdAt: string };
 type CommentImage = { url: string, name: string };
-type TaskComment = { id: string, authorId?: string, authorName: string, body: string, bodyHtml?: string, parentId?: string, createdAt: string, image?: CommentImage };
+type TaskComment = { id: string, authorId?: string, authorName: string, body: string, bodyHtml?: string, parentId?: string, createdAt: string, image?: CommentImage, attachments?: ListedAttachment[] };
 type FieldChange = {field: string, before: string | boolean, after: string | boolean, beforeHtml?: string, afterHtml?: string, canUndo: boolean};
 type HistoryEvent = {id: string, authorName: string, body: string, createdAt: string, changes?: FieldChange[], reviewFeedback?: Feedback};
 type ChecklistItem = {id:string;title:string;done:boolean};
-type TaskDetail = {comments: TaskComment[], history: HistoryEvent[], reviewFeedback?: Feedback, checklist?: ChecklistItem[]};
+type TaskDetail = {comments: TaskComment[], history: HistoryEvent[], reviewFeedback?: Feedback, checklist?: ChecklistItem[], attachments?: ListedAttachment[]};
 
 const priorities = ['low', 'normal', 'high'];
 const fieldNames = { title: 'ชื่องาน', description: 'รายละเอียด', startDate: 'วันที่เริ่ม', dueDate: 'กำหนดส่ง', priority: 'ความสำคัญ', blocked: 'ป้ายติดปัญหา' };
@@ -130,6 +132,7 @@ function threadHtml(comments: TaskComment[], taskId: string, people: AppState['p
     html.push(`<article class="td-comment${depth ? ' td-reply' : ''}" data-depth="${Math.min(3, depth)}" data-task-activity="${esc(comment.id)}" tabindex="-1">
       <header>${avatar(authors.get(comment.authorId) ?? {name:comment.authorName})}<strong>${esc(comment.authorName)}</strong><time>${esc(readableTime(comment.createdAt))}</time></header>
       ${comment.bodyHtml ? `<div class="td-rich-content td-comment-content">${comment.bodyHtml}</div>` : comment.body ? `<p>${linkedText(comment.body)}</p>` : ''}${commentImage(comment, taskId)}
+      ${attachmentList(comment.attachments, taskId, comment.id)}
       ${canReply ? `<button type="button" class="td-text-btn td-reply-btn" data-act="reply" data-id="${esc(comment.id)}">ตอบกลับ</button>` : ''}</article>`);
     const replies = byParent.get(comment.id) || [];
     for (let i = replies.length - 1; i >= 0; i--) pending.push({ comment: replies[i], depth: depth + 1 });
@@ -189,6 +192,8 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   bindImagePreviews(dialog);
   const commentPreview = dialogPreviewUrl(dialog);
   let selectedImage: File | null = null;
+  let commentFiles: File[] = [];
+  let taskFileDraft: File[] = [];
   let descriptionEditor: ReturnType<typeof createDescriptionEditor> | undefined;
   let commentEditor: ReturnType<typeof createDescriptionEditor> | undefined;
   let retryEditor: HTMLFieldSetElement | null = null;
@@ -203,6 +208,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   const protectedId = () => mode === 'create' ? defaults.parentId : taskId;
   const creatingInProject = () => mode === 'create' && Boolean(defaults.projectId);
   const endpoint = () => `/api/tasks/${encodeURIComponent(taskId)}`;
+  const canUploadFiles = () => !ctx.getState().user.demo && task.canEdit !== false;
   const current = () => activeDialog === dialog && dialog.isConnected && dialog.open;
   const $ = <T extends HTMLElement = HTMLElement>(selector: string) => dialog.querySelector<T>(selector);
 
@@ -309,6 +315,8 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     commentDraft = '';
     commentDraftHtml = '';
     selectedImage = null;
+    commentFiles = [];
+    taskFileDraft = [];
     replyId = null;
     initialActivityId = undefined;
     authorizedId = null;
@@ -335,7 +343,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       ctx.notify(loadError);
     }
     if (opening) render();
-    else if (mode === 'detail') { renderActivity(); renderChecklist(); }
+    else if (mode === 'detail') { renderActivity(); renderChecklist(); renderTaskAttachments(); }
     if (!loadError && initialActivityId) {
       const item = $(`[data-task-activity="${CSS.escape(initialActivityId)}"]`);
       initialActivityId = undefined;
@@ -410,6 +418,47 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     if (section) section.innerHTML = checklistBody();
   }
 
+  function taskAttachmentsBody() {
+    const files = details?.attachments ?? [];
+    if (!files.length && !canUploadFiles()) return '';
+    return `<div class="td-section-head"><h3>ไฟล์แนบของงาน</h3>
+      ${canUploadFiles() ? `${action('attach-task-files', 'แนบไฟล์', 'folder-open', 'td-btn-secondary', 'aria-label="แนบไฟล์ในรายละเอียดงาน"')}<input type="file" name="task-files" multiple hidden>` : ''}</div>
+      ${attachmentList(files, taskId, undefined, canUploadFiles()) || '<p class="td-empty-mini">ยังไม่มีไฟล์แนบ</p>'}`;
+  }
+
+  function renderTaskAttachments() {
+    const section = $('[data-task-files-panel]');
+    if (section) section.innerHTML = taskAttachmentsBody();
+  }
+
+  async function uploadTaskFiles(files: File[]) {
+    if (busy || !canUploadFiles()) return;
+    setBusy(true, 'กำลังแนบไฟล์ในงาน…');
+    try {
+      await api(`${endpoint()}/files`, 'POST', fileUploadForm(files));
+      if (current()) {
+        await loadDetail();
+        ctx.notify('แนบไฟล์ในงานแล้ว');
+      }
+    } catch (error) { handleError(error); }
+    finally { setBusy(false); }
+  }
+
+  async function deleteTaskFile(fileId: string) {
+    const file = details?.attachments?.find(item => item.id === fileId);
+    if (!file || !canUploadFiles()) return;
+    const confirmed = await confirmAction(`ลบไฟล์ “${file.name}” ออกจากงานนี้หรือไม่?`, {
+      title: 'ลบไฟล์แนบ', confirmLabel: 'ลบไฟล์', destructive: true,
+    });
+    if (!confirmed || !current() || busy || mode !== 'detail') return;
+    setBusy(true, 'กำลังลบไฟล์แนบ…');
+    try {
+      await api(`${endpoint()}/files/${encodeURIComponent(file.id)}`, 'DELETE');
+      if (current()) await loadDetail();
+    } catch (error) { handleError(error); }
+    finally { setBusy(false); }
+  }
+
   async function saveChecklist(change: {action:'add';title:string} | {action:'toggle';itemId:string;done:boolean} | {action:'remove';itemId:string}) {
     if (busy || !details || task.canEdit === false) return;
     setBusy(true);
@@ -452,6 +501,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       ${compact ? feedbackBlock(details?.reviewFeedback) : workflowPanel()}
       ${meta ? `<dl class="td-meta">${meta}</dl>` : ''}
       ${task.descriptionHtml || task.description || !compact ? `<section class="td-section"><h3>รายละเอียด</h3>${task.descriptionHtml ? `<div class="td-rich-content">${task.descriptionHtml}</div>` : task.description ? `<p class="td-prose">${linkedText(task.description)}</p>` : '<p class="td-empty-mini">ยังไม่มีรายละเอียด</p>'}</section>` : ''}
+      <section class="td-section td-task-attachments" data-task-files-panel>${taskAttachmentsBody()}</section>
       ${subtasks(state)}
       ${compact ? `<section class="td-section td-checklist" aria-labelledby="td-checklist-title">${checklistBody()}</section>` : ''}
       <section class="td-section td-activity"><div class="td-tabbar" aria-label="กิจกรรมของงาน">${['comments', 'history'].map(item => `<button type="button" data-act="tab" data-tab="${item}" aria-pressed="${tab === item}">${icon(item === 'comments' ? 'message-square' : 'history', 16)}${item === 'comments' ? 'ความคิดเห็น' : 'ประวัติ'}</button>`).join('')}</div><div class="td-activity-panel"></div></section>`;
@@ -525,22 +575,34 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         <span class="td-sr" id="td-comment-label">ความคิดเห็น</span>
         <div class="td-description-editor td-comment-editor" data-comment-editor aria-busy="true">${contentSkeleton('กำลังเตรียมตัวแก้ไขความคิดเห็น…', 'form')}</div>
         <div class="td-compose-actions">
-          ${action('attach-image', 'แนบรูป', 'plus', 'td-btn-secondary', 'aria-describedby="td-image-help"')}
-          <input name="image" type="file" accept="${imageTypes.join(',')}" hidden>
+          <div class="td-attach-actions">
+            ${action('attach-image', 'แนบรูป', 'plus', 'td-btn-secondary', 'aria-describedby="td-image-help"')}
+            <input name="image" type="file" accept="${imageTypes.join(',')}" hidden>
+            ${canUploadFiles() ? `${action('attach-comment-files', 'แนบไฟล์', 'folder-open', 'td-btn-secondary', 'aria-label="แนบไฟล์ในความคิดเห็น" aria-describedby="td-image-help"')}
+              <input name="comment-files" type="file" multiple hidden>` : ''}
+          </div>
           <button type="submit" class="td-btn td-btn-primary" disabled>${icon('send', 14)} <span>ส่งความคิดเห็น</span></button>
         </div>
-        <small id="td-image-help">JPG, PNG, GIF หรือ WebP · ไม่เกิน 20 MB · ระบบปรับขนาดรูปเล็กให้ · ผู้ที่มีลิงก์รูปเปิดดูได้</small>
+        <small id="td-image-help">${canUploadFiles() ? 'แนบได้สูงสุด 10 ไฟล์ รวมกันไม่เกิน 20 MB · ' : 'รูปไม่เกิน 20 MB · '}รูป JPG, PNG, GIF หรือ WebP เปิดได้ด้วยลิงก์รูป</small>
         <div class="td-image-selection" aria-live="polite"></div>
+        <div data-comment-file-draft aria-live="polite"></div>
       </form>`}`;
-    showSelectedImage();
+    renderCommentFileDraft();
     void mountCommentEditor(focusComment);
   }
 
-  function showSelectedImage() {
+  function renderCommentFileDraft() {
     const url = commentPreview(selectedImage ?? undefined);
     const selection = $('.td-image-selection');
     if (selection) selection.innerHTML = selectedImage
       ? `<img class="entity-image-preview" src="${esc(url)}" alt="ตัวอย่างรูปแนบ"><span>${esc(selectedImage.name)}</span>${action('remove-image', 'เอารูปออก', 'x', 'td-btn-plain')}` : '';
+    const list = $('[data-comment-file-draft]');
+    if (list) list.innerHTML = attachmentDraftList(commentFiles,'comment');
+  }
+
+  function renderTaskFileDraft() {
+    const list = $('[data-task-file-draft]');
+    if (list) list.innerHTML = attachmentDraftList(taskFileDraft,'task');
   }
 
   function assigneeOptions(state:AppState, projectId:string | null, selected:string[]) {
@@ -570,6 +632,12 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
           <div role="status"><span class="skeleton-status">กำลังเตรียมตัวแก้ไขรายละเอียด…</span><span class="skeleton skeleton-block" aria-hidden="true"></span></div>
         </div>
       </div>
+      ${canUploadFiles() ? `<fieldset class="td-task-file-editor td-wide"><legend>ไฟล์แนบของงาน</legend>
+        ${task.id ? attachmentList(details?.attachments, task.id) : ''}
+        <div class="td-attach-actions">${action('attach-task-files', 'แนบไฟล์', 'folder-open', 'td-btn-secondary', 'aria-describedby="td-task-file-help"')}<input type="file" name="task-files" multiple hidden>
+        <small id="td-task-file-help">สูงสุด 10 ไฟล์ รวมไม่เกิน 20 MB ต่อครั้ง</small></div>
+        <div data-task-file-draft aria-live="polite">${attachmentDraftList(taskFileDraft,'task')}</div>
+      </fieldset>` : ''}
       ${imageEditor('รูปปกงาน',task.id ? entityImageSrc('tasks',task.id,task.imageUrl) : '')}
       ${task.shared || inheritsPlan ? '' : `<label class="td-field"><span>โปรเจกต์</span><select name="projectId"><option value="">ไม่ระบุโปรเจกต์</option>${projects.map(project => `<option value="${esc(project.id)}"${project.id === task.projectId ? ' selected' : ''}>${esc(project.name)}</option>`).join('')}</select></label>`}
       ${inheritsPlan ? '' : workflowEditor(task, mode === 'create' || task.canEditWorkflow)}
@@ -686,7 +754,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     if (mode === 'cover-retry') void finishCover();
     else if (mode === 'create' && task?.parentId) resetDetail(task.parentId);
     else if (mode === 'create') dismiss();
-    else { mode = 'detail'; render(); }
+    else { taskFileDraft = []; mode = 'detail'; render(); }
   }
 
   dialog.addEventListener('cancel', event => {
@@ -730,11 +798,32 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     }
     if (picker instanceof HTMLInputElement && picker.name === 'image') {
       const file = picker.files?.[0];
-      const error = file ? checkImage(file) : '';
-      selectedImage = error ? null : file ?? null;
-      if (error) picker.value = '';
-      if (error) ctx.notify(error);
-      showSelectedImage();
+      picker.value = '';
+      if (!file) return;
+      const error = checkImage(file) || attachmentSelectionError([file,...commentFiles])?.message;
+      if (error) { ctx.notify(error); return; }
+      selectedImage = file;
+      renderCommentFileDraft();
+      return;
+    }
+    if (picker instanceof HTMLInputElement && ['task-files','comment-files'].includes(picker.name)) {
+      const files = [...(picker.files ?? [])];
+      picker.value = '';
+      if (!files.length) return;
+      const inComment = picker.name === 'comment-files';
+      const draft = inComment ? commentFiles : taskFileDraft;
+      const next = [...draft,...files];
+      const problem = attachmentSelectionError(inComment && selectedImage ? [selectedImage,...next] : next);
+      if (problem) { ctx.notify(problem.message); return; }
+      if (inComment) {
+        commentFiles = next;
+        renderCommentFileDraft();
+      } else if (mode === 'detail') {
+        void uploadTaskFiles(files);
+      } else {
+        taskFileDraft = next;
+        renderTaskFileDraft();
+      }
       return;
     }
     handlePlanFieldChange(event);
@@ -775,10 +864,22 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       case 'open': resetDetail(button.dataset.id); break;
       case 'tab': tab = button.dataset.tab; renderActivity(); break;
       case 'attach-image': $('input[name="image"]').click(); break;
+      case 'attach-task-files': $('input[name="task-files"]')?.click(); break;
+      case 'attach-comment-files': $('input[name="comment-files"]')?.click(); break;
+      case 'delete-task-file': await deleteTaskFile(button.dataset.id); break;
+      case 'remove-file-draft': {
+        const inComment = button.dataset.scope === 'comment';
+        const draft = inComment ? commentFiles : taskFileDraft;
+        draft.splice(Number(button.dataset.index),1);
+        if (inComment) renderCommentFileDraft();
+        else renderTaskFileDraft();
+        $(`[data-act="attach-${inComment ? 'comment' : 'task'}-files"]`)?.focus({preventScroll:true});
+        break;
+      }
       case 'remove-image':
         selectedImage = null;
         $<HTMLInputElement>('input[name="image"]').value = '';
-        showSelectedImage();
+        renderCommentFileDraft();
         $('[data-act="attach-image"]').focus();
         break;
       case 'reply':
@@ -855,23 +956,23 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       const rich = commentEditor?.content();
       const body = (rich?.text ?? String(data.get('body') || '')).trim();
       const bodyHtml = rich && !rich.empty ? rich.html : undefined;
-      if (!body && !bodyHtml && !selectedImage) { $('#td-comment')?.focus(); ctx.notify('กรุณาเขียนความคิดเห็นหรือแนบรูปก่อนส่ง'); return; }
-      setBusy(true, selectedImage ? 'กำลังส่งรูป…' : 'กำลังส่งความคิดเห็น…');
+      const hasAttachments = Boolean(selectedImage || commentFiles.length);
+      if (!body && !bodyHtml && !hasAttachments) { $('#td-comment')?.focus(); ctx.notify('กรุณาเขียนความคิดเห็นหรือแนบไฟล์ก่อนส่ง'); return; }
+      setBusy(true, hasAttachments ? 'กำลังส่งความคิดเห็นและไฟล์แนบ…' : 'กำลังส่งความคิดเห็น…');
       try {
-        if (selectedImage) {
-          const error = await checkImage(selectedImage);
-          if (error) { ctx.notify(error); return; }
-          if (!current()) return;
-          data.set('body', body);
-          if (bodyHtml) data.set('bodyHtml', bodyHtml);
-          data.set('image', selectedImage);
-          if (replyId) data.set('parentId', replyId);
-          await api(`${endpoint()}/comments`, 'POST', data);
+        if (hasAttachments) {
+          const upload = fileUploadForm(commentFiles);
+          upload.set('body', body);
+          if (bodyHtml) upload.set('bodyHtml', bodyHtml);
+          if (selectedImage) upload.set('image', selectedImage);
+          if (replyId) upload.set('parentId', replyId);
+          await api(`${endpoint()}/comments`, 'POST', upload);
         } else {
           await api(`${endpoint()}/comments`, 'POST', { body, ...(bodyHtml ? {bodyHtml} : {}), parentId: replyId });
         }
         commentDraft = ''; commentDraftHtml = ''; replyId = null;
         selectedImage = null;
+        commentFiles = [];
         await synchronizeAfterSave(() => { ctx.notify('ส่งความคิดเห็นแล้ว'); });
         if (current()) await loadDetail();
       } catch (error) {
@@ -919,12 +1020,16 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       const parentId = base.parentId;
       let savedId = taskId;
       if (mode === 'create') {
-        const result = await api('/api/tasks', 'POST', { ...edit, ...(!base.shared ? {workspaceId:base.workspaceId} : {}), parentId: base.parentId, folderId:defaults.folderId });
+        const settings = { ...edit, ...(!base.shared ? {workspaceId:base.workspaceId} : {}), parentId: base.parentId, folderId:defaults.folderId };
+        const result = await api('/api/tasks', 'POST', taskUploadPayload(settings, taskFileDraft));
         savedId = result.id;
       } else {
         const changes = Object.fromEntries(Object.entries(edit).filter(([key, value]) => key === 'assigneeIds' ? JSON.stringify(value) !== JSON.stringify([...base.assigneeIds].sort()) : value !== base[key]));
-        if (Object.keys(changes).length) await api(endpoint(), 'PATCH', { ...changes, version: base.version });
+        if (Object.keys(changes).length || taskFileDraft.length) {
+          await api(endpoint(), 'PATCH', taskUploadPayload({ ...changes, version: base.version }, taskFileDraft));
+        }
       }
+      taskFileDraft = [];
       if (file || remove) {
         if (!current()) return;
         try { await saveEntityImage('tasks',savedId,editor); }

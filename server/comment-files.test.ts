@@ -142,3 +142,109 @@ test('private comment images follow task access, trash, and transaction outcomes
   assert.equal(await store.db.collection('comment_images').countDocuments(),1);
   assert.equal(await store.db.collection('comments').countDocuments(),1);
 });
+
+test('task and comment files are atomic, downloadable only with current task access, and removed with their workspace', async t => {
+  const store = await testStore(t);
+  const service: ImageService = {
+    async uploadImage() { throw new Error('Document uploads must not use the public image provider'); },
+    async readImage() { throw new Error('Document downloads must not use the image provider'); },
+    async deleteImage() { throw new Error('Document deletion must not use the image provider'); },
+  };
+  const server = makeServer(store,service);
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(() => new Promise<void>(done => server.close(() => done())));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const origin = 'http://127.0.0.1:' + address.port;
+
+  function client() {
+    let cookie = '';
+    async function send(path:string,method='GET',body?:FormData | object) {
+      const headers = new Headers({cookie});
+      const multipart = body instanceof FormData;
+      if (body && !multipart) headers.set('Content-Type','application/json');
+      const response = await fetch(origin + path,{method,headers,body:multipart ? body : JSON.stringify(body)});
+      const newCookie = response.headers.get('set-cookie');
+      if (newCookie) cookie = newCookie.split(';')[0];
+      return response;
+    }
+    async function json(path:string,method='GET',body?:FormData | object,status=200) {
+      const response = await send(path,method,body);
+      const payload = await response.json();
+      assert.equal(response.status,status,JSON.stringify(payload));
+      return payload;
+    }
+    const register = (email:string) => json('/api/register','POST',{name:'บัญชีทดสอบ',email,password:'test-pass-123'});
+    return {send,json,register};
+  }
+  const form = (files:File[],task?:object) => {
+    const body = new FormData();
+    for (const file of files) body.append('files',file);
+    if (task) body.set('task',JSON.stringify(task));
+    return body;
+  };
+  const owner = client(), member = client(), guest = client(), anonymous = client();
+  await owner.register('files-owner@example.test');
+  await member.register('files-member@example.test');
+  await guest.register('files-guest@example.test');
+  const group = await owner.json('/api/workspaces','POST',{name:'ทีมเอกสาร',type:'group'},201);
+  const {token} = await owner.json(`/api/workspaces/${group.id}/invites`,'POST');
+  await member.json('/api/join','POST',{token});
+  const doc = new File(['เอกสารทดสอบ'],'รายละเอียดงาน.docx');
+  const attachmentBytes = Buffer.alloc(1024 * 1024 + 17, 65);
+  attachmentBytes[attachmentBytes.length - 1] = 33;
+  const sheet = new File([attachmentBytes],'บัญชี (ทดสอบ).xlsx');
+  const {id} = await owner.json('/api/tasks','POST',form([doc,sheet],{workspaceId:group.id,title:'งานที่มีเอกสาร'}),201);
+  const path = '/api/tasks/' + id;
+  const initial = await member.json(path);
+  assert.deepEqual(initial.attachments.map(file=>file.name),[doc.name,sheet.name]);
+  const [first,second] = initial.attachments;
+  const download = await member.send(second.url);
+  assert.equal(download.status,200);
+  assert.equal(download.headers.get('content-type'),'application/octet-stream');
+  assert.match(download.headers.get('content-disposition'),/attachment;.*filename\*=UTF-8''%E0/);
+  assert.match(download.headers.get('cache-control'),/no-store/);
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()),attachmentBytes);
+  assert.equal((await anonymous.send(second.url)).status,401);
+  assert.equal((await guest.send(second.url)).status,404);
+  assert.equal((await guest.send(path+'/files','POST',form([doc]))).status,404);
+
+  const version = (await owner.json('/api/state')).tasks.find(task=>task.id===id).version;
+  await owner.json(path,'PATCH',form([doc],{version:version+1,title:'ต้องไม่ถูกบันทึก'}),409);
+  assert.equal(await store.db.collection('attachments').countDocuments(),2);
+  await owner.json(path,'PATCH',form([new File(['ข้อมูล'],'เพิ่มจากหน้าแก้ไข.txt')],{version,title:'อัปเดตงาน'}));
+  assert.equal((await owner.json(path)).attachments.length,3);
+  await member.json(path+'/files','POST',form([new File(['ZIP'],'เอกสารเพิ่ม.zip')]),201);
+  assert.equal((await owner.json(path)).attachments.length,4);
+  const comment = await member.json(path+'/comments','POST',form([new File(['PDF'],'แนบในความคิดเห็น.pdf')]),201);
+  const detail = await owner.json(path);
+  const commentFile = detail.comments.find(item=>item.id===comment.id).attachments[0];
+  assert.equal(detail.attachments.length,4);
+  assert.equal((await member.send(commentFile.url)).status,200);
+  assert.equal((await member.send(path+'/files/'+commentFile.id)).status,404);
+  await owner.json(path+'/files/'+commentFile.id,'DELETE',undefined,404);
+  await member.json(path+'/files','POST',form(Array.from({length:11},()=>doc)),400);
+
+  const {link} = await owner.json(path+'/shares','POST',{email:'files-guest@example.test',role:'view',delivery:'link'});
+  await guest.json('/api/task-shares/accept','POST',{token:link.split('=')[1]});
+  assert.equal((await guest.send(first.url)).status,200);
+  assert.equal((await guest.send(commentFile.url)).status,200);
+  assert.equal((await guest.send(path+'/files','POST',form([doc]))).status,403);
+  const {shares:[share]} = await owner.json(path+'/shares');
+  await owner.json(path+'/shares/'+share.id,'DELETE',{});
+  assert.equal((await guest.send(first.url)).status,404);
+
+  const latest = (await owner.json('/api/state')).tasks.find(task=>task.id===id).version;
+  await owner.json(path,'DELETE',{version:latest});
+  assert.equal((await owner.send(second.url)).status,404);
+  const trashed = (await owner.json('/api/state')).trash.find(task=>task.id===id);
+  await owner.json(path+'/restore','POST',{version:trashed.version});
+  assert.equal((await member.send(second.url)).status,200);
+  await owner.json(first.url,'DELETE');
+  assert.equal((await member.send(first.url)).status,404);
+  assert.equal(await store.db.collection('attachment_chunks').countDocuments({fileId:first.id}),0);
+  await owner.json(`/api/workspaces/${group.id}`,'DELETE');
+  assert.equal(await store.db.collection('attachments').countDocuments({taskId:id}),0);
+  assert.equal(await store.db.collection('attachment_chunks').countDocuments({taskId:id}),0);
+});
