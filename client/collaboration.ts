@@ -88,7 +88,8 @@ export function renderCollaborationQueue(queue: CollaborationQueue | null, faile
   if (!queue) return error;
   const receivedIds = new Set(queue.received.map(invite => invite.id));
   const review = queue.review.filter(invite => !receivedIds.has(invite.id));
-  const sent = queue.sent.filter(invite => !receivedIds.has(invite.id) && !review.some(item => item.id === invite.id));
+  const visibleIds = new Set([...receivedIds, ...review.map(invite => invite.id)]);
+  const sent = queue.sent.filter(invite => !visibleIds.has(invite.id));
   const pending = review.filter(invite => invite.status !== 'accepted');
   const active = review.filter(invite => invite.status === 'accepted');
   const list = (entries: CollaborationEntry[], name: 'received' | 'review' | 'sent') =>

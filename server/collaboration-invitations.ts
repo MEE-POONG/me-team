@@ -374,9 +374,10 @@ async function applyInvitation(store:Store, invite:CollaborationInvitation, scop
   }
   if (scope.scopeType === 'project' && project && invite.requiresMembership && invite.role !== 'helper') {
     const additions:Record<string,string> = {memberIds:actor.id};
-    if (invite.role === 'responsible') additions.assigneeIds = actor.id;
     if (invite.role === 'manager') additions.managerIds = actor.id;
-    await rows(store,'projects').updateOne({_id:project._id},{$addToSet:additions},options);
+    const responsibilities = invite.role === 'responsible'
+      ? {$set:{assigneeIds:[...new Set([...(project.assigneeIds ?? []),actor.id])].sort()}} : {};
+    await rows(store,'projects').updateOne({_id:project._id},{$addToSet:additions,...responsibilities},options);
     applied.projectMember = !project.memberIds?.includes(actor.id);
     applied.projectResponsible = invite.role === 'responsible' && !project.assigneeIds?.includes(actor.id);
     applied.projectManager = invite.role === 'manager' && !project.managerIds?.includes(actor.id);
