@@ -28,12 +28,16 @@ async function fixture(t, getShareMail?:()=>TaskShareMail | null) {
   const origin = 'http://127.0.0.1:' + address.port;
   return () => {
     let cookie = '';
-    async function call(method:string, path:string, body?:unknown, expected = 200) {
+    async function request(method:string, path:string, body?:unknown, headers:Record<string,string> = {}) {
       const res = await fetch(origin + '/api/' + path, {
-        method, headers:{'Content-Type':'application/json', Cookie:cookie}, body:body === undefined ? undefined : JSON.stringify(body)
+        method, headers:{'Content-Type':'application/json',Cookie:cookie,...headers}, body:body === undefined ? undefined : JSON.stringify(body)
       });
       const setCookie = res.headers.get('set-cookie');
       if (setCookie) cookie = setCookie.split(';')[0];
+      return res;
+    }
+    async function call(method:string, path:string, body?:unknown, expected = 200) {
+      const res = await request(method,path,body);
       const data = await res.json();
       assert.equal(res.status, expected, method + ' ' + path + ': ' + JSON.stringify(data));
       return data;
@@ -62,9 +66,56 @@ async function fixture(t, getShareMail?:()=>TaskShareMail | null) {
       if (verified) await rows(store,'users').updateOne({_id:account.id},{$set:{emailVerifiedAt:Date.now()}});
       return account;
     }
-    return {store, call, advance, acceptCollaboration, state:() => call('GET','state'), register};
+    return {store, request, call, advance, acceptCollaboration, state:() => call('GET','state'), register};
   };
 }
+
+test('project summaries respect membership, revalidate card updates and isolate personal folders', async t => {
+  const client = await fixture(t);
+  const owner = client(), member = client(), visitor = client();
+  await owner.register('board-owner@example.test');
+  const memberAccount = await member.register('board-member@example.test');
+  await visitor.register('board-visitor@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{name:'ทีม',type:'group'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`,{});
+  await member.call('POST','join',{token});
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์ที่เปิด'},201);
+  const {id:other} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์อื่น'},201);
+  const {id:task} = await owner.call('POST','tasks',{workspaceId,projectId,title:'การ์ดงาน',descriptionHtml:'<p><strong>เนื้อหา</strong></p>'},201);
+  const {id:outside} = await owner.call('POST','tasks',{workspaceId,projectId:other,title:'งานที่อยู่นอกบอร์ด'},201);
+  const {id:folder} = await member.call('POST','task-folders',{name:'โฟลเดอร์ส่วนตัว'});
+  await member.call('PATCH',`tasks/${task}/folder`,{folderId:folder});
+  const path = `state?view=summary&deferInvites=1&projectId=${projectId}`;
+  const initial = await member.request('GET',path);
+  assert.equal(initial.status,200);
+  const tag = initial.headers.get('etag');
+  assert.ok(tag);
+  const snapshot = await initial.json();
+  assert.deepEqual(snapshot.tasks.map(task => task.id),[task]);
+  assert.equal(snapshot.tasks[0].description,'เนื้อหา');
+  assert.equal(snapshot.tasks[0].descriptionHtml,undefined);
+  assert.equal(snapshot.taskFolderIds[task],folder);
+  assert.equal(snapshot.projects.find(project => project.id === projectId).canCreateTask,false);
+  assert.equal((await owner.call('GET',path)).taskFolderIds[task],undefined);
+  assert.match((await member.call('GET',`tasks/${task}`)).descriptionHtml,/<strong>/);
+  assert.equal((await visitor.request('GET',path,undefined,{'If-None-Match':tag})).status,404);
+  const conditional = () => member.request('GET',path,undefined,{'If-None-Match':tag});
+  assert.equal((await conditional()).status,304);
+  await owner.call('PATCH',`tasks/${outside}`,{version:1,title:'แก้ในโปรเจกต์อื่น'});
+  assert.equal((await conditional()).status,304);
+
+  await owner.call('POST',`tasks/${task}/comments`,{body:'ความคิดเห็นแรก'},201);
+  const changed = await conditional();
+  assert.equal(changed.status,200);
+  assert.equal((await changed.json()).tasks[0].commentCount,1);
+  await member.call('DELETE',`task-folders/${folder}`);
+  assert.deepEqual((await member.call('GET',path)).taskFolderIds,{});
+
+  await owner.call('POST',`workspaces/${workspaceId}/remove-member`,{userId:memberAccount.id});
+  assert.equal((await conditional()).status,404);
+  await member.call('GET',`tasks/${task}`,undefined,404);
+  assert.ok(!(await member.state()).tasks.some(item => item.id === task));
+});
 
 test('team consent, independent collaboration responsibilities, and scope are enforced through normal API routes', async t => {
   const client = await fixture(t);

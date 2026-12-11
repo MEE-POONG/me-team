@@ -6,7 +6,7 @@ import { memberProfile, profilePath } from './profile';
 import { taskBoardColumn, taskBoardColumnIds } from '../shared/task-board';
 import { billingMarkup, bindBillingPanel, type BillingReturn } from './billing';
 import { notificationCategories } from './notifications';
-import { notificationPreferences } from '../shared/notifications';
+import { notificationPreferences, type NotificationFeed } from '../shared/notifications';
 import { canCreateWorkspaceProject } from '../shared/workspace-permissions';
 import { themeName } from './theme-editor';
 import { openCollaborationInvite } from './collaboration';
@@ -279,12 +279,14 @@ function findOwnedProject(projectId?: string | null): Project | undefined {
   return context.workspace()?.role === 'owner' ? findWorkspaceProject(projectId) : undefined;
 }
 
-function projectDelete(projectId?: string | null) {
+type ProjectDeleteCounts = {active:number;trash:number};
+
+function projectDelete(projectId?: string | null, counts?: ProjectDeleteCounts) {
   const project = findOwnedProject(projectId ?? context.ui.projectId);
   if (!project) return;
   const state = context.state();
-  const activeCount = state.tasks.filter(t => t.workspaceId === project.workspaceId && t.projectId === project.id).length;
-  const trashCount = state.trash.filter(t => t.workspaceId === project.workspaceId && t.projectId === project.id).length;
+  const activeCount = counts?.active ?? state.tasks.filter(t => t.workspaceId === project.workspaceId && t.projectId === project.id).length;
+  const trashCount = counts?.trash ?? state.trash.filter(t => t.workspaceId === project.workspaceId && t.projectId === project.id).length;
   const note = activeCount
     ? `งานทั้งหมด ${activeCount} รายการในโปรเจกต์นี้จะไม่ถูกลบ และจะย้ายกลับไปอยู่ในรายการงานรวมของพื้นที่ทำงาน`
     : 'โปรเจกต์นี้จะถูกลบออกจากพื้นที่ทำงานทันที และไม่สามารถกู้คืนได้';
@@ -378,7 +380,7 @@ function panel(type, returned?: BillingReturn, projectWorkspaceId?: string) {
   if (type === 'join') return content('ใช้รหัสเชิญ', `<form data-form="join">${input('รหัสเชิญ', 'token', 'required maxlength="128" spellcheck="false" autocomplete="off" autofocus')}${footer('เข้าร่วม')}</form>`);
   if (type === 'filters') return content('ตัวกรองงาน', `<form data-form="filters"><label class="field">สถานะ<select name="status">${options({ '': 'ทุกสถานะ', ...statusLabel }, ui.status)}</select></label><label class="field">ความสำคัญ<select name="priority">${options({ '': 'ทุกระดับ', ...priorityLabel }, ui.priority)}</select></label><div class="form-footer"><button type="button" class="secondary" data-clear>ล้างตัวกรอง</button><button class="primary" type="submit">แสดงงาน</button></div></form>`);
 }
-export function showDialog(type, itemId?: string, returned?: BillingReturn) {
+export function showDialog(type, itemId?: string, returned?: BillingReturn, counts?: ProjectDeleteCounts) {
   const columnAction = ['task-board-column-rename', 'task-board-column-delete', 'task-board-column-move'].includes(type);
   if (!columnAction && !['account', 'settings', 'billing', 'feedback', 'workspaces', 'workspace', 'team', 'team-settings', 'project', 'project-choose-workspace', 'project-plan', 'project-delete', 'join', 'filters', 'members', 'task-folder-create', 'task-folder-move', 'task-folder-manage', 'task-project-move', 'task-delete', 'task-board-card-move'].includes(type)) return;
   if (type === 'project-choose-workspace' && !context.state().workspaces.some(isProjectDestination)) return;
@@ -490,7 +492,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
       <label class="field">โฟลเดอร์<select name="folderId" autofocus>${options(destinations, selected)}</select></label>${footer('บันทึก')}
     </form>`);
   } else if (type === 'project-delete' && targetProject) {
-    projectDelete(targetProject.id);
+    projectDelete(targetProject.id,counts);
   } else panel(type, returned);
   el.setAttribute('aria-label', el.querySelector('h2').textContent);
   bindImagePreviews(el);
@@ -578,8 +580,10 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
         el.dataset.saving = '1';
         setLoadingNotice(el, 'กำลังบันทึกการตั้งค่า…');
         try {
-          await api('/api/notifications', 'PATCH', { preference, enabled: b.getAttribute('aria-checked') !== 'true' });
-          await context.refresh();
+          const accountId = context.state().user.id;
+          const feed = await api<NotificationFeed>('/api/notifications', 'PATCH', { preference, enabled: b.getAttribute('aria-checked') !== 'true' });
+          if (context.state()?.user.id !== accountId) return;
+          context.updateNotifications(feed);
           if (el.open) {
             settings();
             el.querySelector<HTMLElement>(`[data-alert-setting="${preference}"]`)?.focus({ preventScroll: true });

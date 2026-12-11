@@ -3,6 +3,7 @@
 import { useEffect, useRef } from 'react';
 import { showNotice } from '../client/notice';
 import { readWorkspaceData } from '../client/workspace-state';
+import { parseWorkspaceRoute } from '../shared/routes';
 
 function WorkspaceSkeleton({ profile }: { profile: boolean }) {
   return <main className="workspace-skeleton" role="status">
@@ -55,11 +56,10 @@ export default function Workspace({ profile = false }: { profile?: boolean }) {
   useEffect(() => {
     const controller = new AbortController();
     const params = new URLSearchParams(location.search);
+    const route = parseWorkspaceRoute(location.pathname);
     const initialRead = !location.hash && !params.has('auth') && params.get('forgot') !== '1'
-      ? readWorkspaceData(null, controller.signal)
+      ? readWorkspaceData(route?.page === 'project' ? route.projectId : null, controller.signal)
       : undefined;
-    // The request may finish before the workspace module is ready to handle an error.
-    void initialRead?.catch(() => {});
     let active = true;
     let unmount: (() => void) | undefined;
     import('../client/workspace').then(({mountWorkspace}) => {

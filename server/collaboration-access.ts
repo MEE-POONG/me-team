@@ -97,10 +97,10 @@ export async function hasCollaborationTaskGrant(store: Store, userId: string, ta
   return await collaborationTaskGrant(store, userId, task, member, requiresDescendants) === 'edit';
 }
 
-export async function collaborationGrantScopes(store: Store, userId: string, memberWorkspaceIds: string[]) {
+export async function collaborationGrantScopes(store: Store, userId: string, memberWorkspaceIds: string[], project?: {workspaceId:string;projectId:string}) {
   const projectGrants = new Map<string, { workspaceId: string; access: CollaborationAccess }>();
   const taskGrants = new Map<string, CollaborationAccess>();
-  const grants = (await acceptedGrants(store, userId)).filter(grant => appliesToMember(grant, memberWorkspaceIds.includes(grant.workspaceId)));
+  const grants = (await acceptedGrants(store, userId, project)).filter(grant => appliesToMember(grant, memberWorkspaceIds.includes(grant.workspaceId)));
   if (!grants.length) return { projectGrants, taskGrants };
   const options = { session: store.session };
   const workspaceIds = await rows(store, 'workspaces').distinct('_id', {
