@@ -10,6 +10,7 @@ import type { AppState, Task, TaskContext } from './types';
 import type { Status, Workflow } from '../shared/workflow';
 import { attachmentSelectionError } from '../shared/attachments';
 import { attachmentDraftList, attachmentList, fileUploadForm, taskUploadPayload, type ListedAttachment } from './task-attachments';
+import { openAttachmentPreview } from './attachment-preview';
 
 type TaskDefaults = Partial<Pick<Task, 'workspaceId' | 'projectId' | 'parentId' | 'title' | 'priority' | 'assigneeIds' | 'startDate' | 'dueDate'>> & {
   folderId?:string; activity?: { tab:'comments' | 'history'; id:string };
@@ -203,6 +204,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   let loadError = '';
   let authorizedId = null;
   let closeShares: (() => void) | undefined;
+  let closePreview: (() => void) | undefined;
   const accountId = ctx.getState().user?.id;
   const originalWorkspaceId = initial.workspaceId || ctx.getWorkspaceId();
   const protectedId = () => mode === 'create' ? defaults.parentId : taskId;
@@ -214,6 +216,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
 
   function closeForAccessChange() {
     closeShares?.();
+    closePreview?.();
     destroyDescriptionEditor();
     destroyCommentEditor();
     loadEpoch++;
@@ -677,6 +680,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   }
 
   function render() {
+    closePreview?.();
     destroyDescriptionEditor();
     destroyCommentEditor();
     dialog.toggleAttribute('data-fullscreen', fullScreen && mode !== 'delete');
@@ -769,6 +773,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   });
   dialog.addEventListener('close', () => {
     closeShares?.();
+    closePreview?.();
     destroyDescriptionEditor();
     destroyCommentEditor();
     loadEpoch++;
@@ -866,6 +871,19 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       case 'attach-image': $('input[name="image"]').click(); break;
       case 'attach-task-files': $('input[name="task-files"]')?.click(); break;
       case 'attach-comment-files': $('input[name="comment-files"]')?.click(); break;
+      case 'preview-file': {
+        const comment = button.dataset.commentId;
+        const files = comment ? details?.comments.find(item => item.id === comment)?.attachments : details?.attachments;
+        const file = files?.find(item => item.id === button.dataset.id);
+        if (file) closePreview = openAttachmentPreview(file);
+        break;
+      }
+      case 'preview-file-draft': {
+        const files = button.dataset.scope === 'comment' ? commentFiles : taskFileDraft;
+        const file = files[Number(button.dataset.index)];
+        if (file) closePreview = openAttachmentPreview(file);
+        break;
+      }
       case 'delete-task-file': await deleteTaskFile(button.dataset.id); break;
       case 'remove-file-draft': {
         const inComment = button.dataset.scope === 'comment';
