@@ -6,7 +6,7 @@ import { openProjectShares, openTaskShares, readShareInvite, restoreGoogleShareI
 import { openMcpConnections } from './mcp-connections';
 import { renderViews, type BoardCardMove, type ViewContext } from './views';
 import { matchesOverviewMetric, overviewMetrics, renderOverview } from './workspace-summary';
-import { showDialog, closeDialog, setupDialogs } from './dialogs';
+import { showDialog, closeDialog, setupDialogs, isProjectDestination } from './dialogs';
 import { googleContinuation, showAuth, startGoogleAuth } from './auth';
 import { clearNotices, confirmAction, showNotice } from './notice';
 import { initialInboxFilters, notificationItems, notificationsPage } from './notifications';
@@ -210,7 +210,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     <button type="button" class="secondary" data-task-folder="" aria-pressed="${activeTaskFolder === null}">${icon('layout-grid', 15)}ทุกโฟลเดอร์</button>
     ${(state.taskFolders ?? []).map(folder => `<button type="button" class="secondary" data-task-folder="${esc(folder.id)}" aria-pressed="${activeTaskFolder === folder.id}">${icon(activeTaskFolder === folder.id ? 'folder-open' : 'folder', 15)}<span>${esc(folder.name)}</span></button>`).join('')}
     ${activeTaskFolder ? `<button type="button" class="secondary" data-action="task-folder-manage">${icon('settings', 15)}จัดการโฟลเดอร์</button>` : ''}
-    <button type="button" class="secondary task-folder-new" data-action="task-folder-create">${icon('folder-plus', 16)}สร้างโฟลเดอร์</button>
+    ${ui.page === 'mine' ? '' : `<button type="button" class="secondary task-folder-new" data-action="task-folder-create">${icon('folder-plus', 16)}สร้างโฟลเดอร์</button>`}
   </div>`;
   }
   function scopeTasks() {
@@ -255,6 +255,17 @@ export function mountWorkspace(app: HTMLElement): () => void {
       return `<button class="stat stat-${m.key} ${ui.metric === m.key ? 'chosen' : ''}" data-metric="${m.key}" aria-pressed="${ui.metric === m.key}" title="กรอง${m.name}เฉพาะงานที่ไม่มีงานย่อย">${content}</button>`;
     }).join('')}</div>`;
   }
+  function myProjects(workspaceId: string) {
+    const projects = state.projects.filter(p => p.workspaceId === workspaceId && p.memberIds.includes(state.user.id));
+    return `<section class="my-projects" aria-labelledby="my-projects-title">
+      <div class="section-title"><h2 id="my-projects-title">โปรเจกต์ที่ฉันเข้าร่วม</h2><span class="task-total">${projects.length}</span></div>
+      ${projects.length ? `<ul class="my-project-list">${projects.map(p => `<li>
+        <a class="my-project-link" href="${workspaceRoutePath('project', p.id)}" data-project="${esc(p.id)}">
+          <span class="project-symbol" style="--project:${projectColor(p.color)}" aria-hidden="true">${icon('folder', 16)}</span>
+          <strong>${esc(p.name)}</strong>${icon('chevron-right', 15)}
+        </a></li>`).join('')}</ul>` : '<p class="form-help">คุณยังไม่ได้เข้าร่วมโปรเจกต์ในพื้นที่นี้</p>'}
+    </section>`;
+  }
   function filters() {
     const tokens = [['status', statusLabel[ui.status]],
     ['priority', { low: 'ความสำคัญต่ำ', normal: 'ความสำคัญปกติ', high: 'ความสำคัญสูง' }[ui.priority]],
@@ -287,9 +298,10 @@ export function mountWorkspace(app: HTMLElement): () => void {
       <div class="heading-actions">${p.canShare ? `<button type="button" class="secondary" data-action="project-share">${icon('user-round-plus', 16)}แชร์โปรเจกต์</button>` : ''}${mcpControl}${planControl}${createButton}</div></header>`;
     } else if (ui.page === 'mine') {
       const day = new Intl.DateTimeFormat('th-TH', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Bangkok' }).format(new Date());
+      const createProject = state.workspaces.some(isProjectDestination)
+        ? `<div class="heading-actions"><button type="button" class="primary" data-action="project-choose-workspace" aria-haspopup="dialog">${icon('plus', 18)}สร้างโปรเจกต์</button></div>` : '';
       header = `<div class="heading"><div><div class="day">${icon('calendar-days', 15)}${esc(day)}</div>
-      <h1 id="task-page-title" tabindex="-1">งานของฉัน</h1><p>งานที่คุณรับผิดชอบใน ${esc(ws.name)}</p></div>
-      <div class="heading-actions">${createButton}</div></div>${myStats()}`;
+      <h1 id="task-page-title" tabindex="-1">งานของฉัน</h1><p>งานที่คุณรับผิดชอบใน ${esc(ws.name)}</p></div>${createProject}</div>${myStats()}${myProjects(ws.id)}`;
       sectionTitle = `<div class="section-title"><h2>รายการงาน</h2><span class="task-total">${count}</span></div>`;
     } else {
       header = `<div class="heading"><div><h1 id="task-page-title" tabindex="-1">รายการงาน</h1><p>${esc(ws.name)}</p></div>
@@ -391,7 +403,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     const defaultPlan: Plan = (ui.page === 'project' && project()) || { workflow: 'normal', requiresTest: false };
     renderViews(target, {
       view: 'list', listMode: ui.listMode, tasks, allTasks: mine ? workspaceTasks() : scoped, projects: state.projects, people: state.people,
-      workspaces: state.workspaces, showProject, showWorkspace: mine, defaultPlan, notify,
+      workspaces: state.workspaces, showProject, showWorkspace: mine, defaultPlan, canCreate: !mine, notify,
       onOpen: openTaskBoard,
       onMoveToFolder: id => showDialog('task-folder-move', id),
       onMoveToProject: id => showDialog('task-project-move', id),

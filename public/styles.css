@@ -301,6 +301,13 @@ h1,h2,h3,h4,p{margin:0}
 .section-title{gap:9px;min-height:34px;margin-bottom:9px}
 .section-title h2,.empty-panel h2{font-size:21px;letter-spacing:-.6px;font-weight:670}
 .task-total{display:inline-flex;align-items:center;justify-content:center;background:var(--accent-soft);color:var(--accent-strong);font-size:11px;border-radius:6px;min-width:23px;padding:1px 5px;font-weight:650}
+.my-projects{margin-top:24px}
+.my-project-list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,240px),1fr));gap:10px;list-style:none;margin:0;padding:0}
+.my-project-link{display:flex;align-items:center;gap:10px;min-height:52px;padding:8px 11px;border:1px solid var(--line);border-radius:var(--theme-card-radius,9px);background:var(--surface)}
+.my-project-link:hover{background:var(--accent-soft)}
+.my-project-link strong{flex:1;min-width:0;overflow-wrap:anywhere}
+.my-project-link .project-symbol{width:32px;height:32px;border-radius:7px}
+.my-project-link>.icon{flex:none;color:var(--muted)}
 .member-stack{margin-left:auto;gap:0;color:var(--muted);padding:5px 0}
 .member-stack>.avatar{width:23px;height:23px;font-size:9.5px;border:2px solid var(--surface);margin-left:-5px}
 .member-stack>span:last-child{font-size:11px;margin-left:6px}.member-stack:hover{color:var(--accent)}

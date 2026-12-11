@@ -29,6 +29,22 @@ const options = (choices, current) => Object.entries(choices).map(([key, val]) =
 const footer = (text) => `<div class="form-footer"><button type="button" class="secondary" data-close>ยกเลิก</button><button class="primary" type="submit">${text}</button></div>`;
 const bioField = (label: string, name: string, value = '') => `<label class="field">${label}<textarea name="${name}" rows="3" maxlength="500">${esc(value)}</textarea></label>`;
 const currentPassword = () => input('รหัสผ่านปัจจุบัน', 'currentPassword', 'type="password" required maxlength="256" autocomplete="current-password"');
+
+export function isProjectDestination({ role, type }: Workspace) {
+  return (type === 'personal' || type === 'group') && canCreateWorkspaceProject(role, type);
+}
+
+function projectDestinationField(workspaces: Workspace[]) {
+  const destinations = workspaces.filter(isProjectDestination);
+  const group = (type: Workspace['type'], label: string) => {
+    const choices = destinations.filter(w => w.type === type).map(w => `<option value="${esc(w.id)}">${esc(w.name)}</option>`).join('');
+    return choices ? `<optgroup label="${label}">${choices}</optgroup>` : '';
+  };
+  return `<label class="field">สร้างโปรเจกต์ไว้ที่<select name="workspaceId" required autofocus>
+    <option value="" disabled selected>เลือกพื้นที่ทำงาน</option>${group('personal', 'พื้นที่ส่วนตัว')}${group('group', 'ทีมที่ร่วมงาน')}
+  </select></label>`;
+}
+
 const defaultProjectColor = '#008761';
 const projectColors = {
   [defaultProjectColor]: 'เขียว', '#638ec5': 'น้ำเงิน', '#9271bf': 'ม่วง', '#c9894e': 'ส้ม',
@@ -148,10 +164,12 @@ async function createWithImage(form: HTMLFormElement, data: Record<string, FormD
   const noun = project ? 'โปรเจกต์' : form.dataset.form === 'team' ? 'ทีม' : 'พื้นที่ทำงาน';
   const kind = project ? 'projects' : 'workspaces';
   if (!form.dataset.createdId) {
-    const payload = project ? { ...data, workspaceId: form.dataset.workspaceId, requiresTest: data.requiresTest === 'true' } :
+    const workspaceId = String(data.workspaceId ?? form.dataset.workspaceId ?? '');
+    const payload = project ? { ...data, workspaceId, requiresTest: data.requiresTest === 'true' } :
       form.dataset.form === 'team' ? { ...data, type: 'group' } : data;
     const { id } = await api('/api/' + kind, 'POST', payload);
     form.dataset.createdId = id;
+    if (project) form.dataset.workspaceId = workspaceId;
     for (const field of form.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | HTMLButtonElement>('[name], [data-project-color]')) field.disabled = true;
   }
   if (!form.dataset.imageSaved) {
@@ -298,11 +316,14 @@ function panel(type, returned?: BillingReturn, projectWorkspaceId?: string) {
     return content('ออกจากทีม', `<form data-form="leave" data-id="${esc(ws.id)}"><p>ยืนยันการออกจาก ${esc(ws.name)}? คุณจะเข้าถึงงานของทีมนี้ได้อีกครั้งเมื่อเข้าร่วมด้วยรหัสเชิญใหม่</p>${footer('ยืนยันออกจากทีม')}</form>`);
   }
   if (type === 'workspace') return content('สร้างพื้นที่ทำงาน', `<form data-form="workspace">${input('ชื่อพื้นที่ทำงาน', 'name', 'required maxlength="100" autocomplete="off" autofocus')}<label class="field">ประเภทพื้นที่<select name="type">${options({ personal: 'ส่วนตัว', organization: 'องค์กร' }, 'personal')}</select></label>${imageEditor('โลโก้พื้นที่ทำงาน')}${footer('สร้างพื้นที่')}</form>`);
-  if (type === 'project') {
+  if (type === 'project' || type === 'project-choose-workspace') {
+    const chooseWorkspace = type === 'project-choose-workspace';
     const ws: Workspace | undefined = projectWorkspaceId
       ? context.state().workspaces.find((item: Workspace) => item.id === projectWorkspaceId) : context.workspace();
-    if (!ws || !canCreateWorkspaceProject(ws.role, ws.type)) return;
-    return content('สร้างโปรเจกต์', `<form data-form="project" data-workspace-id="${esc(ws.id)}">${input('ชื่อโปรเจกต์', 'name', 'required maxlength="100" autocomplete="off" autofocus')}${projectColorFields(defaultProjectColor)}${planFields()}${imageEditor('ภาพปกโปรเจกต์')}${footer('สร้างโปรเจกต์')}</form>
+    if (!chooseWorkspace && !canCreateWorkspaceProject(ws?.role, ws?.type)) return;
+    const destination = chooseWorkspace ? projectDestinationField(context.state().workspaces) : '';
+    const nameAttributes = `required maxlength="100" autocomplete="off"${chooseWorkspace ? '' : ' autofocus'}`;
+    return content('สร้างโปรเจกต์', `<form data-form="project" data-workspace-id="${chooseWorkspace ? '' : esc(ws.id)}">${destination}${input('ชื่อโปรเจกต์', 'name', nameAttributes)}${projectColorFields(defaultProjectColor)}${planFields()}${imageEditor('ภาพปกโปรเจกต์')}${footer('สร้างโปรเจกต์')}</form>
       ${user.demo ? '' : '<div class="dialog-actions"><button type="button" class="text-btn" data-panel="billing">ดูแพ็กเกจและโควตาโปรเจกต์</button></div>'}`);
   }
   if (type === 'project-plan') {
@@ -343,7 +364,8 @@ function panel(type, returned?: BillingReturn, projectWorkspaceId?: string) {
   if (type === 'filters') return content('ตัวกรองงาน', `<form data-form="filters"><label class="field">สถานะ<select name="status">${options({ '': 'ทุกสถานะ', ...statusLabel }, ui.status)}</select></label><label class="field">ความสำคัญ<select name="priority">${options({ '': 'ทุกระดับ', ...priorityLabel }, ui.priority)}</select></label><div class="form-footer"><button type="button" class="secondary" data-clear>ล้างตัวกรอง</button><button class="primary" type="submit">แสดงงาน</button></div></form>`);
 }
 export function showDialog(type, itemId?: string, returned?: BillingReturn) {
-  if (!['account', 'settings', 'billing', 'feedback', 'workspaces', 'workspace', 'team', 'team-settings', 'profile', 'project', 'project-plan', 'project-delete', 'join', 'filters', 'members', 'task-folder-create', 'task-folder-move', 'task-folder-manage', 'task-project-move', 'task-delete', 'task-board-column-delete', 'task-board-card-move', 'task-board-column-move'].includes(type)) return;
+  if (!['account', 'settings', 'billing', 'feedback', 'workspaces', 'workspace', 'team', 'team-settings', 'profile', 'project', 'project-choose-workspace', 'project-plan', 'project-delete', 'join', 'filters', 'members', 'task-folder-create', 'task-folder-move', 'task-folder-manage', 'task-project-move', 'task-delete', 'task-board-column-delete', 'task-board-card-move', 'task-board-column-move'].includes(type)) return;
+  if (type === 'project-choose-workspace' && !context.state().workspaces.some(isProjectDestination)) return;
   if (type === 'project') {
     const ws: Workspace | undefined = context.workspace();
     if (!canCreateWorkspaceProject(ws?.role, ws?.type)) return;

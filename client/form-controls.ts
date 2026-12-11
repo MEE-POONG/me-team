@@ -84,7 +84,7 @@ export function enhanceFormControls() {
       mountControl(field, picker.root, picker.trigger, picker.sync, picker.close);
       return;
     }
-    if (field.multiple || field.size > 1) return;
+    if (field.multiple || field.size > 1 || field.querySelector('optgroup')) return;
     const template = document.createElement('template');
     template.innerHTML = dropdown(id, label, choices(field), undefined, true);
     const root = template.content.firstElementChild as HTMLElement;

@@ -159,8 +159,9 @@ function orderedTasks(env: ViewEnv) {
   });
 }
 
-function emptyList() {
-  return `<div class="mt-empty"><span class="mt-empty-icon">${icon('list', 24)}</span><p>ไม่มีงานในรายการนี้</p><button type="button" class="mt-text-button" data-action="create">${icon('plus', 15)} เพิ่มงาน</button></div>`;
+function emptyList(env: ViewEnv) {
+  return `<div class="mt-empty"><span class="mt-empty-icon">${icon('list', 24)}</span><p>ไม่มีงานในรายการนี้</p>
+    ${env.canCreate === false ? '' : `<button type="button" class="mt-text-button" data-action="create">${icon('plus', 15)} เพิ่มงาน</button>`}</div>`;
 }
 function taskName(task: Task, env: ViewEnv) {
   const id = esc(task.id), title = esc(task.title);
@@ -227,7 +228,7 @@ function taskCard(task: Task, env: ViewEnv, progress?: {total:number,done:number
   </article>`;
 }
 function list(env: ViewEnv) {
-  if (!env.tasks.length) return emptyList();
+  if (!env.tasks.length) return emptyList(env);
   const { roots } = taskTree(orderedTasks(env));
   if (env.listMode === 'card') {
     const progress = new Map<string,{total:number,done:number}>();
@@ -375,7 +376,7 @@ function calendar(env: ViewEnv) {
 }
 
 function timeline(env: ViewEnv) {
-  if (!env.tasks.length) return emptyList();
+  if (!env.tasks.length) return emptyList(env);
   const dates = new Map<string, Task[]>(), undated: Task[] = [];
   for (const task of env.tasks) {
     const start = task.startDate || task.dueDate;
@@ -389,7 +390,7 @@ function timeline(env: ViewEnv) {
   }).join('')}</div>${unscheduled(undated, env)}`;
 }
 function gantt(env: ViewEnv) {
-  if (!env.tasks.length) return emptyList();
+  if (!env.tasks.length) return emptyList(env);
   const dated = env.tasks.filter(task => task.startDate || task.dueDate);
   if (!dated.length) return unscheduled(env.tasks, env);
   let first = Infinity, last = -Infinity;
