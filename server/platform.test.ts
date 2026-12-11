@@ -91,6 +91,8 @@ test('team consent, independent collaboration responsibilities, and scope are en
     assert.ok(!(await recipient.state()).workspaces.some(space=>space.id === team));
     await act(recipient,named.id,'accept');
   }
+  const teamDuplicate = await invite(owner,'team',team,'member',peerEmail.toUpperCase());
+  assert.deepEqual(teamDuplicate,{id:'',status:'accepted'});
   const {id:project} = await lead.call('POST','projects',{workspaceId:team,name:'คำเชิญระดับโปรเจกต์',assigneeIds:[peerAccount.id]},201);
   assert.deepEqual((await projects.findOne({_id:project})).assigneeIds,[]);
   const proposed = (await peer.call('GET',invitations)).received.find(entry=>entry.scopeId === project);
@@ -105,7 +107,8 @@ test('team consent, independent collaboration responsibilities, and scope are en
   await act(helper,teamRequest.id,'accept');
   assert.ok((await helper.state()).workspaces.some(space=>space.id === team));
 
-  const added = await invite(peer,'project',project,'responsible',helperEmail);
+  await owner.call('POST',invitations,{scopeType:'project',scopeId:project,role:'responsible',recipientId:guestAccount.id},400);
+  const added = await peer.call('POST',invitations,{scopeType:'project',scopeId:project,role:'responsible',recipientId:helperAccount.id});
   assert.equal(added.status,'pending_acceptance');
   const retry = await invite(lead,'project',project,'responsible',helperEmail.toUpperCase());
   assert.equal(retry.id,added.id);
@@ -1194,6 +1197,19 @@ test('profile updates, password rotation and team membership work across indepen
   await peer.call('POST','join',{token});
   const visible = (await peer.state()).people.find(person => person.id === signup.id);
   assert.deepEqual(visible,{id:signup.id,name:'มิน',bio:'ออกแบบผลิตภัณฑ์'});
+  const profileDetails = [
+    {label:'ตำแหน่ง',value:'นักออกแบบ',visible:true},
+    {label:'หมายเหตุส่วนตัว',value:'เฉพาะเจ้าของบัญชี',visible:false},
+  ];
+  const profileDisplay = {showBio:false,showPhoto:false};
+  await owner.call('PATCH','profile',{profileDisplay,profileDetails});
+  const updatedSelf = (await otherDevice.state()).user;
+  assert.equal(updatedSelf.bio,'ออกแบบผลิตภัณฑ์');
+  assert.deepEqual(updatedSelf.profileDisplay,profileDisplay);
+  assert.deepEqual(updatedSelf.profileDetails,profileDetails);
+  const updatedPeer = (await peer.call('GET','state?view=summary')).people.find(person => person.id === signup.id);
+  assert.deepEqual(updatedPeer,{id:signup.id,name:'มิน',hideProfilePhoto:true,profileDetails:[profileDetails[0]]});
+  await owner.call('PATCH','profile',{profileDetails:[{label:' ',value:'รายละเอียด',visible:true}]},400);
   await peer.call('PATCH',team,{name:'แก้โดยสมาชิก'},403);
   await owner.call('PATCH',team,{name:'ทีมใหม่',description:'โปรเจกต์หน้าเว็บ'});
   const shared = (await peer.state()).workspaces.find(space => space.id===id);

@@ -13,6 +13,7 @@ export default async function WorkspaceSectionPage({
 }) {
   const { section } = await params;
   const pathname = `${workspacePath}/${section.map(encodeURIComponent).join('/')}`;
-  if (!parseWorkspaceRoute(pathname)) notFound();
-  return <Workspace />;
+  const route = parseWorkspaceRoute(pathname);
+  if (!route) notFound();
+  return <Workspace profile={route.page === 'profile'} />;
 }

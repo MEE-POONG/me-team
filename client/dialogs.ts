@@ -2,10 +2,9 @@ import { ApiError, api, assigneeChoices, avatar, esc, icon, loadingPopup, priori
 import { planFields, handlePlanFieldChange } from './plan-fields';
 import { bindImagePreviews, entityImageSrc, imageEditor, saveEntityImage, validateImageSelection, type ImageEntity } from './entity-image';
 import type { Person, Project, Task, Workspace } from './types';
-import { usernameHint, usernamePattern } from '../shared/account';
+import { memberProfile, profilePath } from './profile';
 import { taskBoardColumn, taskBoardColumnIds } from '../shared/task-board';
 import { billingMarkup, bindBillingPanel, type BillingReturn } from './billing';
-import { confirmAction } from './notice';
 import { notificationCategories } from './notifications';
 import { notificationPreferences } from '../shared/notifications';
 import { canCreateWorkspaceProject } from '../shared/workspace-permissions';
@@ -19,8 +18,6 @@ const formLoadingLabels: Record<string, string> = {
   workspace: 'กำลังสร้างพื้นที่ทำงาน…', team: 'กำลังสร้างทีม…', project: 'กำลังสร้างโปรเจกต์…',
   'task-folder-create': 'กำลังสร้างโฟลเดอร์…', 'workspace-delete': 'กำลังลบพื้นที่ทำงาน…',
   'project-delete': 'กำลังลบโปรเจกต์…', 'task-delete': 'กำลังย้ายงานเข้าถังขยะ…',
-  'project-assignees': 'กำลังบันทึกผู้รับผิดชอบ…',
-  profile: 'กำลังบันทึกโปรไฟล์…',
   'task-folder-delete': 'กำลังลบโฟลเดอร์…', 'task-board-column-delete': 'กำลังลบคอลัมน์…',
   'task-board-column-rename': 'กำลังเปลี่ยนชื่อคอลัมน์…',
   'task-board-card-move': 'กำลังย้ายงาน…', 'task-board-column-move': 'กำลังย้ายงาน…',
@@ -36,6 +33,12 @@ const currentPassword = () => input('รหัสผ่านปัจจุบ�
 
 export function isProjectDestination({ role, type }: Workspace) {
   return (type === 'personal' || type === 'group') && canCreateWorkspaceProject(role, type);
+}
+
+function projectMoveDestinations(source: Workspace, workspaces: Workspace[]) {
+  if (source.type === 'group') return [];
+  return workspaces.filter(workspace => workspace.role === 'owner' && workspace.id !== source.id &&
+    (workspace.type === 'organization' || source.type === 'organization'));
 }
 
 function projectDestinationField(workspaces: Workspace[]) {
@@ -100,16 +103,12 @@ const savedValues = new WeakMap<HTMLFormElement, EditValues>();
 function editValues(form: HTMLFormElement): EditValues {
   const data = new FormData(form);
   if (form.dataset.form === 'project-plan') return { color: String(data.get('color')), workflow: String(data.get('workflow')), requiresTest: data.get('requiresTest') === 'true' };
-  if (form.dataset.form === 'profile') {
-    const username = String(data.get('username') ?? '').trim();
-    return { name: String(data.get('name') ?? '').trim(), bio: String(data.get('bio') ?? '').trim(), ...(username ? { username } : {}) };
-  }
   return { name: String(data.get('name') ?? '').trim(), description: String(data.get('description') ?? '').trim() };
 }
 function content(title, body) {
   modal.innerHTML = `<div class="dialog-head"><h2>${esc(title)}</h2><button type="button" class="icon-btn" aria-label="ปิด" data-close>${icon('x', 18)}</button></div><div class="dialog-body">${body}</div>${loadingPopup()}`;
   modal.setAttribute('aria-label', title);
-  const form = modal.querySelector<HTMLFormElement>('form[data-form="project-plan"], form[data-form="team-settings"], form[data-form="profile"]');
+  const form = modal.querySelector<HTMLFormElement>('form[data-form="project-plan"], form[data-form="team-settings"]');
   if (form) savedValues.set(form, editValues(form));
 }
 function spaceIcon(w: Workspace) {
@@ -158,7 +157,7 @@ function account() {
     ${u.bio ? `<p class="team-description">${esc(u.bio)}</p>` : ''}
     <div class="account-menu">
       <button type="button" class="pick-row" data-panel="billing">${icon('layers', 18)}<span class="row-text">แพ็กเกจและโควตาโปรเจกต์</span>${icon('chevron-right', 16)}</button>
-      <button type="button" class="pick-row" data-panel="profile">${icon('user-round', 18)}<span class="row-text">แก้ไขโปรไฟล์</span>${icon('chevron-right', 16)}</button>
+      <a class="pick-row" href="${profilePath}" data-open-profile>${icon('user-round', 18)}<span class="row-text">แก้ไขโปรไฟล์</span>${icon('chevron-right', 16)}</a>
       ${u.hasPassword ? `<button class="pick-row" data-panel="password">${icon('lock-keyhole', 18)}<span class="row-text">เปลี่ยนรหัสผ่าน</span>${icon('chevron-right', 16)}</button>
       <button class="pick-row" data-panel="recovery">${icon('key-round', 18)}<span class="row-text">สร้างรหัสกู้บัญชีชุดใหม่</span>${icon('chevron-right', 16)}</button>` : ''}
     </div><div class="dialog-actions"><button class="secondary" data-logout>ออกจากระบบ</button></div>`}`);
@@ -280,41 +279,6 @@ function findOwnedProject(projectId?: string | null): Project | undefined {
   return context.workspace()?.role === 'owner' ? findWorkspaceProject(projectId) : undefined;
 }
 
-function projectMembers(project: Project, workspace: Workspace) {
-  const state = context.state(), userId = state.user.id;
-  const people: Person[] = state.people.filter(person => workspace.memberIds.includes(person.id));
-  const managers = new Set(project.managerIds);
-  const members = people.filter(person => project.memberIds.includes(person.id));
-  const available = people.filter(person => !project.memberIds.includes(person.id) &&
-    (project.canManageManagers || (person.id !== project.creatorId && !managers.has(person.id))));
-  const candidates = people.filter(person => person.id !== project.creatorId && person.id !== userId && !managers.has(person.id));
-
-  const personOptions = (list: Person[]) => list.map(person => `<option value="${esc(person.id)}">${esc(person.name)}</option>`).join('');
-  const memberAction = (action: 'remove' | 'remove-manager', person: Person, label: string, ariaLabel: string) =>
-    `<form data-form="project-member" data-id="${esc(project.id)}"><input type="hidden" name="action" value="${action}"><input type="hidden" name="userId" value="${esc(person.id)}">
-      <button type="submit" class="text-btn${action === 'remove' ? ' danger' : ''}" aria-label="${esc(ariaLabel)}">${label}</button></form>`;
-
-  return content('สมาชิกโปรเจกต์', `${project.canManageManagers && candidates.length ? `<form class="project-member-picker" data-form="project-member" data-id="${esc(project.id)}">
-      <input type="hidden" name="action" value="appoint-manager">
-      <p class="form-help">ผู้ช่วยปรับแผนงาน สี และจัดการสมาชิกทั่วไปในโปรเจกต์นี้ได้</p>
-      <label class="field">เลือกสมาชิกทีม<select name="userId" required><option value="">เลือกสมาชิก</option>${personOptions(candidates)}</select></label>
-      <button class="primary" type="submit">${workspace.type === 'group' ? 'เชิญเป็นผู้ช่วยจัดการ' : 'เพิ่มผู้ช่วยจัดการ'}</button></form>` : ''}
-    <p class="form-help">เลือกผู้รับผิดชอบการ์ดได้จากสมาชิกโปรเจกต์ เมื่อนำสมาชิกออก ระบบจะนำชื่อออกจากงานที่มอบหมายในโปรเจกต์นี้ด้วย</p>
-    <div class="picker-list">${members.map(person => {
-      const creator = person.id === project.creatorId;
-      const manager = managers.has(person.id);
-      const role = creator ? 'ผู้สร้างโปรเจกต์' : manager ? 'ผู้ช่วยจัดการ' : '';
-      const canRemove = project.canManageManagers ? !(creator && person.id === userId) : !creator && !manager;
-      return `<div class="pick-row">${avatar(person)}<span class="row-text"><b>${esc(person.name)}</b>${role ? `<small>${role}</small>` : ''}</span>
-        <div class="project-member-actions">
-          ${manager && project.canManageManagers ? memberAction('remove-manager', person, 'ถอนสิทธิ์ผู้ช่วย', `ถอนสิทธิ์ผู้ช่วยจัดการของ ${person.name}`) : ''}
-          ${canRemove ? memberAction('remove', person, 'นำออก', `นำ ${person.name} ออกจากโปรเจกต์`) : ''}
-        </div></div>`;
-    }).join('') || '<p class="form-help">ยังไม่มีสมาชิกโปรเจกต์</p>'}</div>
-    ${available.length ? `<form class="project-member-picker" data-form="project-member" data-id="${esc(project.id)}"><input type="hidden" name="action" value="add">
-      <label class="field">${workspace.type === 'group' ? 'เชิญสมาชิกทีมเข้าโปรเจกต์' : 'เพิ่มสมาชิกจากพื้นที่ทำงาน'}<select name="userId" required><option value="">เลือกสมาชิก</option>${personOptions(available)}</select></label>
-      <button class="primary" type="submit">${workspace.type === 'group' ? 'ส่งคำเชิญ' : 'เพิ่มสมาชิก'}</button></form>` : ''}`);
-}
 function projectDelete(projectId?: string | null) {
   const project = findOwnedProject(projectId ?? context.ui.projectId);
   if (!project) return;
@@ -352,14 +316,6 @@ function panel(type, returned?: BillingReturn, projectWorkspaceId?: string) {
   }
   if (type === 'workspaces') return workspaces();
   if (type === 'members') return members();
-  if (type === 'profile' && user.demo) return account();
-  if (type === 'profile') return content('แก้ไขโปรไฟล์', `<form data-form="profile">
-    <p class="form-help profile-email">อีเมล · ${esc(user.email)}</p>
-    ${input('ชื่อที่แสดง', 'name', `required maxlength="100" autocomplete="name" autofocus value="${esc(user.name)}"`)}
-    ${input('ชื่อผู้ใช้', 'username', `${user.username ? 'required' : ''} minlength="3" maxlength="30" autocomplete="username"
-      autocapitalize="none" spellcheck="false" pattern="${usernamePattern}" aria-describedby="profile-username-hint" value="${esc(user.username ?? '')}"`)}
-    <p class="form-help" id="profile-username-hint">ใช้เข้าสู่ระบบแทนอีเมลได้ ${usernameHint}</p>
-    ${bioField('เกี่ยวกับฉัน', 'bio', user.bio)}${imageEditor('รูปโปรไฟล์', entityImageSrc('users', user.id, user.imageUrl))}${footer('บันทึกโปรไฟล์')}</form>`);
   if (type === 'password' && !user.demo) return content('เปลี่ยนรหัสผ่าน', `<form data-form="password">${currentPassword()}
     ${input('รหัสผ่านใหม่', 'password', 'type="password" minlength="8" maxlength="256" required autocomplete="new-password"')}
     ${input('ยืนยันรหัสผ่านใหม่', 'confirmation', 'type="password" minlength="8" maxlength="256" required autocomplete="new-password"')}
@@ -404,30 +360,14 @@ function panel(type, returned?: BillingReturn, projectWorkspaceId?: string) {
     if (!project?.canManage) return;
     const owner = context.workspace()?.role === 'owner';
     return content('ตั้งค่าโปรเจกต์', `<form data-form="project-plan" data-id="${esc(project.id)}">${projectColorFields(project.color)}<p class="form-help plan-note">งานใหม่ที่สร้างในโปรเจกต์ ${esc(project.name)} จะใช้ขั้นตอนนี้</p>${planFields(project.workflow, project.requiresTest)}${owner ? imageEditor('ภาพปกโปรเจกต์', entityImageSrc('projects', project.id, project.imageUrl)) : ''}${footer('บันทึกโปรเจกต์')}</form>
-      <div class="dialog-actions"><button type="button" class="secondary" data-panel="project-members">${icon('users', 16)}สมาชิกโปรเจกต์</button>
-      ${owner && !user.demo ? `<button type="button" class="secondary" data-panel="project-move">${icon('arrow-right', 16)}ย้ายโปรเจกต์</button>` : ''}
+      <div class="dialog-actions">${owner && !user.demo && projectMoveDestinations(context.workspace(), context.state().workspaces).length ? `<button type="button" class="secondary" data-panel="project-move">${icon('arrow-right', 16)}ย้ายโปรเจกต์</button>` : ''}
       ${owner ? `<button type="button" class="text-btn danger" data-panel="project-delete">${icon('trash-2', 16)}ลบโปรเจกต์</button>` : ''}</div>`);
-  }
-  if (type === 'project-members') {
-    const project = findWorkspaceProject(ui.projectId);
-    if (project?.canManage) return projectMembers(project, context.workspace());
-    return;
-  }
-  if (type === 'project-assignees') {
-    const project = findWorkspaceProject(ui.projectId);
-    if (!project?.canManageManagers) return;
-    content('ผู้รับผิดชอบโปรเจกต์', `<form data-form="project-assignees" data-id="${esc(project.id)}">
-      ${projectAssigneeFields(context.workspace()?.type === 'group'
-        ? 'คนที่เลือกเพิ่มต้องตอบรับคำเชิญ คนที่เอาเครื่องหมายออกจะยังเป็นสมาชิกโปรเจกต์'
-        : 'คนที่เลือกเพิ่มจะเข้าร่วมโปรเจกต์ด้วย คนที่เอาเครื่องหมายออกจะยังเป็นสมาชิกโปรเจกต์')}${footer('บันทึกผู้รับผิดชอบ')}</form>`);
-    fillProjectAssignees(modal.querySelector('form[data-form="project-assignees"]'), context.workspace(), project.assigneeIds);
-    return;
   }
   if (type === 'project-move') {
     const project = findOwnedProject(ui.projectId);
     const source: Workspace = context.workspace();
     if (!project || source.role !== 'owner' || user.demo) return;
-    const destinations = context.state().workspaces.filter((w: Workspace) => w.role === 'owner' && w.id !== source.id && (w.type === 'organization' || source.type === 'organization'));
+    const destinations = projectMoveDestinations(source, context.state().workspaces);
     return content('ย้ายโปรเจกต์', destinations.length ? `<form data-form="project-move-preview" data-id="${esc(project.id)}">
       <p class="form-help">ย้าย ${esc(project.name)} จาก ${esc(source.name)} พร้อมงาน งานย่อย และเช็กลิสต์</p>
       <label class="field">พื้นที่ปลายทาง<select name="destinationId" required autofocus><option value="">เลือกพื้นที่</option>
@@ -440,7 +380,7 @@ function panel(type, returned?: BillingReturn, projectWorkspaceId?: string) {
 }
 export function showDialog(type, itemId?: string, returned?: BillingReturn) {
   const columnAction = ['task-board-column-rename', 'task-board-column-delete', 'task-board-column-move'].includes(type);
-  if (!columnAction && !['account', 'settings', 'billing', 'feedback', 'workspaces', 'workspace', 'team', 'team-settings', 'profile', 'project', 'project-choose-workspace', 'project-plan', 'project-members', 'project-assignees', 'project-delete', 'join', 'filters', 'members', 'task-folder-create', 'task-folder-move', 'task-folder-manage', 'task-project-move', 'task-delete', 'task-board-card-move'].includes(type)) return;
+  if (!columnAction && !['account', 'settings', 'billing', 'feedback', 'workspaces', 'workspace', 'team', 'team-settings', 'project', 'project-choose-workspace', 'project-plan', 'project-delete', 'join', 'filters', 'members', 'task-folder-create', 'task-folder-move', 'task-folder-manage', 'task-project-move', 'task-delete', 'task-board-card-move'].includes(type)) return;
   if (type === 'project-choose-workspace' && !context.state().workspaces.some(isProjectDestination)) return;
   if (type === 'project') {
     const ws: Workspace | undefined = context.workspace();
@@ -448,8 +388,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
   }
   const targetProject = type === 'project-delete' ? findOwnedProject(itemId ?? context.ui.projectId) : null;
   if (type === 'project-delete' && !targetProject) return;
-  if ((type === 'project-plan' || type === 'project-members') && !findWorkspaceProject(context.ui.projectId)?.canManage) return;
-  if (type === 'project-assignees' && !findWorkspaceProject(context.ui.projectId)?.canManageManagers) return;
+  if (type === 'project-plan' && !findWorkspaceProject(context.ui.projectId)?.canManage) return;
   const task = ['task-folder-move', 'task-project-move', 'task-delete', 'task-board-card-move'].includes(type) ? context.state().tasks.find(item => item.id === itemId) : null;
   const folder = type === 'task-folder-manage' ? context.state().taskFolders?.find(item => item.id === itemId) : null;
   const boardParent = columnAction || type === 'task-board-card-move' ? context.boardTask() : null;
@@ -584,7 +523,13 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
   el.addEventListener('click', async e => {
     if (el.dataset.saving) return;
     if (e.target === el) { const r = el.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) el.close(); return; }
-    const b = (e.target as Element).closest('button');
+    const target = e.target as Element;
+    if (target.closest('[data-open-profile]') && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      context.openProfile();
+      return;
+    }
+    const b = target.closest('button');
     if (!b) return;
     const d = b.dataset;
     if (b.form && b.type === 'submit') return;
@@ -613,8 +558,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
       if (d.person) {
         const person = context.state().people.find(p => p.id === d.person);
         if (!person || !context.workspace().memberIds.includes(person.id)) return;
-        content('โปรไฟล์สมาชิก', `<div class="account-summary member-profile">${avatar(person)}<div><b>${esc(person.name)}</b></div></div>
-          <p class="team-description">${esc(person.bio || 'ยังไม่ได้เขียนแนะนำตัว')}</p><div class="dialog-actions"><button class="secondary" data-panel="members">กลับไปที่สมาชิก</button>${person.id === context.state().user.id && !context.state().user.demo ? '<button class="primary" data-panel="profile">แก้ไขโปรไฟล์</button>' : ''}</div>`);
+        content('โปรไฟล์สมาชิก', `${memberProfile(person)}<div class="dialog-actions"><button class="secondary" data-panel="members">กลับไปที่สมาชิก</button>${person.id === context.state().user.id && !context.state().user.demo ? `<a class="primary" href="${profilePath}" data-open-profile>แก้ไขโปรไฟล์</a>` : ''}</div>`);
         return;
       }
       if ('copyCodes' in d) { await copyText(el.querySelector<HTMLTextAreaElement>('#recovery-codes')); context.notify('คัดลอกรหัสกู้บัญชีแล้ว'); return; }
@@ -673,8 +617,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
     e.preventDefault();
     if (el.dataset.saving) return;
     const f = e.target as HTMLFormElement, formData = new FormData(f), data = Object.fromEntries(formData);
-    const waitingForConfirmation = (f.dataset.form === 'project-member' && data.action === 'remove')
-      || ['task-board-card-move', 'task-board-column-move'].includes(f.dataset.form);
+    const waitingForConfirmation = ['task-board-card-move', 'task-board-column-move'].includes(f.dataset.form);
     el.dataset.saving = '1'; f.inert = true; f.setAttribute('aria-busy', 'true');
     const button = f.querySelector<HTMLButtonElement>('[type="submit"]'); button.disabled = true;
     const closeButton = el.querySelector<HTMLButtonElement>('.dialog-head [data-close]'); closeButton.disabled = true;
@@ -706,56 +649,6 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
             el.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
           }
           context.notify(f.dataset.deleted === 'missing' ? 'ไม่พบพื้นที่ทำงานนี้ในรายการแล้ว' : 'ลบพื้นที่ทำงานแล้ว');
-          break;
-        }
-        case 'project-member': {
-          if (data.action === 'remove') {
-            const confirmed = await confirmAction('สมาชิกจะถูกนำออกจากโปรเจกต์และจากงานที่มอบหมายให้คนนี้', {
-              title: 'นำสมาชิกออกจากโปรเจกต์?', confirmLabel: 'นำสมาชิกออก', destructive: true,
-            });
-            if (!confirmed || !el.open || !f.isConnected) break;
-            setLoadingNotice(el, 'กำลังนำสมาชิกออก…');
-          }
-          await api('/api/projects/' + encodeURIComponent(f.dataset.id) + '/members', 'PATCH', data);
-          const invited = context.workspace()?.type === 'group' && ['add', 'appoint-manager'].includes(String(data.action));
-          if (invited) context.onCollaborationChange?.();
-          await context.refresh();
-          if (el.open) {
-            const project = findWorkspaceProject(context.ui.projectId);
-            if (project?.canManage) {
-              projectMembers(project, context.workspace());
-              el.querySelector<HTMLElement>('.dialog-head [data-close]')?.focus({ preventScroll: true });
-            } else el.close();
-          }
-          context.notify(invited ? 'ส่งคำเชิญแล้ว · รอผู้รับตอบ' : { add: 'เพิ่มสมาชิกโปรเจกต์แล้ว', remove: 'นำสมาชิกออกจากโปรเจกต์แล้ว',
-            'appoint-manager': 'เพิ่มผู้ช่วยจัดการแล้ว', 'remove-manager': 'ถอนสิทธิ์ผู้ช่วยจัดการแล้ว' }[String(data.action)]);
-          break;
-        }
-        case 'project-assignees': {
-          if (!f.dataset.metadataSaved) {
-            const assigneeIds = formData.getAll('assigneeId').map(String);
-            const previous = findWorkspaceProject(f.dataset.id)?.assigneeIds ?? [];
-            await api('/api/projects/' + encodeURIComponent(f.dataset.id) + '/assignees', 'PATCH', { assigneeIds });
-            if (context.workspace()?.type === 'group' && assigneeIds.some(id => id !== context.state().user.id && !previous.includes(id))) {
-              f.dataset.invited = '1';
-              context.onCollaborationChange?.();
-            }
-            f.dataset.metadataSaved = '1';
-            f.querySelector<HTMLFieldSetElement>('.project-assignee-picker').disabled = true;
-          }
-          setLoadingNotice(el, 'กำลังโหลดข้อมูลล่าสุด…');
-          try { await context.refresh(); }
-          catch {
-            button.textContent = 'โหลดรายชื่ออีกครั้ง';
-            throw new Error('บันทึกผู้รับผิดชอบแล้ว แต่ยังโหลดรายชื่อล่าสุดไม่ได้ กรุณาลองโหลดอีกครั้ง');
-          }
-          if (el.open) {
-            el.close();
-            if (context.ui.projectId === f.dataset.id) {
-              document.querySelector<HTMLElement>('.project-heading [data-action="project-assignees"]')?.focus({ preventScroll: true });
-            }
-          }
-          context.notify(f.dataset.invited ? 'บันทึกแล้ว ผู้ร่วมรับผิดชอบที่เพิ่มใหม่รอตอบรับ' : 'บันทึกผู้รับผิดชอบโปรเจกต์แล้ว');
           break;
         }
         case 'project-move-preview': {
@@ -919,27 +812,6 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
         case 'leave':
           await api('/api/workspaces/' + f.dataset.id + '/leave', 'POST', {});
           await context.refresh(); el.close(); context.notify('ออกจากทีมแล้ว'); break;
-        case 'profile': {
-          if (!f.dataset.profileSaved) {
-            await updateWithImage(f, 'users', context.state().user.id, '/api/profile', 'ข้อมูลโปรไฟล์');
-            f.dataset.profileSaved = '1';
-          }
-          setLoadingNotice(el, 'กำลังโหลดโปรไฟล์ล่าสุด…');
-          try { await context.refreshProfile(); }
-          catch {
-            for (const field of f.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input[name], textarea')) field.readOnly = true;
-            const imageField = f.querySelector<HTMLFieldSetElement>('.entity-image-editor');
-            if (imageField) imageField.disabled = true;
-            button.textContent = 'โหลดโปรไฟล์อีกครั้ง';
-            throw new Error('บันทึกโปรไฟล์แล้ว แต่โหลดข้อมูลล่าสุดไม่ได้ กรุณากดโหลดโปรไฟล์อีกครั้ง');
-          }
-          if (el.open) {
-            account();
-            el.querySelector<HTMLElement>('[data-panel="profile"]')?.focus({ preventScroll: true });
-          }
-          context.notify('บันทึกโปรไฟล์แล้ว');
-          break;
-        }
         case 'password': {
           if (data.password !== data.confirmation) throw new Error('รหัสผ่านใหม่ทั้งสองช่องไม่ตรงกัน');
           const result = await api('/api/profile/password', 'POST', { currentPassword: data.currentPassword, password: data.password });

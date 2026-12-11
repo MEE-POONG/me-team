@@ -413,6 +413,38 @@ h1,h2,h3,h4,p{margin:0}
 .dialog-actions{margin:17px 0 0}.form-footer{justify-content:flex-end;margin-top:17px}
 .project-member-picker{display:grid;gap:8px;margin-block:12px;justify-items:start}
 .project-member-picker .field{width:100%;margin:0}
+.project-people-dialog{width:min(680px,calc(100vw - 28px))}
+.project-people-tabs{display:flex;flex-wrap:wrap;gap:6px;padding-bottom:10px;margin-bottom:15px;border-bottom:1px solid var(--line)}
+.project-people-tabs button{min-height:40px;padding:6px 11px;border-radius:8px;font-size:13px;font-weight:600;text-align:start}
+.project-people-tabs button:hover,.project-people-tabs button[aria-selected="true"]{background:var(--accent-soft);color:var(--accent-strong)}
+.project-people-dialog [role="tabpanel"] [hidden],.project-people-dialog [role="tabpanel"][hidden]{display:none}
+.project-people-dialog [data-project-responsible-form]>button{margin-top:12px}
+.project-people-dialog .project-assignee-picker .form-help{margin-top:8px}
+.person-picker{width:100%;min-width:0}
+.person-picker-options{margin:4px 0 0;padding:3px;border:1px solid var(--line);border-radius:8px;background:var(--surface);max-height:min(27dvh,175px);overflow:auto;list-style:none}
+.person-picker-options li{padding:7px 9px;border-radius:5px;cursor:pointer;overflow-wrap:anywhere}
+.person-picker-options li:hover,.person-picker-options li[aria-selected="true"]{background:var(--accent-soft);color:var(--accent-strong)}
+.person-picker-empty:empty{display:none}
+.person-picker-empty{margin-top:4px}
+.profile-layout{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);align-items:start;gap:18px}
+.profile-editor,.profile-preview{min-width:0}
+.profile-editor{display:grid;gap:14px}
+.profile-card{padding:clamp(13px,3vw,24px);border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.profile-card h2{margin:0 0 14px;font-size:16px}
+.profile-card .field+.form-help{margin:-8px 0 14px}
+.profile-card textarea{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:7px;background:var(--surface);resize:vertical}
+.profile-display-options{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;font-size:13px}
+.profile-display-options label{display:inline-flex;align-items:center;gap:5px}
+.profile-detail{min-width:0;margin:12px 0;padding:10px;border:1px solid var(--line);border-radius:8px}
+.profile-detail legend{font-size:12px;font-weight:600}
+.profile-editor [data-detail-add]{margin-top:12px}
+.profile-save{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}
+.profile-save p:empty{display:none}
+.member-profile-details{margin:12px 0;display:grid;gap:8px;overflow-wrap:anywhere}
+.member-profile-details div{display:grid;grid-template-columns:minmax(80px,1fr) minmax(0,2fr);gap:8px;padding:8px 0;border-top:1px solid var(--line)}
+.member-profile-details dt{font-weight:600}
+.member-profile-details dd{margin:0;white-space:pre-wrap}
+@media(max-width:740px){.profile-layout{grid-template-columns:minmax(0,1fr)}}
 .project-member-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;max-width:50%;gap:4px}
 .project-assignee-picker>div:empty{display:none}
 .project-assignee-picker label{min-height:44px}
