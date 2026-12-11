@@ -9,6 +9,8 @@ import { alignments, Callout, colors, headingLevels, highlights, insertTools, ta
 import { bindDropdowns, dropdown } from './dropdown';
 import { showNotice } from './notice';
 import { icon } from './ui';
+import { CommentMention, createMentionPicker } from './comment-mentions';
+import type { Person } from './types';
 
 function httpUrl(value: string) {
   try {
@@ -28,10 +30,11 @@ function editorContent(editor: Editor) {
 }
 
 export function createDescriptionEditor(root: HTMLElement, content: string, {
-  field = 'description', onUpdate,
+  field = 'description', onUpdate, mentionPeople,
 }: {
   field?: 'description' | 'comment';
   onUpdate?: (content: ReturnType<typeof editorContent>) => void;
+  mentionPeople?: () => Person[];
 } = {}) {
   const isComment = field === 'comment';
   const groupLabel = isComment ? 'จัดรูปแบบความคิดเห็น' : 'จัดรูปแบบรายละเอียด';
@@ -49,6 +52,7 @@ export function createDescriptionEditor(root: HTMLElement, content: string, {
       </div>
       ${toolMarkup[1]}
       <div class="td-rich-tools">
+        ${mentionPeople ? `<button type="button" data-rich-mention aria-label="แท็กสมาชิก" title="แท็กสมาชิก (@)">${icon('at-sign', 17)}</button>` : ''}
         <button type="button" data-rich-link aria-label="จัดการลิงก์" title="จัดการลิงก์" aria-pressed="false" aria-haspopup="dialog">${icon('link', 17)}</button>
         ${dropdown('insert', 'แทรกเนื้อหา', [['link', 'แทรกลิงก์'], ...insertTools.map(({name, label}) => [name, label] as const)], '＋ แทรก')}
       </div>
@@ -58,7 +62,8 @@ export function createDescriptionEditor(root: HTMLElement, content: string, {
         ${dropdown('language', 'ภาษาของบล็อกโค้ด', languages)}
       </div>
     </div><div data-rich-text></div>
-    <div class="td-rich-slash" role="listbox" aria-label="แทรกเนื้อหา" hidden></div>`;
+    <div class="td-rich-slash" role="listbox" aria-label="แทรกเนื้อหา" hidden></div>
+    ${mentionPeople ? '<div class="td-rich-menu td-mention-menu" role="listbox" data-mention-picker aria-label="เลือกสมาชิกที่ต้องการแท็ก" hidden></div>' : ''}`;
 
   const toolbar = root.querySelector('.td-rich-toolbar');
   const menus = bindDropdowns();
@@ -93,6 +98,8 @@ export function createDescriptionEditor(root: HTMLElement, content: string, {
   const slashMenu = root.querySelector<HTMLElement>('.td-rich-slash');
   const buttons = [...root.querySelectorAll<HTMLButtonElement>('[data-rich-format]')];
   const linkButton = root.querySelector<HTMLButtonElement>('[data-rich-link]');
+  const mentionButton = root.querySelector<HTMLButtonElement>('[data-rich-mention]');
+  const mentions = mentionPeople ? createMentionPicker(root, mentionPeople) : undefined;
   const slashTools = [{name: 'link', label: 'แทรกลิงก์', run: openLink}, ...insertTools];
   let linkDialog: HTMLDialogElement | undefined;
   let slash: {from: number; to: number; query: string} | undefined;
@@ -149,6 +156,7 @@ export function createDescriptionEditor(root: HTMLElement, content: string, {
     });
     linkButton.setAttribute('aria-pressed', String(editor.isActive('link')));
     linkButton.disabled = !editable;
+    if (mentionButton) mentionButton.disabled = !editable || !mentionPeople().length;
     heading.update(String(editor.getAttributes('heading').level || 0), editable);
     alignment.update(alignments.find(([value]) => editor.isActive({textAlign: value}))?.[0] || '', editable);
     color.update(editor.getAttributes('textStyle').color || '', editable);
@@ -166,6 +174,7 @@ export function createDescriptionEditor(root: HTMLElement, content: string, {
     }
     root.classList.toggle('td-rich-empty', editor.isEmpty);
     updateSlash(editor);
+    mentions?.update(editor);
   }
 
   const editor = new Editor({
@@ -180,6 +189,7 @@ export function createDescriptionEditor(root: HTMLElement, content: string, {
       TextAlign.configure({types: ['heading', 'paragraph']}),
       TaskList, TaskItem.configure({nested: true, HTMLAttributes: {'data-type': 'taskItem'}}),
       TableKit.configure({table: {renderWrapper: true}}), Callout,
+      ...(mentions ? [CommentMention] : []),
       Extension.create({
         name: 'descriptionShortcuts',
         addKeyboardShortcuts: () => ({'Mod-k': () => { openLink(); return true; }}),
@@ -190,8 +200,10 @@ export function createDescriptionEditor(root: HTMLElement, content: string, {
         id: `td-${field}`, class: 'td-rich-content', role: 'textbox', 'aria-multiline': 'true',
         'aria-labelledby': `td-${field}-label`, 'aria-placeholder': placeholder,
         'data-placeholder': placeholder,
+        ...(mentions ? { 'aria-autocomplete': 'list' } : {}),
       },
       handleKeyDown(_view, event) {
+        if (mentions?.handleKey(event)) return true;
         if (!slash || event.isComposing) return false;
         if (event.key === 'Enter' && !event.shiftKey) return runSlash(activeOption);
         if (event.key === 'Escape') {
@@ -207,6 +219,8 @@ export function createDescriptionEditor(root: HTMLElement, content: string, {
       },
     },
     onTransaction: ({editor}) => sync(editor),
+    onFocus: ({editor}) => mentions?.update(editor),
+    onBlur: () => mentions?.close(),
     onUpdate: ({editor}) => onUpdate?.(editorContent(editor)),
   });
 
@@ -223,6 +237,7 @@ export function createDescriptionEditor(root: HTMLElement, content: string, {
   };
   buttons.forEach((button, index) => { button.onclick = () => { tools[index].run(editor); }; });
   linkButton.onclick = openLink;
+  if (mentionButton) mentionButton.onclick = () => mentions?.insertTrigger(editor);
 
   function openLink() {
     if (linkDialog?.open || !editor.isEditable) return;
@@ -276,6 +291,7 @@ export function createDescriptionEditor(root: HTMLElement, content: string, {
     },
     destroy() {
       menus.destroy();
+      mentions?.destroy();
       editor.destroy();
       linkDialog?.close();
       linkDialog?.remove();

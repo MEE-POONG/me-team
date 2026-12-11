@@ -11,11 +11,11 @@ export const defaultNotificationPreferences: NotificationPreferences = {
 
 export type TaskActivity =
   | { kind: 'assigned' }
-  | { kind: 'comment' | 'reply'; commentId: string }
+  | { kind: 'comment' | 'reply' | 'mention'; commentId: string }
   | { kind: 'changed'; historyId: string; status?: { from: Status; to: Status }; deadline?: { from: string; to: string } };
 
 export const activityPreference = {
-  assigned: 'assignments', comment: 'comments', reply: 'comments', changed: 'changes',
+  assigned: 'assignments', comment: 'comments', reply: 'comments', mention: 'comments', changed: 'changes',
 } as const satisfies Record<TaskActivity['kind'], NotificationPreference>;
 
 type NotificationTarget = {

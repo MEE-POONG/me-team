@@ -368,7 +368,7 @@ h1,h2,h3,h4,p{margin:0}
 .inbox-task{font-weight:570}
 .inbox-row[data-unread="true"] .inbox-task{font-weight:700}
 .inbox-icon.assigned{color:var(--accent-strong);background:var(--accent-soft)}
-.inbox-icon.comment,.inbox-icon.reply{color:var(--tone-violet);background:color-mix(in srgb,var(--tone-violet) 12%,var(--surface))}
+.inbox-icon.comment,.inbox-icon.reply,.inbox-icon.mention{color:var(--tone-violet);background:color-mix(in srgb,var(--tone-violet) 12%,var(--surface))}
 .inbox-icon.changed{color:var(--tone-cobalt);background:color-mix(in srgb,var(--tone-cobalt) 12%,var(--surface))}
 .inbox-toggle{flex:none}
 .inbox-more{margin-top:14px}

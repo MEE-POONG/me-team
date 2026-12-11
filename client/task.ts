@@ -482,6 +482,12 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       const content = commentDraftHtml || `<p>${linkedText(commentDraft).replace(/\r?\n/g, '<br>')}</p>`;
       commentEditor = createDescriptionEditor(root, content, {
         field: 'comment',
+        mentionPeople: task.shared ? undefined : () => {
+          const state = ctx.getState();
+          const members = state.workspaces.find(workspace => workspace.id === task.workspaceId)?.memberIds ?? [];
+          const eligible = new Set(members);
+          return state.people.filter(person => person.id !== state.user.id && eligible.has(person.id));
+        },
         onUpdate({html, text}) { commentDraftHtml = html; commentDraft = text; },
       });
       if (busy) commentEditor.setEditable(false);

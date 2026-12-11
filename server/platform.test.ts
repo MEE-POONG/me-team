@@ -1197,6 +1197,48 @@ test('rich task comments keep formatted replies and legacy plain text', async t 
   assert.equal(comments[1].bodyHtml,'<p><strong>คำตอบ</strong></p><ul><li>รายการ</li></ul>');
 });
 
+test('comment mentions use current workspace membership and notify once with a link to the reply', async t => {
+  const createClient = await fixture(t);
+  const owner = createClient(), member = createClient(), outsider = createClient();
+  await owner.register('mention-author@example.test');
+  const {id:memberId} = await member.call('POST','register',{
+    name:'ทีม & ทดสอบ',email:'mention-member@example.test',password:'test-pass-1234',
+  });
+  const {id:outsiderId} = await outsider.register('mention-outsider@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{name:'ทีมกล่าวถึง',type:'group'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  await member.call('POST','join',{token});
+  const {id:taskId} = await owner.call('POST','tasks',{workspaceId,title:'งานสำหรับแท็กเพื่อน'},201);
+  const path = 'tasks/'+taskId;
+  const comments = path+'/comments';
+  const tag = (id:string, label:string) => `<span data-mention-id="${id}">${label}</span>`;
+  const {id:parentId} = await member.call('POST',comments,{body:'ช่วยตรวจให้หน่อย'},201);
+
+  const {id} = await owner.call('POST',comments,{
+    parentId,bodyHtml:`<p>${tag(memberId,'ชื่อปลอม')} ${tag(outsiderId,'@คนนอก')} และ ${tag(memberId,'<strong>ซ้ำ</strong>')}</p>`,
+  },201);
+  const [notice] = (await member.call('GET','notifications')).items;
+  assert.deepEqual([notice.kind,notice.taskId,notice.commentId,notice.alreadyRead],['mention',taskId,id,false]);
+  assert.equal((await member.call('GET','notifications')).items.length,1);
+  assert.deepEqual((await outsider.call('GET','notifications')).items,[]);
+  const {comments:[,reply]} = await member.call('GET',path);
+  assert.equal(reply.body,'@ทีม & ทดสอบ @คนนอก และ @ทีม & ทดสอบ');
+  assert.equal(reply.bodyHtml,`<p>${tag(memberId,'@ทีม &amp; ทดสอบ')} <span>@คนนอก</span> และ ${tag(memberId,'@ทีม &amp; ทดสอบ')}</p>`);
+
+  await owner.call('POST',comments,{body:'ข้อความธรรมดา @ทีม & ทดสอบ'},201);
+  assert.equal((await member.call('GET','notifications')).items.length,1);
+  await member.call('PATCH','notifications',{preference:'comments',enabled:false});
+  const {id:muted} = await owner.call('POST',comments,{bodyHtml:`<p>${tag(memberId,'@ทีม &amp; ทดสอบ')}</p>`},201);
+  await member.call('PATCH','notifications',{preference:'comments',enabled:true});
+  assert.ok(!(await member.call('GET','notifications')).items.some(item => item.commentId === muted));
+
+  await owner.call('POST',`workspaces/${workspaceId}/remove-member`,{userId:memberId});
+  const {id:late} = await owner.call('POST',comments,{bodyHtml:`<p>${tag(memberId,'@สมาชิกเก่า')}</p>`},201);
+  assert.equal((await owner.call('GET',path)).comments.find(item => item.id === late).bodyHtml,'<p><span>@สมาชิกเก่า</span></p>');
+  assert.deepEqual((await member.call('GET','notifications')).items,[]);
+  assert.equal(await rows(owner.store,'task_notifications').countDocuments({commentId:late}),0);
+});
+
 test('due reminders respect the account, membership, active status and current date after a reschedule', async t => {
   const newClient = await fixture(t);
   const owner = newClient(), member = newClient();

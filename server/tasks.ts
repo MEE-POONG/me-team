@@ -1,4 +1,4 @@
-import { cleanTaskDescription } from './task-description.ts';
+import { cleanTaskDescription, commentMentionIds } from './task-description.ts';
 import { randomUUID } from 'node:crypto';
 import { isDecisionStage, nextStatus, statusLabel, statusOrder, workflowNames } from '../shared/workflow.ts';
 import { taskBoardColumn, taskBoardColumnIds, type BoardPlacement, type TaskBoard } from '../shared/task-board.ts';
@@ -635,25 +635,33 @@ export async function restoreTask(s:Store, actorId:string, id:string, version:un
 
 export async function validateComment(s:Store, actorId:string, taskId:string, input:Input, withImage:boolean, forWrite = false) {
   const task = await getTask(s,actorId,taskId,false,forWrite ? 'write' : 'edit');
-  const rich = 'bodyHtml' in input
-    ? cleanTaskDescription(stringField(input.bodyHtml,'รูปแบบความคิดเห็น',65536))
-    : null;
+  const source = 'bodyHtml' in input ? stringField(input.bodyHtml,'รูปแบบความคิดเห็น',65536) : null;
+  const tagged = task.shared || !source ? [] : commentMentionIds(source).filter(id => id !== actorId);
+  const memberIds = tagged.length ? await rows(s,'members').distinct('userId',{
+    workspaceId:task.workspaceId,userId:{$in:tagged},
+  },opt(s)) : [];
+  const people = memberIds.length ? await rows(s,'users').find({_id:{$in:memberIds}},{
+    ...opt(s),projection:{name:1},
+  }).toArray() : [];
+  const rich = source === null ? null : cleanTaskDescription(source,new Map(people.map(person => [person._id,person.name])));
   const body = stringField(rich ? rich.text : input.body ?? '','ความคิดเห็น',4000,!withImage && !rich?.hasStructure);
   const bodyHtml = rich && (body || rich.hasStructure) ? rich.html : undefined;
   const parentId = input.parentId ? idField(input.parentId) : null;
   const parent = parentId ? await rows(s,'comments').findOne({_id:parentId,taskId},opt(s)) : null;
   if (parentId && !parent) throw noAccess();
-  return {body,bodyHtml,parentId,parentAuthorId:parent?.authorId,projectId:task.projectId,creatorId:task.creatorId};
+  return {body,bodyHtml,parentId,parentAuthorId:parent?.authorId,projectId:task.projectId,creatorId:task.creatorId,mentionIds:rich?.mentionIds ?? []};
 }
 
 export async function addComment(s:Store, actorId:string, taskId:string, input:Input, image?:{commentId:string,name:string}) {
-  const {body,bodyHtml,parentId,parentAuthorId,projectId,creatorId} = await validateComment(s,actorId,taskId,input,Boolean(image),true);
+  const {body,bodyHtml,parentId,parentAuthorId,projectId,creatorId,mentionIds} = await validateComment(s,actorId,taskId,input,Boolean(image),true);
   const id = image?.commentId ?? randomUUID();
   await rows(s,'comments').insertOne({_id:id,id,taskId,authorId:actorId,body,parentId,createdAt:new Date().toISOString(),
     ...(bodyHtml ? {bodyHtml} : {}),imageName:image?.name ?? null,seq:seq()},opt(s));
   const recipients = await taskParticipants(s,taskId,creatorId);
-  await recordTaskActivity(s,taskId,actorId,recipients.filter(userId => userId !== parentAuthorId),{kind:'comment',commentId:id});
-  if (parentAuthorId) await recordTaskActivity(s,taskId,actorId,[parentAuthorId],{kind:'reply',commentId:id});
+  const mentioned = new Set(mentionIds);
+  await recordTaskActivity(s,taskId,actorId,recipients.filter(userId => userId !== parentAuthorId && !mentioned.has(userId)),{kind:'comment',commentId:id});
+  if (parentAuthorId && !mentioned.has(parentAuthorId)) await recordTaskActivity(s,taskId,actorId,[parentAuthorId],{kind:'reply',commentId:id});
+  await recordTaskActivity(s,taskId,actorId,mentionIds,{kind:'mention',commentId:id});
   await updateProjectActivity(s,projectId);
   return id;
 }

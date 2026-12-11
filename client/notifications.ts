@@ -10,7 +10,7 @@ const batchSize = 25;
 export const notificationCategories = {
   due: { label: 'กำหนดส่ง', help: 'งานที่มอบหมายให้คุณ ภายใน 3 วันและงานเลยกำหนด' },
   assignments: { label: 'การมอบหมาย', help: 'เมื่อมีคนมอบหมายงานหรืองานย่อยให้คุณ' },
-  comments: { label: 'ความคิดเห็นและการตอบกลับ', help: 'ความคิดเห็นในงานที่คุณสร้างหรือรับผิดชอบ และการตอบกลับความคิดเห็นของคุณ' },
+  comments: { label: 'ความคิดเห็นและการตอบกลับ', help: 'ความคิดเห็นในงานของคุณ การตอบกลับ และเมื่อมีคนแท็กคุณ' },
   changes: { label: 'การเปลี่ยนแปลงงาน', help: 'การเปลี่ยนสถานะและกำหนดส่งในงานที่คุณสร้างหรือรับผิดชอบ' },
 } satisfies Record<NotificationPreference, { label: string; help: string }>;
 
@@ -31,6 +31,7 @@ function itemLabel(item: TaskNotification): [string, string] {
     case 'assigned': return ['มอบหมายงานให้คุณ', 'user-round-plus'];
     case 'comment': return ['แสดงความคิดเห็น', 'message-square'];
     case 'reply': return ['ตอบกลับความคิดเห็นของคุณ', 'message-circle'];
+    case 'mention': return ['แท็กคุณในความคิดเห็น', 'at-sign'];
     case 'changed':
       if (item.status && item.deadline) return ['เปลี่ยนสถานะและกำหนดส่ง', 'history'];
       return item.status ? ['เปลี่ยนสถานะ', 'arrow-left-right'] : ['เปลี่ยนกำหนดส่ง', 'calendar-days'];
