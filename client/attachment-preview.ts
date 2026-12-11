@@ -1,5 +1,5 @@
 import { fileSize, type ListedAttachment } from './task-attachments';
-import { contentSkeleton, esc, icon } from './ui';
+import { ApiError, contentSkeleton, esc, icon } from './ui';
 
 const imageTypes = new Map([
   ['jpg', 'image/jpeg'], ['jpeg', 'image/jpeg'], ['png', 'image/png'],
@@ -9,7 +9,30 @@ const textTypes = new Set(['txt', 'md', 'csv', 'tsv', 'log', 'json', 'xml', 'yam
 const archiveTypes = new Set(['zip', 'docx', 'xlsx']);
 const textLimit = 256 * 1024;
 
-export function openAttachmentPreview(file: ListedAttachment | File) {
+export type AttachmentPreviewCache = { current?: { url: string; tag: string; blob: Blob } };
+
+async function previewBlob(file: ListedAttachment | File, cache: AttachmentPreviewCache, signal: AbortSignal, prefixOnly: boolean) {
+  if (file instanceof File) return prefixOnly ? file.slice(0, textLimit) : file;
+  const cached = cache.current?.url === file.url ? cache.current : undefined;
+  const headers = new Headers();
+  if (prefixOnly) headers.set('Range', `bytes=0-${textLimit - 1}`);
+  if (cached) headers.set('If-None-Match', cached.tag);
+  const response = await fetch(file.url, { credentials: 'same-origin', cache: 'no-store', redirect: 'error', headers, signal });
+  signal.throwIfAborted();
+  if (response.status === 304 && cached) return cached.blob;
+  if (!response.ok) {
+    if (cached) cache.current = undefined;
+    throw new ApiError('เปิดตัวอย่างไฟล์ไม่ได้', response.status);
+  }
+  const received = await response.blob();
+  signal.throwIfAborted();
+  const blob = prefixOnly ? received.slice(0, textLimit) : received;
+  const tag = response.headers.get('etag');
+  cache.current = tag ? { url: file.url, tag, blob } : undefined;
+  return blob;
+}
+
+export function openAttachmentPreview(file: ListedAttachment | File, cache: AttachmentPreviewCache) {
   const dialog = document.createElement('dialog');
   const downloadUrl = 'url' in file ? file.url : '';
   dialog.className = 'td-dialog td-file-preview';
@@ -43,18 +66,12 @@ export function openAttachmentPreview(file: ListedAttachment | File) {
     const unavailable = downloadUrl ? 'เปิดตัวอย่างไฟล์ไม่ได้ ลองดาวน์โหลดไฟล์เพื่อเปิดดู' : 'เปิดตัวอย่างไฟล์นี้ไม่ได้';
     body.innerHTML = contentSkeleton('กำลังเปิดตัวอย่างไฟล์…', 'detail');
     try {
-      let blob: Blob;
-      if (file instanceof File) blob = file;
-      else {
-        const response = await fetch(downloadUrl, { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal });
-        if ([401, 403, 404].includes(response.status)) {
-          status('ไฟล์นี้ไม่อยู่ในรายการที่คุณเข้าถึงได้แล้ว');
-          dialog.querySelector('[download]')?.remove();
-          return;
-        }
-        if (!response.ok) throw new Error('Attachment request failed');
-        blob = await response.blob();
-      }
+      const prefixOnly = textTypes.has(extension) && file.size > textLimit;
+      const [blob, pdf, archive] = await Promise.all([
+        previewBlob(file, cache, signal, prefixOnly),
+        extension === 'pdf' ? import('./attachment-preview-pdf') : null,
+        archiveTypes.has(extension) ? import('./attachment-preview-archive') : null,
+      ]);
       signal.throwIfAborted();
       if (mime) {
         imageUrl = URL.createObjectURL(new Blob([blob], { type: mime }));
@@ -65,21 +82,23 @@ export function openAttachmentPreview(file: ListedAttachment | File) {
         await img.decode();
         signal.throwIfAborted();
         body.replaceChildren(img);
-      } else if (extension === 'pdf') {
-        const { renderPdfPreview } = await import('./attachment-preview-pdf');
-        await renderPdfPreview(blob, body, tools, signal, unavailable);
-      } else if (archiveTypes.has(extension)) {
-        const { renderArchivePreview } = await import('./attachment-preview-archive');
-        await renderArchivePreview(blob, extension, body, tools, signal, unavailable);
+      } else if (pdf) {
+        await pdf.renderPdfPreview(blob, body, tools, signal, unavailable);
+      } else if (archive) {
+        await archive.renderArchivePreview(blob, extension, body, tools, signal, unavailable);
       } else {
         const pre = document.createElement('pre');
         pre.className = 'td-preview-text';
-        pre.textContent = (await blob.slice(0, textLimit).text()) + (blob.size > textLimit ? '\n\n… แสดงเฉพาะส่วนต้นของไฟล์' : '');
+        pre.textContent = (await blob.text()) + (prefixOnly ? '\n\n… แสดงเฉพาะส่วนต้นของไฟล์' : '');
         signal.throwIfAborted();
         body.replaceChildren(pre);
       }
-    } catch {
-      if (!signal.aborted) status(unavailable);
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
+        status('ไฟล์นี้ไม่อยู่ในรายการที่คุณเข้าถึงได้แล้ว');
+        dialog.querySelector('[download]')?.remove();
+      } else status(unavailable);
     }
   }
 

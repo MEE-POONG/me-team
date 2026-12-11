@@ -160,8 +160,8 @@ test('task and comment files are atomic, downloadable only with current task acc
 
   function client() {
     let cookie = '';
-    async function send(path:string,method='GET',body?:FormData | object) {
-      const headers = new Headers({cookie});
+    async function send(path:string,method='GET',body?:FormData | object,requestHeaders:Record<string,string> = {}) {
+      const headers = new Headers({...requestHeaders,cookie});
       const multipart = body instanceof FormData;
       if (body && !multipart) headers.set('Content-Type','application/json');
       const response = await fetch(origin + path,{method,headers,body:multipart ? body : JSON.stringify(body)});
@@ -195,9 +195,23 @@ test('task and comment files are atomic, downloadable only with current task acc
   const attachmentBytes = Buffer.alloc(1024 * 1024 + 17, 65);
   attachmentBytes[attachmentBytes.length - 1] = 33;
   const sheet = new File([attachmentBytes],'บัญชี (ทดสอบ).xlsx');
-  const {id} = await owner.json('/api/tasks','POST',form([doc,sheet],{workspaceId:group.id,title:'งานที่มีเอกสาร'}),201);
+  const descriptionHtml = '<p><strong>' + 'รายละเอียดงานและเอกสารแนบ '.repeat(20).trim() + '</strong></p>';
+  const {id} = await owner.json('/api/tasks','POST',form([doc,sheet],{workspaceId:group.id,title:'งานที่มีเอกสาร',descriptionHtml}),201);
   const path = '/api/tasks/' + id;
   const initial = await member.json(path);
+  assert.equal(initial.descriptionHtml, descriptionHtml);
+  const overview = await member.send('/api/state?view=summary', 'GET', undefined, { 'Accept-Encoding': 'gzip' });
+  assert.equal(overview.headers.get('content-encoding'), 'gzip');
+  assert.match(overview.headers.get('cache-control'), /no-store/);
+  const summaryTask = (await overview.json()).tasks.find(task => task.id === id);
+  assert.equal(summaryTask.description, initial.description);
+  assert.equal(summaryTask.descriptionHtml, undefined);
+  assert.equal((await member.json('/api/state')).tasks.find(task => task.id === id).descriptionHtml, descriptionHtml);
+  const overviewTag = overview.headers.get('etag');
+  assert.ok(overviewTag);
+  const overviewAgain = await member.send('/api/state?view=summary', 'GET', undefined, { 'If-None-Match': overviewTag });
+  assert.equal(overviewAgain.status, 304);
+  assert.equal(await overviewAgain.text(), '');
   assert.deepEqual(initial.attachments.map(file=>file.name),[doc.name,sheet.name]);
   const [first,second] = initial.attachments;
   const download = await member.send(second.url);
@@ -209,11 +223,31 @@ test('task and comment files are atomic, downloadable only with current task acc
   assert.equal((await anonymous.send(second.url)).status,401);
   assert.equal((await guest.send(second.url)).status,404);
   assert.equal((await guest.send(path+'/files','POST',form([doc]))).status,404);
+  const partialHeaders = { Range: 'bytes=1048574-1048579' };
+  const partial = await member.send(second.url, 'GET', undefined, partialHeaders);
+  assert.equal(partial.status, 206);
+  assert.equal(partial.headers.get('content-range'), `bytes 1048574-1048579/${attachmentBytes.length}`);
+  assert.deepEqual(Buffer.from(await partial.arrayBuffer()), attachmentBytes.subarray(1048574, 1048580));
+  const tag = partial.headers.get('etag');
+  assert.ok(tag);
+  const unchanged = await member.send(second.url, 'GET', undefined, { ...partialHeaders, 'If-None-Match': tag });
+  assert.equal(unchanged.status, 304);
+  assert.equal(await unchanged.text(), '');
+  const suffix = await member.send(second.url, 'GET', undefined, { Range: 'bytes=-2' });
+  assert.equal(suffix.status, 206);
+  assert.deepEqual(Buffer.from(await suffix.arrayBuffer()), attachmentBytes.subarray(-2));
+  const absentRange = await member.send(second.url, 'GET', undefined, { Range: `bytes=${attachmentBytes.length}-` });
+  assert.equal(absentRange.status, 416);
+  assert.equal(absentRange.headers.get('content-range'), `bytes */${attachmentBytes.length}`);
+  assert.equal((await anonymous.send(second.url, 'GET', undefined, { 'If-None-Match': tag })).status,401);
 
   const version = (await owner.json('/api/state')).tasks.find(task=>task.id===id).version;
   await owner.json(path,'PATCH',form([doc],{version:version+1,title:'ต้องไม่ถูกบันทึก'}),409);
   assert.equal(await store.db.collection('attachments').countDocuments(),2);
   await owner.json(path,'PATCH',form([new File(['ข้อมูล'],'เพิ่มจากหน้าแก้ไข.txt')],{version,title:'อัปเดตงาน'}));
+  const updated = await member.send('/api/state?view=summary', 'GET', undefined, { 'If-None-Match': overviewTag });
+  assert.equal(updated.status, 200);
+  assert.equal((await updated.json()).tasks.find(task => task.id === id).title, 'อัปเดตงาน');
   assert.equal((await owner.json(path)).attachments.length,3);
   await member.json(path+'/files','POST',form([new File(['ZIP'],'เอกสารเพิ่ม.zip')]),201);
   assert.equal((await owner.json(path)).attachments.length,4);
@@ -228,12 +262,14 @@ test('task and comment files are atomic, downloadable only with current task acc
 
   const {link} = await owner.json(path+'/shares','POST',{email:'files-guest@example.test',role:'view',delivery:'link'});
   await guest.json('/api/task-shares/accept','POST',{token:link.split('=')[1]});
-  assert.equal((await guest.send(first.url)).status,200);
+  const sharedFile = await guest.send(first.url);
+  assert.equal(sharedFile.status,200);
+  await sharedFile.arrayBuffer();
   assert.equal((await guest.send(commentFile.url)).status,200);
   assert.equal((await guest.send(path+'/files','POST',form([doc]))).status,403);
   const {shares:[share]} = await owner.json(path+'/shares');
   await owner.json(path+'/shares/'+share.id,'DELETE',{});
-  assert.equal((await guest.send(first.url)).status,404);
+  assert.equal((await guest.send(first.url, 'GET', undefined, { 'If-None-Match': sharedFile.headers.get('etag')! })).status,404);
 
   const latest = (await owner.json('/api/state')).tasks.find(task=>task.id===id).version;
   await owner.json(path,'DELETE',{version:latest});

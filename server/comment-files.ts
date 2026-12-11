@@ -99,7 +99,7 @@ export async function removeTaskAttachment(store:Store,req:IncomingMessage,taskI
 export async function loadFileAttachment(store:Store,req:IncomingMessage,taskId:string,commentId:string | null,fileId:string) {
   const file = await atomic(store,async tx => {
     await getTask(tx,(await actor(tx,req)).id,taskId);
-    return readAttachment(tx,taskId,commentId,fileId);
+    return readAttachment(tx,taskId,commentId,fileId,req.headers);
   });
   await atomic(store,async tx => getTask(tx,(await actor(tx,req)).id,taskId));
   return file;
