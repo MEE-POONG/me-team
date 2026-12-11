@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import { enhanceFormControls, visibleFormControl } from '../client/form-controls';
 import { showNotice } from '../client/notice';
 
 type Field = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
@@ -18,6 +19,7 @@ function validationMessage(field: Field) {
 
 export default function FormValidationDialogs() {
   useEffect(() => {
+    const restoreControls = enhanceFormControls();
     let timer: number | undefined;
     function onInvalid(event: Event) {
       const field = event.target;
@@ -29,8 +31,10 @@ export default function FormValidationDialogs() {
       timer = window.setTimeout(() => {
         timer = undefined;
         if (!field.isConnected || field.validity.valid) return;
+        const control = field instanceof HTMLTextAreaElement ? field : visibleFormControl(field);
+        if (control !== field) control.setAttribute('aria-invalid', 'true');
         showNotice(validationMessage(field), 'ตรวจสอบข้อมูล', () => {
-          if (field.isConnected) field.focus();
+          if (control.isConnected) control.focus();
         });
       }, 0);
     }
@@ -38,6 +42,7 @@ export default function FormValidationDialogs() {
     return () => {
       window.clearTimeout(timer);
       document.removeEventListener('invalid', onInvalid, true);
+      restoreControls?.();
     };
   }, []);
   return null;

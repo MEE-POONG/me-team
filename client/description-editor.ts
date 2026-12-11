@@ -6,7 +6,7 @@ import { TextAlign } from '@tiptap/extension-text-align';
 import { Color, TextStyle } from '@tiptap/extension-text-style';
 import StarterKit from '@tiptap/starter-kit';
 import { alignments, Callout, colors, headingLevels, highlights, insertTools, tableTools, toolGroups } from './description-tools';
-import { bindDropdowns, dropdown } from './description-dropdown';
+import { bindDropdowns, dropdown } from './dropdown';
 import { showNotice } from './notice';
 import { icon } from './ui';
 
@@ -49,30 +49,32 @@ export function createDescriptionEditor(root: HTMLElement, content: string) {
     <div class="td-rich-slash" role="listbox" aria-label="แทรกเนื้อหา" hidden></div>`;
 
   const toolbar = root.querySelector('.td-rich-toolbar');
-  const menus = bindDropdowns(toolbar);
-  const heading = menus.bind('heading', value => {
+  const menus = bindDropdowns();
+  const bind = (name: string, change: (value: string) => void, actions = false) =>
+    menus.bind(toolbar.querySelector<HTMLElement>(`[data-dropdown="${name}"]`), change, {actions});
+  const heading = bind('heading', value => {
     const level = headingLevels.find(level => String(level) === value);
     if (level) editor.chain().focus().setHeading({level}).run();
     else editor.chain().focus().setParagraph().run();
   });
-  const alignment = menus.bind('align', value => {
+  const alignment = bind('align', value => {
     if (value) editor.chain().focus().setTextAlign(value).run();
     else editor.chain().focus().unsetTextAlign().run();
   });
-  const color = menus.bind('color', value => {
+  const color = bind('color', value => {
     if (value) editor.chain().focus().setColor(value).run();
     else editor.chain().focus().unsetColor().run();
   });
-  const highlight = menus.bind('highlight', value => {
+  const highlight = bind('highlight', value => {
     if (value) editor.chain().focus().setHighlight({color: value}).run();
     else editor.chain().focus().unsetHighlight().run();
   });
-  const insert = menus.bind('insert', value => slashTools.find(tool => tool.name === value)?.run(editor), true);
-  const table = menus.bind('table', value => {
+  const insert = bind('insert', value => slashTools.find(tool => tool.name === value)?.run(editor), true);
+  const table = bind('table', value => {
     const action = tableTools.find(([name]) => name === value)?.[0];
     if (action) editor.chain().focus()[action]().run();
   }, true);
-  const language = menus.bind('language', value => {
+  const language = bind('language', value => {
     editor.chain().focus().updateAttributes('codeBlock', {language: value || null}).run();
   });
   const contextTools = root.querySelector<HTMLElement>('[data-rich-context]');

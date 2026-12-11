@@ -486,7 +486,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       ${task.shared || inheritsPlan ? '' : `<label class="td-field"><span>โปรเจกต์</span><select name="projectId"><option value="">ไม่ระบุโปรเจกต์</option>${projects.map(project => `<option value="${esc(project.id)}"${project.id === task.projectId ? ' selected' : ''}>${esc(project.name)}</option>`).join('')}</select></label>`}
       ${inheritsPlan ? '' : workflowEditor(task, mode === 'create' || task.canEditWorkflow)}
       <label class="td-field"><span>วันที่เริ่ม</span><input type="date" name="startDate" value="${esc(task.startDate || '')}"></label>
-      <label class="td-field"><span>กำหนดส่ง</span><input type="date" name="dueDate" value="${esc(task.dueDate || '')}"></label>
+      <label class="td-field"><span>กำหนดส่ง</span><input type="date" name="dueDate" min="${esc(task.startDate || '')}" value="${esc(task.dueDate || '')}"></label>
       <label class="td-field"><span>ความสำคัญ</span><select name="priority">${options(priorities, priorityLabel, task.priority)}</select></label>
       <label class="td-check td-flag"><input type="checkbox" name="blocked"${task.blocked ? ' checked' : ''}>${icon('flag', 15)} ติดปัญหา</label>
       ${task.shared ? '' : `<fieldset class="td-people td-wide"><legend>ผู้รับผิดชอบ</legend><small class="td-assignee-count" data-assignee-count aria-live="polite"></small><div data-assignee-options>${assigneeOptions(state,task.projectId,task.assigneeIds)}</div></fieldset>`}
