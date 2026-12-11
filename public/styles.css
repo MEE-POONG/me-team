@@ -494,6 +494,10 @@ h1,h2,h3,h4,p{margin:0}
 .dialog-body>p+.field,.dialog-body>p+.picker-list,.dialog-body>p+form{margin-top:14px}
 .dialog-actions,.form-footer,.choices{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .dialog-actions{margin:17px 0 0}.form-footer{justify-content:flex-end;margin-top:17px}
+.creation-destination{min-width:0;margin:0;color:var(--muted);font-size:12px;line-height:1.55;overflow-wrap:anywhere}
+.creation-destination strong{color:var(--text)}
+.dialog-body form>.creation-destination{margin-top:12px}
+.creation-destination+.form-footer{margin-top:8px}
 .project-member-picker{display:grid;gap:8px;margin-block:12px;justify-items:start}
 .project-member-picker .field{width:100%;margin:0}
 .project-people-dialog{width:min(680px,calc(100vw - 28px))}

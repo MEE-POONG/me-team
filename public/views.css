@@ -334,6 +334,7 @@
 .mt-board-add summary { display: flex; align-items: center; gap: 6px; padding: 5px; color: var(--accent-strong); cursor: pointer; }
 .mt-board-add summary::-webkit-details-marker { display: none; }
 .mt-board-add form { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.mt-board-add .creation-destination { flex: 1 1 100%; }
 .mt-board-add input { flex: 1 1 105px; min-width: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); }
 .mt-board-add button { min-height: 32px; padding: 4px 10px; }
 .mt-card-cover { display: block; width: 100%; aspect-ratio: 2.6; object-fit: cover; border-radius: 5px; }

@@ -36,6 +36,7 @@ import { collaborationCount, collaborationEndpoint, collaborationLink, collabora
 
 const demoAccountKey = 'meteam-selected-demo';
 const workspaceCookie = 'meteam_workspace';
+type WorkspaceHistoryState = {meteamWorkspace?: {userId: string; workspaceId: string}};
 
 function rememberedWorkspace(userId: string) {
   const prefix = `${workspaceCookie}=${encodeURIComponent(userId)}:`;
@@ -45,6 +46,16 @@ function rememberedWorkspace(userId: string) {
   } catch {
     return undefined;
   }
+}
+
+function preferredWorkspace(snapshot: AppState, entry: WorkspaceHistoryState | null = history.state) {
+  const saved = entry?.meteamWorkspace;
+  const historyId = saved?.userId === snapshot.user.id ? saved.workspaceId : undefined;
+  const rememberedId = rememberedWorkspace(snapshot.user.id);
+  const workspaces = snapshot.workspaces;
+  return workspaces.find(item => item.id === historyId)?.id
+    ?? workspaces.find(item => item.id === rememberedId)?.id
+    ?? workspaces[0]?.id;
 }
 
 function writeWorkspaceCookie(value?: string) {
@@ -210,16 +221,20 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
   function syncRouteUrl(mode: 'push' | 'replace' = 'push') {
     const nextPath = workspaceRoutePath(ui.page, ui.projectId);
     const current = new URL(location.href);
-    if (current.pathname === nextPath && !(mode === 'push' && (current.searchParams.has('task') || current.searchParams.has(collaborationQuery) || current.searchParams.has('audit')))) return;
+    const previous = history.state?.meteamWorkspace;
+    const workspaceEntry = state && ui.workspaceId ? {userId:state.user.id, workspaceId:ui.workspaceId} : undefined;
+    const sameWorkspace = previous?.userId === workspaceEntry?.userId && previous?.workspaceId === workspaceEntry?.workspaceId;
+    if (current.pathname === nextPath && sameWorkspace && !(mode === 'push' && (current.searchParams.has('task') || current.searchParams.has(collaborationQuery) || current.searchParams.has('audit')))) return;
+    const entry = {...history.state,meteamWorkspace:workspaceEntry};
     current.pathname = nextPath;
     if (mode === 'push' || ui.page !== 'project') for (const key of auditLocationKeys) current.searchParams.delete(key);
     if (mode === 'push') {
       current.searchParams.delete('task');
       current.searchParams.delete(collaborationQuery);
       current.hash = '';
-      history.pushState(history.state, '', current);
+      history.pushState(entry, '', current);
     } else {
-      history.replaceState(history.state, '', current);
+      history.replaceState(entry, '', current);
     }
   }
   function closeShareDialog() {
@@ -282,7 +297,7 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     mcpDialog?.close();
     mcpDialog = undefined;
   }
-  async function navigate(page: WorkspacePage = 'overview', projectId: string | null = null, metric = '', historyMode: 'push' | 'replace' | 'none' = 'push') {
+  async function navigate(page: WorkspacePage = 'overview', projectId: string | null = null, metric = '', historyMode: 'push' | 'replace' | 'none' = 'push', verifyWorkspace = false) {
     if (ui.page !== page || ui.projectId !== projectId || historyMode === 'push' && readTaskLink(new URL(location.href))) closeTaskDialog();
     closeShareDialog();
     closeMcpDialog();
@@ -298,9 +313,13 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     if (historyMode !== 'none') syncRouteUrl(historyMode);
     closeDialog();
     scopeError = false;
-    render();
+    if (verifyWorkspace) {
+      await withLoading('กำลังตรวจพื้นที่ทำงาน…',loadPage);
+    } else {
+      render();
+      if (stateScope !== projectScope() || (loading && requestedScope !== projectScope())) await loadPage();
+    }
     window.scrollTo(0, 0);
-    if (stateScope !== projectScope() || (loading && requestedScope !== projectScope())) await loadPage();
     if (ui.page === page && ui.projectId === projectId && document.activeElement === document.body) {
       const heading = app.querySelector<HTMLElement>('#main h1');
       if (heading) {
@@ -557,6 +576,7 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
         onBoardChange: canManageStructure ? change => changeTaskBoard(parent.id, change) : undefined,
         onPlaceBoardCard: canMoveCards ? move => placeBoardCard(parent.id, move) : undefined,
         onBoardDragEnd: finishBoardDrag, notify, onOpen: id => openTask(taskContext, id),
+        saveDestination: parent.shared ? 'งานที่แชร์กับฉัน' : state.workspaces.find(space=>space.id === parent.workspaceId)?.name,
         onMoveMainCard: moveMainCard, onCreate: createTask, onQuickCreate: quickCreateTask
       });
       return;
@@ -584,7 +604,7 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
       onMoveToProject: id => showDialog('task-project-move', id),
       onDeleteTask: id => showDialog('task-delete', id),
       folderNames: new Map((state.taskFolders ?? []).map(folder => [folder.id, folder.name])), taskFolderIds: state.taskFolderIds,
-      onMoveMainCard: moveMainCard, onCreate: createTask, onQuickCreate: quickCreateTask
+      saveDestination: workspace().name, onMoveMainCard: moveMainCard, onCreate: createTask, onQuickCreate: quickCreateTask
     });
   }
   function invitePrompt() {
@@ -1004,7 +1024,7 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
       app.innerHTML = `<main class="startup"><h1>ยังไม่มีพื้นที่ทำงาน</h1><button type="button" class="primary" data-action="workspaces">${icon('layers', 16)}เปิดเมนูพื้นที่ทำงาน</button></main>`;
       return;
     }
-    const switching = stateScope !== projectScope();
+    const switching = scopeError || stateScope !== projectScope();
     const parent = switching ? null : boardTask();
     const content = switching ? (scopeError
       ? '<button class="secondary" data-action="retry-page">ลองโหลดหน้านี้อีกครั้ง</button>'
@@ -1081,10 +1101,7 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
         ui.workspaceId = matchedProject.workspaceId;
       }
     }
-    if (!ui.workspaceId) {
-      const rememberedId = rememberedWorkspace(next.user.id);
-      ui.workspaceId = next.workspaces.find(w => w.id === rememberedId)?.id ?? next.workspaces[0]?.id;
-    }
+    if (!ui.workspaceId) ui.workspaceId = preferredWorkspace(next);
     if (next.user.demo && (ui.page === 'shared' || ui.page === 'profile')) ui.page = 'overview';
     const hasProject = ui.page === 'shared' ? Boolean(sharedProject())
       : next.projects.some(p => p.id === ui.projectId && p.workspaceId === ui.workspaceId);
@@ -1199,6 +1216,7 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     if (!task) { notify('ไม่พบงานนี้ หรือบัญชีนี้ไม่มีสิทธิ์เข้าถึง'); return; }
     if (!task.shared && ui.workspaceId !== task.workspaceId) {
       ui.workspaceId = task.workspaceId;
+      syncRouteUrl('replace');
       render();
     }
     openTask(taskContext, task.id);
@@ -1709,7 +1727,7 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     restoreAuditFromLocation();
     openBillingReturn();
   }
-  window.addEventListener('popstate', async () => {
+  window.addEventListener('popstate', async event => {
     if (!state) return;
     const destination = new URL(location.href);
     const nextCollaboration = readCollaborationId(destination);
@@ -1719,21 +1737,25 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     const route = parseWorkspaceRoute(destination.pathname);
     if (!route) return navigate('overview', null, '', 'replace');
     if ((route.page === 'shared' || route.page === 'profile') && state.user.demo) return navigate('overview', null, '', 'replace');
-    if (route.page === ui.page && route.projectId === ui.projectId && sameCollaboration && stateScope === projectScope()) {
+    const matched = route.page === 'project' && route.projectId ? state.projects.find(p => p.id === route.projectId) : undefined;
+    const nextWorkspace = matched && state.workspaces.some(w => w.id === matched.workspaceId)
+      ? matched.workspaceId : preferredWorkspace(state,event.state);
+    const sameWorkspace = nextWorkspace === ui.workspaceId;
+    if (route.page === ui.page && route.projectId === ui.projectId && sameWorkspace && sameCollaboration && stateScope === projectScope()) {
       openLinkedTask(true);
       restoreAuditFromLocation();
       return;
     }
+    if (!sameWorkspace) closeTaskDialog();
+    ui.workspaceId = nextWorkspace;
     if (route.page === 'shared' && route.projectId) {
       if (!state.sharedProjects?.some(p => p.id === route.projectId)) return navigate('shared', null, '', 'replace');
-      await navigate('shared', route.projectId, '', 'none');
+      await navigate('shared', route.projectId, '', 'none', !sameWorkspace);
     } else if (route.page === 'project' && route.projectId) {
-      const matched = state.projects.find(p => p.id === route.projectId);
       if (!matched || !state.workspaces.some(w => w.id === matched.workspaceId)) return navigate('overview', null, '', 'replace');
-      ui.workspaceId = matched.workspaceId;
-      await navigate('project', matched.id, '', 'none');
+      await navigate('project', matched.id, '', 'none', !sameWorkspace);
     } else {
-      await navigate(route.page, null, '', 'none');
+      await navigate(route.page, null, '', 'none', !sameWorkspace);
     }
     if (location.href === destination.href && state && stateScope === projectScope()) {
       focusLinkedCollaboration(); openLinkedTask(true); restoreAuditFromLocation();

@@ -1,4 +1,4 @@
-import { ApiError, api, assigneeChoices, avatar, canMoveAcrossBoardColumns, createRequestId, esc, icon, loadingPopup, priorityLabel, projectColor, setLoadingNotice, statusLabel, updateAssigneeCount } from './ui';
+import { ApiError, api, assigneeChoices, avatar, canMoveAcrossBoardColumns, createRequestId, creationDestination, esc, icon, loadingPopup, priorityLabel, projectColor, setLoadingNotice, statusLabel, updateAssigneeCount } from './ui';
 import { BoardMoveUnconfirmed, createBoardMove, sendBoardMove, type BoardMoveRequest } from './board-move';
 import { planFields, handlePlanFieldChange } from './plan-fields';
 import { bindImagePreviews, entityImageSrc, imageEditor, saveEntityImage, validateImageSelection, type ImageEntity } from './entity-image';
@@ -45,7 +45,7 @@ function lockBoardMoveFields(form: HTMLFormElement, locked: boolean) {
   const cards = form.querySelector<HTMLFieldSetElement>('.board-move-fieldset');
   if (cards) cards.disabled = locked;
 }
-const footer = (text) => `<div class="form-footer"><button type="button" class="secondary" data-close>ยกเลิก</button><button class="primary" type="submit">${text}</button></div>`;
+const footer = (text: string, descriptionId?: string) => `<div class="form-footer"><button type="button" class="secondary" data-close>ยกเลิก</button><button class="primary" type="submit"${descriptionId ? ` aria-describedby="${descriptionId}"` : ''}>${text}</button></div>`;
 const bioField = (label: string, name: string, value = '') => `<label class="field">${label}<textarea name="${name}" rows="3" maxlength="500">${esc(value)}</textarea></label>`;
 const currentPassword = () => input('รหัสผ่านปัจจุบัน', 'currentPassword', 'type="password" required maxlength="256" autocomplete="current-password"');
 
@@ -418,7 +418,8 @@ function panel(type, returned?: BillingReturn, projectWorkspaceId?: string) {
     const destination = projectDestinationField(context.state().workspaces, chooseWorkspace ? undefined : ws);
     const nameAttributes = `required maxlength="100" autocomplete="off"${chooseWorkspace ? '' : ' autofocus'}`;
     content('สร้างโปรเจกต์', `<form data-form="project"${user.demo ? ' data-demo' : ''}>${destination}${projectCreationQuotaMarkup}${input('ชื่อโปรเจกต์', 'name', nameAttributes)}${projectDetailsFields()}
-      ${projectAssigneeFields('ผู้ที่เลือกจะเป็นสมาชิกโปรเจกต์ด้วย')}${projectColorFields(defaultProjectColor)}${planFields()}${imageEditor('ภาพปกโปรเจกต์')}${footer('สร้างโปรเจกต์')}</form>`);
+      ${projectAssigneeFields('ผู้ที่เลือกจะเป็นสมาชิกโปรเจกต์ด้วย')}${projectColorFields(defaultProjectColor)}${planFields()}${imageEditor('ภาพปกโปรเจกต์')}
+      ${creationDestination(chooseWorkspace ? 'เลือกพื้นที่ทำงาน' : ws.name,'project-save-destination')}${footer('สร้างโปรเจกต์','project-save-destination')}</form>`);
     const form = modal.querySelector<HTMLFormElement>('form[data-form="project"]');
     fillProjectAssignees(form, chooseWorkspace ? undefined : ws);
     void refreshProjectCreationQuota(form);
@@ -622,6 +623,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, coun
     if (field instanceof HTMLInputElement && field.name === 'assigneeId' && field.form) updateAssigneeCount(field.form);
     if (field instanceof HTMLSelectElement && field.name === 'workspaceId' && field.form?.dataset.form === 'project') {
       const workspace = context.state().workspaces.find((item: Workspace) => item.id === field.value);
+      field.form.querySelector('#project-save-destination strong').textContent = workspace?.name ?? 'เลือกพื้นที่ทำงาน';
       fillProjectAssignees(field.form, workspace);
       void refreshProjectCreationQuota(field.form);
     }

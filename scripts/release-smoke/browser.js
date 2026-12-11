@@ -25,6 +25,18 @@ async page => {
     await dialog.getByText(message, {exact:true}).waitFor();
     await dialog.getByRole('button', {name:'ตกลง', exact:true}).click();
   };
+  async function openTask(screen, projectId, taskId, title) {
+    await screen.goto(`${main}/workspace/projects/${projectId}?task=${taskId}`);
+    const dialog = screen.locator('.td-dialog[open]');
+    await dialog.getByRole('heading',{name:title,exact:true}).waitFor();
+    return dialog;
+  }
+  async function editField(dialog, label) {
+    await dialog.getByRole('button',{name:`แก้ไข${label}`,exact:true}).click();
+    const form = dialog.getByRole('form',{name:`แก้ไข${label}`,exact:true});
+    await form.waitFor();
+    return form;
+  }
   async function register(screen, role) {
     const email = `qa-${role}-${nonce}@example.test`;
     await screen.goto(main + '/register');
@@ -139,6 +151,39 @@ async page => {
       'Subtask was not saved under the parent');
     await parent.getByRole('button',{name:'ปิดหน้าต่าง',exact:true}).click();
 
+    const [ownerTask, memberTask] = await Promise.all([
+      openTask(page,projectId,parentId,parentTitle), openTask(member,projectId,parentId,parentTitle),
+    ]);
+    const [titleForm, priorityForm] = await Promise.all([editField(ownerTask,'ชื่องาน'),editField(memberTask,'ความสำคัญ')]);
+    const renamed = `${parentTitle} renamed`;
+    await titleForm.getByRole('textbox',{name:'ชื่องาน',exact:true}).fill(renamed);
+    await priorityForm.getByRole('button',{name:'ความสำคัญ',exact:true}).click();
+    await member.getByRole('option',{name:'สูง',exact:true}).click();
+    await priorityForm.getByRole('button',{name:'บันทึก',exact:true}).click();
+    await memberTask.getByText('บันทึกความสำคัญแล้ว',{exact:true}).waitFor();
+    await titleForm.getByRole('button',{name:'บันทึก',exact:true}).click();
+    await ownerTask.getByRole('heading',{name:renamed,exact:true}).waitFor();
+    const latest = async () => (await (await page.request.get(`${main}/api/state?view=summary&projectId=${projectId}`)).json()).tasks.find(task=>task.id===parentId);
+    const changed = await latest();
+    assert(changed.title === renamed && changed.priority === 'high', 'Different task fields did not preserve both edits');
+
+    const currentMemberTask = await openTask(member,projectId,parentId,renamed);
+    const [ownerNext, memberDraft] = await Promise.all([editField(ownerTask,'ชื่องาน'),editField(currentMemberTask,'ชื่องาน')]);
+    const committed = `${parentTitle} committed`;
+    const draftTitle = `${parentTitle} draft`;
+    await ownerNext.getByRole('textbox',{name:'ชื่องาน',exact:true}).fill(committed);
+    const draftInput = memberDraft.getByRole('textbox',{name:'ชื่องาน',exact:true});
+    await draftInput.fill(draftTitle);
+    await ownerNext.getByRole('button',{name:'บันทึก',exact:true}).click();
+    await ownerTask.getByRole('heading',{name:committed,exact:true}).waitFor();
+    await memberDraft.getByRole('button',{name:'บันทึก',exact:true}).click();
+    await memberDraft.getByRole('button',{name:'ดูค่าล่าสุด',exact:true}).click();
+    await memberDraft.locator('[data-conflict-preview]').getByText(committed,{exact:true}).waitFor();
+    assert(await draftInput.inputValue() === draftTitle, 'Review discarded the conflicting task draft');
+    await memberDraft.getByRole('button',{name:'ยกเลิก',exact:true}).click();
+    assert((await latest()).title === committed, 'Review or cancellation changed the committed title');
+    await currentMemberTask.getByRole('button',{name:'ปิดหน้าต่าง',exact:true}).click();
+
     await member.getByRole('button',{name:'ส่งข้อเสนอแนะ',exact:true}).click();
     const feedbackForm = member.getByRole('dialog',{name:'ส่งข้อเสนอแนะ',exact:true});
     await feedbackForm.getByRole('button',{name:'หมวดข้อเสนอแนะ',exact:true}).click();
@@ -169,11 +214,25 @@ async page => {
     releaseRefresh();
     await feedbackPanel.getByText('กำลังโหลดข้อเสนอแนะล่าสุด…',{exact:true}).waitFor({state:'hidden'});
     await feedbackPanel.getByText(reference,{exact:true}).waitFor();
+    const search = feedbackPanel.getByRole('searchbox',{name:'เลขอ้างอิงข้อเสนอแนะ',exact:true});
+    await search.fill(reference);
+    await search.press('Enter');
+    await feedbackPanel.getByText('พบข้อเสนอแนะตรงกับเลขอ้างอิง',{exact:true}).waitFor();
+    await feedbackPanel.locator('details[open]').getByText(reference,{exact:true}).waitFor();
+    assert((await member.request.get(`${office}/api/admin/feedback?reference=${encodeURIComponent(reference)}`)).status() === 401,
+      'Member could use the Office reference lookup');
+    await search.fill(reference.slice(0,-1));
+    await search.press('Enter');
+    await feedbackPanel.getByText('ไม่พบข้อเสนอแนะสำหรับเลขอ้างอิงนี้',{exact:true}).waitFor();
+    await feedbackPanel.getByRole('button',{name:'ล้างการค้นหา',exact:true}).click();
+    await item.waitFor();
+    assert(await search.inputValue() === '', 'Clearing the reference search did not restore the inbox');
     assert(await feedbackPanel.evaluate(element=>element.scrollWidth<=element.clientWidth+1), 'Office feedback overflowed mobile viewport');
     await page.goto(main+'/workspace/projects/'+projectId);
     await page.getByRole('heading',{name:projectName,exact:true}).waitFor();
     assert(!errors.length,errors.join('\n'));
-    return {smtpVerifiedAccounts:2,joinedTeam:true,createdProject:true,subtaskSaved:true,officeMatchedReceipt:true,memberDenied:401,
+    return {smtpVerifiedAccounts:2,joinedTeam:true,createdProject:true,subtaskSaved:true,differentFieldsPreserved:true,sameFieldDraftPreserved:true,
+      officeMatchedReceipt:true,officeReferenceLookup:true,memberDenied:401,
       skeletonHeight,rowHeight,emptyAndErrorDistinct:true,retainedDuringRefresh:true,viewports:[1366,340],pageErrors:errors.length};
   } finally {
     await memberContext.close();

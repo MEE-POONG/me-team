@@ -42,6 +42,7 @@
 .td-window-actions .td-fullscreen-btn { display: inline-flex; flex: none; width: auto; padding-inline: 8px; gap: 6px; font-size: 12px; white-space: nowrap; }
 .td-scroll { padding: 22px 26px 24px; overflow-y: auto; overscroll-behavior: contain; min-height: 0; }
 .td-footer { border-top: 1px solid var(--line); justify-content: flex-end; }
+.td-footer .creation-destination { flex: 1 1 210px; }
 .td-push { flex: 1; }
 .td-btn { border-radius: 7px; padding: 7px 12px; line-height: 1.5; min-height: 34px; display: inline-flex; justify-content: center; align-items: center; gap: 7px; font-size: 13px !important; font-weight: 600 !important; border: 1px solid transparent; background: transparent; }
 .td-btn-primary { background: var(--accent); color: #fff !important; }

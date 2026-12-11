@@ -1,4 +1,4 @@
-import { api, avatar, esc, icon, contentSkeleton, loadingPopup, priorityLabel, setLoadingNotice, updateAssigneeCount, waitingNotice } from './ui';
+import { api, avatar, creationDestination, esc, icon, contentSkeleton, loadingPopup, priorityLabel, setLoadingNotice, updateAssigneeCount, waitingNotice } from './ui';
 import { bindImagePreviews, dialogPreviewUrl, checkImage, entityImageSrc, imageEditor, imageTypes, saveEntityImage, validateImageSelection } from './entity-image';
 import { statusLabel, workflowNames, workflowSteps } from '../shared/workflow';
 import { handlePlanFieldChange, planFields, updatePlanFields } from './plan-fields';
@@ -253,6 +253,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       return;
     }
     if (!entry?.canShare && !entry?.canInvite) closeShares?.();
+    if (mode === 'create') updateSaveDestination(state);
     if (inlineEdit && entry && entry.workspaceId === task.workspaceId && entry.shared === task.shared
       && (entry.workAccessRootId === task.workAccessRootId || inlineEdit.field === 'parentId' && inlineEdit.state === 'saved')
       && (entry.parentId === task.parentId || inlineEdit.field === 'parentId')
@@ -409,6 +410,20 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       : state.projects.find(item => item.id === task.projectId);
     const projectTrail = project ? `${icon('chevron-right', 13)}<span>${esc(project.name)}</span>` : '';
     return `<nav class="td-trail" aria-label="เส้นทางงาน"><span>${esc(task.shared ? 'งานที่แชร์กับฉัน' : space?.name || 'พื้นที่ทำงาน')}</span>${projectTrail}${ancestors.reverse().map(item => `${icon('chevron-right', 13)}${item}`).join('')}</nav>`;
+  }
+
+  function saveDestination(state: AppState, projectId = task.projectId) {
+    const workspace = state.workspaces.find(item => item.id === task.workspaceId);
+    const project = task.shared ? state.sharedProjects?.find(item => item.id === projectId) : state.projects.find(item => item.id === projectId);
+    return [task.shared ? 'งานที่แชร์กับฉัน' : workspace?.name,project?.name].filter(Boolean).join(' › ') || 'พื้นที่ทำงาน';
+  }
+
+  function updateSaveDestination(state: AppState) {
+    const display = $('#td-save-destination strong');
+    if (!display) return;
+    const project = $<HTMLSelectElement>('#td-edit-form [name="projectId"]');
+    const destination = saveDestination(state,project ? project.value || null : task.projectId);
+    if (display.textContent !== destination) display.textContent = destination;
   }
 
   function subtasks(state: AppState) {
@@ -1009,7 +1024,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       <div class="td-window-actions">${isDetail ? copyTaskLinkButton(task.id, 'data-act') : ''}${isDelete ? '' : `<button type="button" class="td-icon-btn td-fullscreen-btn" data-act="fullscreen" aria-label="${fullscreenLabel()}" title="${fullscreenLabel()}">${fullscreenContent()}</button>`}
       <button type="button" class="td-icon-btn" data-act="close" aria-label="ปิดหน้าต่าง">${icon('x', 19)}</button></div></header>
       <div class="td-scroll">${action('reload', 'โหลดข้อมูลล่าสุด', null, 'td-btn-secondary td-reload', 'hidden')}${isDetail ? detailBody(state) : isDelete ? `<h2 id="td-title" tabindex="-1">ย้ายงานเข้าถังขยะ?</h2><p class="td-delete-note">งาน “${esc(task.title)}” และงานย่อย ${taskFamily(task, state.tasks).descendantCount} งาน รวมถึงความคิดเห็นและประวัติของงานเหล่านี้ จะถูกย้ายไปพร้อมกัน คุณกู้คืนได้จากถังขยะภายในเวลาที่กำหนด</p>` : createBody(state)}</div>
-      <footer class="td-footer">${isDetail ? `${task.canDelete === false ? '' : action('delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger-plain')}<div class="td-push"></div>${task.canManageWorkAccess ? action('work-access','สมาชิกงาน','users','td-btn-secondary') : ''}${task.canShare || task.canInvite ? action('share', task.canInvite ? 'เชิญร่วมงาน' : task.projectId ? 'แชร์โปรเจกต์' : 'แชร์งาน', 'user-plus', 'td-btn-secondary') : ''}` : `${action('cancel', 'ยกเลิก', '', 'td-btn-secondary')} ${isDelete ? action('confirm-delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger') : `<button type="submit" form="td-edit-form" class="td-btn td-btn-primary">${icon('plus', 16)} ${task.parentId ? 'สร้างงานย่อย' : 'สร้างงาน'}</button>`}`}</footer>`;
+      <footer class="td-footer">${isDetail ? `${task.canDelete === false ? '' : action('delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger-plain')}<div class="td-push"></div>${task.canManageWorkAccess ? action('work-access','สมาชิกงาน','users','td-btn-secondary') : ''}${task.canShare || task.canInvite ? action('share', task.canInvite ? 'เชิญร่วมงาน' : task.projectId ? 'แชร์โปรเจกต์' : 'แชร์งาน', 'user-plus', 'td-btn-secondary') : ''}` : `${isDelete ? '' : creationDestination(saveDestination(state),'td-save-destination')}${action('cancel', 'ยกเลิก', '', 'td-btn-secondary')} ${isDelete ? action('confirm-delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger') : `<button type="submit" form="td-edit-form" class="td-btn td-btn-primary" aria-describedby="td-save-destination">${icon('plus', 16)} ${task.parentId ? 'สร้างงานย่อย' : 'สร้างงาน'}</button>`}`}</footer>`;
     if (isDetail) { renderActivity(); renderWorkContributions(); }
     else if (!isDelete) {
       updateAssigneeCount(dialog);
@@ -1140,6 +1155,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const input = event.target as HTMLSelectElement;
     if (mode !== 'create' || input.name !== 'projectId' || task.parentId) return;
     const state = ctx.getState();
+    updateSaveDestination(state);
     const selected = [...dialog.querySelectorAll<HTMLInputElement>('input[name="assigneeId"]:checked')].map(input=>input.value);
     const holder = $('[data-assignee-options]');
     if (holder) holder.innerHTML = taskAssigneeOptions(state,task.workspaceId,input.value || null,selected);

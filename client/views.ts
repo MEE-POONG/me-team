@@ -1,5 +1,5 @@
 import { copyTaskLink, copyTaskLinkButton, taskCardId } from './task-links';
-import { avatar, canMoveAcrossBoardColumns, canReorderBoardCard, dateLabel, esc, icon, priorityLabel, projectColor, terminal, todayKey, waitingNotice } from './ui';
+import { avatar, canMoveAcrossBoardColumns, canReorderBoardCard, creationDestination, dateLabel, esc, icon, priorityLabel, projectColor, terminal, todayKey, waitingNotice } from './ui';
 import { entityImageSrc } from './entity-image';
 import { positionFieldPopover } from './dropdown';
 import type { Person, Project, Task, Workspace } from './types';
@@ -28,6 +28,7 @@ export interface ViewContext {
   showWorkspace: boolean;
   onOpen: (id: string) => void;
   canCreate?: boolean;
+  saveDestination?: string;
   taskBoard?: TaskBoard;
   onRenameBoardColumn?: (id: string) => void;
   onDeleteBoardColumn?: (id: string) => void;
@@ -307,7 +308,7 @@ function board(env: ViewEnv) {
       </header>
       <div class="mt-card-list">${tasks.map(task => boardCard(task, env)).join('')}</div>
       ${(id === 'todo' || isCustom) && env.canCreate !== false ? `<details class="mt-board-add"><summary>${icon('plus', 15)} ${env.taskBoard ? 'เพิ่มงานย่อย' : 'เพิ่มงาน'}</summary>
-        <form data-board-create${isCustom ? ` data-column-id="${id}"` : ''}><input name="title" aria-label="ชื่องาน" placeholder="ชื่องาน" maxlength="200" required>
+        <form data-board-create${isCustom ? ` data-column-id="${id}"` : ''}>${env.saveDestination ? creationDestination(env.saveDestination) : ''}<input name="title" aria-label="ชื่องาน" placeholder="ชื่องาน" maxlength="200" required>
           <button type="submit" class="primary">เพิ่ม</button>
         </form></details>` : ''}
     </section>`;

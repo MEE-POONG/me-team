@@ -1,4 +1,4 @@
-import { api, esc, icon, setButtonLoading } from './ui';
+import { api, creationDestination, icon, setButtonLoading } from './ui';
 
 export function openAdvisorTask(project: { id:string; name:string }, created: (id: string) => Promise<void>) {
   const dialog = document.createElement('dialog');
@@ -6,13 +6,14 @@ export function openAdvisorTask(project: { id:string; name:string }, created: (i
   dialog.setAttribute('aria-labelledby','advisor-task-title');
   dialog.innerHTML = `<div class="dialog-head"><h2 id="advisor-task-title">สร้างงาน · ที่ปรึกษา</h2>
     <button type="button" class="icon-btn" data-close aria-label="ปิด">${icon('x',18)}</button></div>
-    <div class="dialog-body"><p class="form-help">${esc(project.name)}</p>
+    <div class="dialog-body">
     <form>
       <label class="field">ชื่องาน<input name="title" required maxlength="200" autofocus></label>
       <label class="field">รายละเอียด<textarea name="description" rows="5" maxlength="10000"></textarea></label>
       <p class="collaboration-error" role="alert"></p>
+      ${creationDestination(project.name,'advisor-save-destination')}
       <div class="form-footer"><button type="button" class="secondary" data-close>ยกเลิก</button>
-        <button type="submit" class="primary">สร้างงาน</button></div>
+        <button type="submit" class="primary" aria-describedby="advisor-save-destination">สร้างงาน</button></div>
     </form></div>`;
   const form = dialog.querySelector('form');
   const submit = form.querySelector<HTMLButtonElement>('[type="submit"]');

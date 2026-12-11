@@ -81,6 +81,10 @@ export function assigneeChoices(people: Person[], selected: string[] = []) {
   return people.map(person => `<label><input type="checkbox" name="assigneeId" value="${esc(person.id)}"${selectedIds.has(person.id) ? ' checked' : ''}><span aria-hidden="true">${avatar(person)}</span><span>${esc(person.name)}</span></label>`).join('');
 }
 
+export function creationDestination(name: string, id?: string) {
+  return `<p class="creation-destination"${id ? ` id="${esc(id)}" aria-live="polite"` : ''}>พื้นที่บันทึก <strong>${esc(name)}</strong></p>`;
+}
+
 export function updateAssigneeCount(group: Element) {
   const count = group.querySelector('[data-assignee-count]');
   if (!count) return;
