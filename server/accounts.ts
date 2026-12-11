@@ -8,6 +8,7 @@ import { imageUrlFor } from './image-url.ts';
 import { normalizeUsername, usernameHint } from '../shared/account.ts';
 import { defaultTheme, normalizeThemeAccent, themeChoice, type Theme } from '../shared/theme.ts';
 import { revokeAccountMcpConnections } from './mcp-project-tokens.ts';
+import { closeCollaborationGrants } from './collaboration-invitations.ts';
 
 const deriveKey = promisify(scrypt) as (password:string, salt:string, size:number) => Promise<Buffer>;
 export const digest = (value:string) => createHash('sha256').update(value).digest('hex');
@@ -250,13 +251,15 @@ export async function leaveTeam(store:Store,user:Actor,workspaceId:string) {
   return detachMember(store,workspaceId,user.id,user.id);
 }
 
-async function detachMember(store:Store,workspaceId:string,userId:string,actorId:string) {
+export async function detachMember(store:Store,workspaceId:string,userId:string,actorId:string,excludeCollaborationId?:string) {
   const options = {session:store.session};
   await rows(store,'workspaces').updateOne({_id:workspaceId}, {$inc:{mutationVersion:1}}, options);
   const removed = await rows(store,'members').deleteOne({_id:JSON.stringify([workspaceId,userId]), role:{$in:['member','manager']}}, options);
   if (!removed.deletedCount) throw new ApiError(404,'ไม่พบสมาชิกในกลุ่มนี้');
-  await store.db.collection<{workspaceId:string;memberIds:string[];managerIds?:string[]}>('projects')
-    .updateMany({workspaceId,$or:[{memberIds:userId},{managerIds:userId}]},{$pull:{memberIds:userId,managerIds:userId}},options);
+  await closeCollaborationGrants(store,{workspaceId,recipientId:userId,excludeId:excludeCollaborationId},actorId);
+  await store.db.collection<{workspaceId:string;memberIds:string[];managerIds?:string[];assigneeIds?:string[]}>('projects')
+    .updateMany({workspaceId,$or:[{memberIds:userId},{managerIds:userId},{assigneeIds:userId}]},
+      {$pull:{memberIds:userId,managerIds:userId,assigneeIds:userId}},options);
   const assignments = rows(store,'assignments');
   const assigned = await assignments.find({userId}, {...options, projection:{taskId:1}}).toArray();
   const tasks = rows(store,'tasks');

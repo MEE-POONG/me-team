@@ -5,13 +5,18 @@ import type { ShareInvite } from './task-shares';
 import { googleTaskLinkKey, readTaskLink, taskLinkPath, workspacePath } from '../shared/routes';
 import { brandingImagePath } from '../shared/branding';
 import { googleSetupPath, signupCodeLength, usernameHint, usernamePattern } from '../shared/account';
+import { collaborationQuery, googleCollaborationKey, readCollaborationId } from './collaboration';
 
 export const googleContinuation = 'continue-google';
 
 export function startGoogleAuth(invite:ShareInvite | null) {
   if (invite) sessionStorage.setItem('meteam-google-invite',JSON.stringify(invite));
   else sessionStorage.removeItem('meteam-google-invite');
-  const taskId = readTaskLink(new URL(location.href));
+  const url = new URL(location.href);
+  const collaborationId = readCollaborationId(url);
+  if (collaborationId) sessionStorage.setItem(googleCollaborationKey, collaborationId);
+  else sessionStorage.removeItem(googleCollaborationKey);
+  const taskId = readTaskLink(url);
   if (taskId) sessionStorage.setItem(googleTaskLinkKey, taskId);
   else sessionStorage.removeItem(googleTaskLinkKey);
   location.assign('/api/auth/google');
@@ -221,8 +226,11 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
     void googleOptions.then(({google:available,googleOrigin})=>{
       google.onclick=()=>{
         if(!googleOrigin) return startGoogleAuth(invite);
-        const taskId = readTaskLink(new URL(location.href));
+        const url = new URL(location.href);
+        const taskId = readTaskLink(url);
         const target=new URL(taskId ? taskLinkPath(taskId) : workspacePath,googleOrigin);
+        const collaborationId = readCollaborationId(url);
+        if (collaborationId) target.searchParams.set(collaborationQuery, collaborationId);
         const fragment=new URLSearchParams({[googleContinuation]:'1'});
         if(invite) fragment.set(`${invite.kind}-invite`,invite.token);
         target.hash=fragment.toString();

@@ -142,7 +142,8 @@ test('project invitations count once against the account join quota and a move r
   assert.equal((await guest.call('GET','billing')).joinedProjects,3);
   const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`,{});
   await guest.call('POST','join',{token});
-  await owner.call('PATCH',`projects/${projects[0]}/members`,{userId:guestId,action:'add'});
+  const enrollment = await owner.call('PATCH',`projects/${projects[0]}/members`,{userId:guestId,action:'add'});
+  await guest.call('PATCH',`collaboration/invitations/${enrollment.id}`,{action:'accept'});
   assert.equal((await guest.call('GET','billing')).joinedProjects,3);
   await guest.call('POST',`workspaces/${workspaceId}/leave`,{});
   const movePath = `projects/${projects[0]}/move`;

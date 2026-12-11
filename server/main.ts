@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { atomic, rows, type Store } from './mongo.ts';
 import { currentUser, startSession, signOut, authenticate, createAccount, registrationCredentials, checkRegistrationAvailability, invite, joinGroup, removeMember, leaveTeam, editProfile, changePassword } from './accounts.ts';
-import { createWorkspace, editTeam, createProject, editProject, editProjectMember, createTask, editTask, editTaskBoard, editChecklist, deleteTask, restoreTask, addComment, taskDetails, undoField, getTask, deleteProject } from './tasks.ts';
+import { createWorkspace, editTeam, createProject, editProject, editProjectAssignees, editProjectMember, createTask, editTask, editTaskBoard, editChecklist, deleteTask, restoreTask, addComment, taskDetails, undoField, getTask, deleteProject } from './tasks.ts';
 import { createTaskFolder, deleteTaskFolder, renameTaskFolder, setTaskFolder } from './task-folders.ts';
 import { moveProject } from './project-move.ts';
 import { ApiError, choice, stringField } from './tasks.ts';
@@ -30,11 +30,14 @@ import { handleMcp, mcpProjectTokenEndpoint } from './mcp.ts';
 import { createProjectMcpConnection, listProjectMcpConnections, revokeProjectMcpConnection } from './mcp-project-tokens.ts';
 import { acceptProjectInvite, inviteToProject, listProjectShares, revokeProjectShare } from './project-invitations.ts';
 import { acceptTaskInvite, findTaskInviteRecipients, inviteToTask, listTaskShares, redeemTaskInviteCode, revokeTaskInviteCode, revokeTaskShare, taskShareMail, updateTaskShare } from './task-invitations.ts';
+import { createCollaborationInvitation, listCollaborationInvitations, updateCollaborationInvitation } from './collaboration-invitations.ts';
 
 const taskSharePath = /^\/api\/tasks\/([\w-]+)\/shares(?:\/([\w-]+))?$/;
 const projectSharePath = /^\/api\/projects\/([\w-]+)\/shares(?:\/([\w-]+))?$/;
 const projectMcpPath = /^\/api\/projects\/([\w-]+)\/mcp-tokens(?:\/([\w-]+))?$/;
 const inviteRecipientPath = /^\/api\/tasks\/([\w-]+)\/invite-recipients$/;
+const collaborationInvitationsPath = '/api/collaboration/invitations';
+const collaborationInvitationPath = /^\/api\/collaboration\/invitations\/([\w-]+)$/;
 
 function json(res: ServerResponse, status: number, data: unknown) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -78,6 +81,7 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, pa
     return { ok: true, recoveryCodes: await issueRecoveryCodes(store, user.id) };
   }
   if (method === 'GET' && path === '/api/state') return getState(store, user);
+  if (method === 'GET' && path === collaborationInvitationsPath) return listCollaborationInvitations(store,user,Boolean(getShareMail()));
   if (method === 'GET' && path === '/api/reminders') return getReminders(store, user.id);
   if (method === 'PATCH' && path === '/api/reminders') return updateReminders(store, user.id, body);
   if (method === 'GET' && path === '/api/notifications') return getNotifications(store, user.id);
@@ -100,6 +104,8 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, pa
     return editTeam(store, user.id, team[1], body);
   }
   if (method === 'POST' && path === '/api/projects') return { id: await createProject(store, user.id, body) };
+  const projectAssignees = /^\/api\/projects\/([\w-]+)\/assignees$/.exec(path);
+  if (projectAssignees && method === 'PATCH') return editProjectAssignees(store, user.id, projectAssignees[1], body);
   const projectMembers = /^\/api\/projects\/([\w-]+)\/members$/.exec(path);
   if (projectMembers && method === 'PATCH') return editProjectMember(store, user.id, projectMembers[1], body);
   const projectMove = /^\/api\/projects\/([\w-]+)\/move$/.exec(path);
@@ -278,6 +284,15 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
         if (editedTask) return json(res, 200, await saveTaskWithAttachments(store, req, editedTask[1]));
       }
       const body = method === 'GET' ? {} : await readJson(req, method === 'POST' && comments ? 256 * 1024 : undefined);
+      if (method === 'POST' && path === collaborationInvitationsPath) {
+        throttle(req,collaborationInvitationsPath);
+        return json(res,200,await createCollaborationInvitation(store,req,body,getShareMail));
+      }
+      const collaborationInvite = method === 'PATCH' ? collaborationInvitationPath.exec(path) : null;
+      if (collaborationInvite) {
+        throttle(req,`${collaborationInvitationsPath}/action`,150);
+        return json(res,200,await updateCollaborationInvitation(store,req,collaborationInvite[1],body,getShareMail));
+      }
       const projectMcp = projectMcpPath.exec(path);
       if (projectMcp) {
         const [, projectId, tokenId] = projectMcp;

@@ -1,4 +1,4 @@
-import { api, ApiError, avatar, dateLabel, entityImageSrc, esc, icon, projectColor, setLoadingNotice, shiftDate, terminal, todayKey } from './ui';
+import { api, ApiError, avatar, dateLabel, entityImageSrc, esc, icon, projectColor, setButtonLoading, setLoadingNotice, shiftDate, terminal, todayKey } from './ui';
 import { readResetToken } from './recovery';
 import { openTask, syncTaskAccess } from './task';
 import { copyTaskLink, copyTaskLinkButton, taskCardId } from './task-links';
@@ -15,11 +15,34 @@ import { openThemeEditor } from './theme-editor';
 import { defaultNotificationPreferences, notificationPreferences, type NotificationFeed } from '../shared/notifications';
 import { statusLabel, statusOrder, workflowNames, type Status, type Plan } from '../shared/workflow';
 import { taskBoardColumn, taskBoardColumnIds } from '../shared/task-board';
-import { googleTaskLinkKey, parseWorkspaceRoute, readTaskLink, taskLinkPath, workspaceRoutePath, type WorkspacePage } from '../shared/routes';
+import { googleTaskLinkKey, parseWorkspaceRoute, readTaskLink, taskLinkPath, workspacePath, workspaceRoutePath, type WorkspacePage } from '../shared/routes';
 import { canCreateWorkspaceProject } from '../shared/workspace-permissions';
 import type { AppState, Project, Task, TaskContext } from './types';
+import { collaborationCount, collaborationEndpoint, collaborationLink, collaborationQuery, confirmInvitationAction, googleCollaborationKey, openCollaborationInvite,
+  readCollaborationId, renderCollaborationQueue, taskInvitationTrail, type CollaborationEntry, type CollaborationQueue, type InvitationAction } from './collaboration';
 
 const demoAccountKey = 'meteam-selected-demo';
+const workspaceCookie = 'meteam_workspace';
+
+function rememberedWorkspace(userId: string) {
+  const prefix = `${workspaceCookie}=${encodeURIComponent(userId)}:`;
+  try {
+    const entry = document.cookie.split(';').map(cookie => cookie.trimStart()).find(cookie => cookie.startsWith(prefix));
+    return entry ? decodeURIComponent(entry.slice(prefix.length)) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeWorkspaceCookie(value?: string) {
+  const secure = location.protocol === 'https:' ? '; Secure' : '';
+  const expiry = value === undefined ? '; Max-Age=0' : '';
+  try {
+    document.cookie = `${workspaceCookie}=${value ?? ''}; Path=${workspacePath}; SameSite=Lax${secure}${expiry}`;
+  } catch {
+    // Workspace switching still works when the browser blocks cookies.
+  }
+}
 
 type PendingBoardMove = BoardCardMove & { parentId: string; userId: string; saved?: boolean };
 
@@ -82,12 +105,20 @@ export function mountWorkspace(app: HTMLElement): () => void {
   let shareInvite: ShareInvite | null = null;
   let reportedInvalidInvite: ShareInvite | null = null;
   let acceptingInvite = false;
-  let shareDialog: { close: () => void; projectId?: string; taskId?: string } | undefined;
+  let shareDialog: { close: () => void; projectId?: string; taskId?: string; collaboration?: boolean } | undefined;
+  let collaborationQueue: CollaborationQueue | null = null;
+  let collaborationError = false;
+  let collaborationLoading = false;
+  let collaborationVersion = 0;
+  let linkedCollaboration = readCollaborationId(new URL(location.href));
+  let focusedCollaboration: string | null = null;
+  const changingInvitations = new Set<string>();
   let mcpDialog: { close: () => void; projectId: string } | undefined;
   let closeThemeEditor: (() => void) | undefined;
   const narrowScreen = matchMedia('(max-width: 900px)');
   let lastFocus;
-  const taskContext: TaskContext = { getState: () => state, getWorkspaceId: () => ui.workspaceId, refresh, notify };
+  const taskContext: TaskContext = { getState: () => state, getWorkspaceId: () => ui.workspaceId, refresh, notify,
+    onCollaborationChange: () => { void loadCollaborations(true); } };
   const workspace = () => state.workspaces.find(w => w.id === ui.workspaceId);
   const project = () => state.projects.find(p => p.id === ui.projectId);
   const sharedProject = () => ui.page === 'shared' ? state.sharedProjects?.find(p => p.id === ui.projectId) : undefined;
@@ -131,10 +162,11 @@ export function mountWorkspace(app: HTMLElement): () => void {
   function syncRouteUrl(mode: 'push' | 'replace' = 'push') {
     const nextPath = workspaceRoutePath(ui.page, ui.projectId);
     const current = new URL(location.href);
-    if (current.pathname === nextPath && !(mode === 'push' && current.searchParams.has('task'))) return;
+    if (current.pathname === nextPath && !(mode === 'push' && (current.searchParams.has('task') || current.searchParams.has(collaborationQuery)))) return;
     current.pathname = nextPath;
     if (mode === 'push') {
       current.searchParams.delete('task');
+      current.searchParams.delete(collaborationQuery);
       current.hash = '';
       history.pushState(history.state, '', current);
     } else {
@@ -159,6 +191,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     Object.assign(ui, { page, projectId, query: '', menu: false });
     clearFilters();
     ui.metric = metric;
+    if (historyMode === 'push') { linkedCollaboration = null; focusedCollaboration = null; }
     if (historyMode !== 'none') syncRouteUrl(historyMode);
     closeDialog();
     render();
@@ -167,12 +200,14 @@ export function mountWorkspace(app: HTMLElement): () => void {
   function switchWorkspace(id) {
     if (!state.workspaces.some(w => w.id === id)) return;
     ui.workspaceId = id;
+    writeWorkspaceCookie(`${encodeURIComponent(state.user.id)}:${encodeURIComponent(id)}`);
     navigate(ui.page === 'mine' ? 'mine' : 'overview');
   }
   function navButton(page, name, glyph, count: string | number = '') {
     const active = ui.page === page || (page === 'overview' && ui.page === 'tasks');
-    return `<button class="nav-link ${active ? 'active' : ''}" data-page="${page}" ${active ? 'aria-current="page"' : ''}>${icon(glyph, 19)}<span>${name}</span>${count ? `<small class="nav-count">${count}</small>` : ''}</button>`;
+    return `<button class="nav-link ${active ? 'active' : ''}" data-page="${page}" ${active ? 'aria-current="page"' : ''}>${icon(glyph, 19)}<span>${name}</span>${page === 'shared' ? `<small class="nav-count" data-collaboration-count${count ? '' : ' hidden'}>${count}</small>` : count ? `<small class="nav-count">${count}</small>` : ''}</button>`;
   }
+  const sharedCount = () => (state.taskInvites?.length ?? 0) + (state.projectInvites?.length ?? 0) + collaborationCount(collaborationQueue);
   function sidebar() {
     const ws = workspace();
     const canCreateProject = canCreateWorkspaceProject(ws.role, ws.type);
@@ -180,7 +215,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     return `<aside class="sidebar" id="sidebar"><a class="brand" href="${workspaceRoutePath('overview')}" data-page="overview"><img width="36" height="36" src="/api/branding/logo" alt=""><span>MeTeam</span></a>
     <button class="ws-picker" data-action="workspaces" aria-haspopup="dialog" aria-label="พื้นที่ทำงานปัจจุบัน: ${esc(ws.name)} เปิดรายการพื้นที่ทำงาน"><span class="ws-symbol">${logo ? `<img src="${esc(logo)}" alt="">` : icon(ws.type === 'personal' ? 'user-round' : ws.type === 'organization' ? 'building-2' : 'layers', 18)}</span><span class="ws-lines"><b>${esc(ws.name)}</b></span>${icon('chevrons-up-down', 15)}</button>
     <nav class="side-nav" aria-label="เมนูหลัก"><div class="nav-label">พื้นที่ทำงาน</div>
-    ${navButton('overview', 'ภาพรวมงาน', 'layout-dashboard')}${navButton('mine', 'งานของฉัน', 'circle-check-big')}${state.user.demo ? '' : navButton('shared', sharedPage, 'user-round-plus', (state.taskInvites?.length ?? 0) + (state.projectInvites?.length ?? 0))}${navButton('inbox', 'การแจ้งเตือน', 'bell', unread())}
+    ${navButton('overview', 'ภาพรวมงาน', 'layout-dashboard')}${navButton('mine', 'งานของฉัน', 'circle-check-big')}${state.user.demo ? '' : navButton('shared', sharedPage, 'user-round-plus', sharedCount())}${navButton('inbox', 'การแจ้งเตือน', 'bell', unread())}
     <div class="nav-section"><div class="nav-label">โปรเจกต์ ${canCreateProject ? `<button class="icon-btn small" data-action="project" aria-label="เพิ่มโปรเจกต์">${icon('plus', 15)}</button>` : ''}</div>
     ${state.projects.filter(p => p.workspaceId === ws.id).map(p => {
       const current = ui.page === 'project' && ui.projectId === p.id;
@@ -215,7 +250,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
   }
   function scopeTasks() {
     const tasks = workspaceTasks();
-    if (ui.page === 'mine') return tasks.filter(t => t.assigneeIds.includes(state.user.id));
+    if (ui.page === 'mine') return state.tasks.filter(t => (t.workspaceId === ui.workspaceId || t.shared) && t.assigneeIds.includes(state.user.id));
     return ui.page === 'project' ? tasks.filter(t => t.projectId === ui.projectId) : tasks;
   }
   function leafTasks(tasks) {
@@ -278,13 +313,15 @@ export function mountWorkspace(app: HTMLElement): () => void {
     const count = ui.metric && ui.page !== 'mine' ? tasks.filter(task => matchesOverviewMetric(task, ui.metric)).length
       : tasks.length;
     const p = ui.page === 'project' ? project() : null;
-    const createButton = `<button class="primary" data-action="create">${icon('plus', 18)}สร้างงาน</button>`;
+    const createButton = p?.canCreateTask === false ? '' : `<button class="primary" data-action="create">${icon('plus', 18)}สร้างงาน</button>`;
     let header: string;
     let sectionTitle = '';
     if (p) {
       const cover = entityImageSrc('projects', p.id, p.imageUrl);
       const done = tasks.filter(task => task.status === 'done').length;
       const percent = tasks.length ? Math.floor(100 * done / tasks.length) : 0;
+      const assigneeIds = new Set([...p.assigneeIds, ...(p.guestAssigneeIds ?? [])]);
+      const assignees = state.people.filter(person => assigneeIds.has(person.id));
       const managementControls = p.canManage
         ? `<button type="button" class="secondary" data-action="project-members" aria-haspopup="dialog">${icon('users', 15)}สมาชิกโปรเจกต์</button>
           <button type="button" class="secondary project-plan-button" data-action="project-plan" aria-label="ตั้งค่าโปรเจกต์และแผน ${workflowNames[p.workflow] || 'Normal'}">${icon('settings', 15)}ตั้งค่าโปรเจกต์</button>` : '';
@@ -292,19 +329,26 @@ export function mountWorkspace(app: HTMLElement): () => void {
         ? `<button class="secondary danger project-delete-button" data-action="project-delete" data-project-id="${esc(p.id)}" aria-label="ลบโปรเจกต์ ${esc(p.name)}">${icon('trash-2', 15)}ลบโปรเจกต์</button>` : '';
       const mcpControl = canConnectMcp(state, p)
         ? `<button type="button" class="secondary" data-action="project-mcp">${icon('sparkles', 16)}เชื่อม AI</button>` : '';
+      const assigneeControl = p.canManageManagers
+        ? `<button type="button" class="secondary" data-action="project-assignees" aria-haspopup="dialog">${icon('users', 15)}ผู้รับผิดชอบโปรเจกต์</button>` : '';
+      const shareControl = p.canInvite
+        ? `<button type="button" class="secondary" data-action="project-collaboration" aria-haspopup="dialog">${icon('user-round-plus', 16)}เชิญร่วมงาน</button>`
+        : p.canShare ? `<button type="button" class="secondary" data-action="project-share" aria-haspopup="dialog">${icon('user-round-plus', 16)}แชร์โปรเจกต์</button>` : '';
+      const teamInvite = ws.type === 'group' && !state.user.demo && (ws.role === 'owner' || ws.role === 'manager' || p.creatorId === state.user.id && p.canManageManagers)
+        ? `<button type="button" class="secondary" data-action="project-team-invite" aria-haspopup="dialog">${icon('user-plus', 16)}${ws.role === 'member' ? 'ขอเชิญเข้าทีม' : 'เชิญเข้าทีม'}</button>` : '';
       header = `<header class="project-heading"><div class="project-identity">
       <span class="project-symbol" style="--project:${projectColor(p.color)}">${cover ? `<img src="${esc(cover)}" alt="">` : icon('folder', 22)}</span>
       <div><h1 id="task-page-title" tabindex="-1">${esc(p.name)}</h1>
       <div class="project-completion"><span>เสร็จ ${done} จาก ${tasks.length} งาน</span><strong>${percent}%</strong>
         ${tasks.length ? `<progress aria-label="งานในโปรเจกต์ที่เสร็จแล้ว" value="${done}" max="${tasks.length}"></progress>` : ''}
-      </div></div></div>
-      <div class="heading-actions">${p.canShare ? `<button type="button" class="secondary" data-action="project-share">${icon('user-round-plus', 16)}แชร์โปรเจกต์</button>` : ''}${mcpControl}${managementControls}${deleteControl}${createButton}</div></header>`;
+      </div>${assignees.length ? `<p class="project-assignees"><b>ผู้รับผิดชอบ</b> ${esc(assignees.map(person => person.name).join(', '))}</p>` : ''}</div></div>
+      <div class="heading-actions">${shareControl}${teamInvite}${mcpControl}${managementControls}${deleteControl}<div class="heading-actions project-work-actions">${assigneeControl}${createButton}</div></div></header>`;
     } else if (ui.page === 'mine') {
       const day = new Intl.DateTimeFormat('th-TH', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Bangkok' }).format(new Date());
       const createProject = state.workspaces.some(isProjectDestination)
         ? `<div class="heading-actions"><button type="button" class="primary" data-action="project-choose-workspace" aria-haspopup="dialog">${icon('plus', 18)}สร้างโปรเจกต์</button></div>` : '';
       header = `<div class="heading"><div><div class="day">${icon('calendar-days', 15)}${esc(day)}</div>
-      <h1 id="task-page-title" tabindex="-1">งานของฉัน</h1><p>งานที่คุณรับผิดชอบใน ${esc(ws.name)}</p></div>${createProject}</div>${myStats()}${myProjects(ws.id)}`;
+       <h1 id="task-page-title" tabindex="-1">งานของฉัน</h1><p>งานที่คุณรับผิดชอบใน ${esc(ws.name)}${tasks.some(task => task.shared) ? ' และงานจากคำเชิญ' : ''}</p></div>${createProject}</div>${myStats()}${myProjects(ws.id)}`;
       sectionTitle = `<div class="section-title"><h2>รายการงาน</h2><span class="task-total">${count}</span></div>`;
     } else {
       header = `<div class="heading"><div><h1 id="task-page-title" tabindex="-1">รายการงาน</h1><p>${esc(ws.name)}</p></div>
@@ -332,9 +376,9 @@ export function mountWorkspace(app: HTMLElement): () => void {
         <div class="task-board-progress"></div>
       </div></div>
       <div class="heading-actions">
-        ${parent.canShare ? `<button type="button" class="secondary" data-action="board-invite">${icon('user-round-plus', 16)}${parent.projectId ? 'แชร์โปรเจกต์' : 'เชิญเพื่อน'}</button>` : ''}
+        ${parent.canInvite || parent.canShare ? `<button type="button" class="secondary" data-action="board-invite" aria-haspopup="dialog">${icon('user-round-plus', 16)}${parent.canInvite ? 'เชิญร่วมงาน' : parent.projectId ? 'แชร์โปรเจกต์' : 'เชิญเพื่อน'}</button>` : ''}
         <button type="button" class="secondary" data-action="task-board-details">${icon('clipboard-list', 15)}รายละเอียดงาน</button>
-        ${parent.canEdit ? `<button type="button" class="primary" data-action="create">${icon('plus', 17)}เพิ่มงานย่อย</button>` : ''}
+        ${parent.canEdit && parent.canManageStructure !== false ? `<button type="button" class="primary" data-action="create">${icon('plus', 17)}เพิ่มงานย่อย</button>` : ''}
       </div>
     </header>
     <section class="tasks-section" aria-label="${subtaskView === 'board' ? 'บอร์ดงาน' : 'มุมมองงานย่อย'}">
@@ -375,15 +419,17 @@ export function mountWorkspace(app: HTMLElement): () => void {
         : '<span>0 งานย่อย</span>';
       const ids = new Set(tasks.map(task => task.id));
       const grandchildren = state.tasks.filter(task => task.parentId && ids.has(task.parentId));
+      const canManageStructure = parent.canEdit && parent.canManageStructure !== false;
+      const canMoveCards = parent.canChangeStatus ?? parent.canEdit;
       renderViews(target, {
         view: subtaskView, listMode: ui.listMode, tasks, allTasks: [...tasks, ...grandchildren], projects: state.projects,
         people: state.people, workspaces: state.workspaces, showProject: false, showWorkspace: false, defaultPlan: parent,
-        canCreate: parent.canEdit, taskBoard: board,
-        onDeleteBoardColumn: id => showDialog('task-board-column-delete', id),
-        onMoveBoardCard: parent.canEdit ? id => showDialog('task-board-card-move', id) : undefined,
-        onMoveBoardColumnCards: parent.canEdit ? columnId => showDialog('task-board-column-move', columnId) : undefined,
-        onBoardChange: parent.canEdit ? change => changeTaskBoard(parent.id, change) : undefined,
-        onPlaceBoardCard: parent.canEdit ? move => placeBoardCard(parent.id, move) : undefined,
+        canCreate: canManageStructure, taskBoard: board,
+        onDeleteBoardColumn: canManageStructure ? id => showDialog('task-board-column-delete', id) : undefined,
+        onMoveBoardCard: canMoveCards ? id => showDialog('task-board-card-move', id) : undefined,
+        onMoveBoardColumnCards: canManageStructure ? columnId => showDialog('task-board-column-move', columnId) : undefined,
+        onBoardChange: canManageStructure ? change => changeTaskBoard(parent.id, change) : undefined,
+        onPlaceBoardCard: canMoveCards ? move => placeBoardCard(parent.id, move) : undefined,
         onBoardDragEnd: finishBoardDrag, notify, onOpen: id => openTask(taskContext, id),
         onMoveMainCard: moveMainCard, onCreate: createTask, onQuickCreate: quickCreateTask
       });
@@ -401,13 +447,13 @@ export function mountWorkspace(app: HTMLElement): () => void {
       if (activeTaskFolder && state.taskFolderIds?.[t.id] !== activeTaskFolder) return false;
       if (!q) return true;
       const projectName = ui.page === 'project' ? undefined : state.projects.find(p => p.id === t.projectId)?.name;
-      return [t.title, t.description, projectName, ...t.assigneeIds.map(id => state.people.find(p => p.id === id)?.name)].some(s => s?.toLocaleLowerCase('th').includes(q));
+      return [t.title, t.description, projectName, ...[...t.assigneeIds, ...(t.guestAssigneeIds ?? [])].map(id => state.people.find(p => p.id === id)?.name)].some(s => s?.toLocaleLowerCase('th').includes(q));
     });
     const defaultPlan: Plan = (ui.page === 'project' && project()) || { workflow: 'normal', requiresTest: false };
     renderViews(target, {
       view: 'list', listMode: ui.listMode, tasks, allTasks: mine ? workspaceTasks() : scoped, projects: state.projects, people: state.people,
-      workspaces: state.workspaces, showProject, showWorkspace: mine, defaultPlan, canCreate: !mine, notify,
-      onOpen: openTaskBoard,
+      workspaces: state.workspaces, showProject, showWorkspace: mine, defaultPlan, canCreate: !mine && project()?.canCreateTask !== false, notify,
+      onOpen: id => { if (state.tasks.some(task => task.id === id && task.shared)) openTask(taskContext, id); else openTaskBoard(id); },
       onMoveToFolder: id => showDialog('task-folder-move', id),
       onMoveToProject: id => showDialog('task-project-move', id),
       onDeleteTask: id => showDialog('task-delete', id),
@@ -440,7 +486,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
       return `<div class="shared-task-entry"><button type="button" class="utility-row shared-task-row" data-shared-task="${esc(task.id)}">
       <span class="utility-icon upcoming">${icon(task.canEdit ? 'pencil' : 'eye', 18)}</span>
       <span class="row-text">${taskCardId(task.id)}<b>${esc(task.title)}</b><small>${esc([parent, statusLabel[task.status], task.dueDate ? 'ครบกำหนด ' + dateLabel(task.dueDate) : ''].filter(Boolean).join(' · '))}</small></span>
-      <span class="shared-task-role">${task.canEdit ? 'แก้ไขได้' : 'ดูได้'}</span>${icon('chevron-right', 16)}</button>${copyTaskLinkButton(task.id)}</div>`;
+      <span class="shared-task-role">${task.assigneeIds.includes(state.user.id) ? 'รับผิดชอบ' : task.canEdit ? 'แก้ไขได้' : 'ดูได้'}</span>${icon('chevron-right', 16)}</button>${copyTaskLinkButton(task.id)}</div>`;
     }).join('') : `<div class="empty-panel"><span>${icon(query ? 'search' : 'user-round-plus', 25)}</span>
       <h2>${query ? 'ไม่พบงานที่ค้นหา' : selected ? 'โปรเจกต์นี้ยังไม่มีงาน' : 'ยังไม่มีงานที่แชร์กับคุณ'}</h2></div>`}</div>`;
   }
@@ -449,7 +495,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     const cover = selected && entityImageSrc('projects', selected.id, selected.imageUrl);
     if (selected) return `<button type="button" class="secondary task-board-back" data-page="shared">${icon('arrow-left', 15)}${sharedPage}</button>
     <header class="project-heading"><div class="project-identity"><span class="project-symbol" style="--project:${projectColor(selected.color)}" aria-hidden="true">${cover ? `<img src="${esc(cover)}" alt="">` : icon('folder', 22)}</span>
-    <div><h1 id="task-page-title" tabindex="-1">${esc(selected.name)}</h1><p class="form-help">ดูรายละเอียดงานในโปรเจกต์ได้</p></div></div></header>
+    <div><h1 id="task-page-title" tabindex="-1">${esc(selected.name)}</h1></div></div></header>
     <div data-shared-list>${sharedTasks()}</div>`;
     const invites = [...(state.projectInvites ?? []).map(invite => ({ ...invite, kind: 'project' })),
       ...(state.taskInvites ?? []).map(invite => ({ ...invite, kind: 'task' }))];
@@ -457,12 +503,99 @@ export function mountWorkspace(app: HTMLElement): () => void {
     <span class="utility-icon upcoming">${icon('user-round-plus', 18)}</span><span class="row-text"><b>${esc(invite.title)}</b><small>${invite.kind === 'project' ? 'โปรเจกต์ · ดูได้' : invite.role === 'edit' ? 'แก้ไขได้' : 'ดูได้'}</small></span>
     <button type="button" class="secondary" data-account-invite="${esc(invite.id)}" data-invite-kind="${invite.kind}">รับคำเชิญ</button></div>`).join('');
     const projects = (state.sharedProjects ?? []).map(p => `<a class="utility-row shared-project-row" href="${workspaceRoutePath('shared', p.id)}" data-shared-project="${esc(p.id)}">
-      <span class="project-symbol" style="--project:${projectColor(p.color)}" aria-hidden="true">${icon('folder', 18)}</span><span class="row-text"><b>${esc(p.name)}</b><small>ดูได้</small></span>${icon('chevron-right', 16)}</a>`).join('');
+      <span class="project-symbol" style="--project:${projectColor(p.color)}" aria-hidden="true">${icon('folder', 18)}</span><span class="row-text"><b>${esc(p.name)}</b><small>${p.responsible ? 'รับผิดชอบ' : state.tasks.some(task => task.projectId === p.id && task.canEdit) ? 'ร่วมงานได้' : 'ดูได้'}</small></span>${icon('chevron-right', 16)}</a>`).join('');
     return `<div class="heading basic"><div><h1>${sharedPage}</h1><p>เปิดโปรเจกต์และงานที่ได้รับสิทธิ์</p></div></div>
     <div data-invite-prompt>${invitePrompt()}</div>
-    ${invitations ? `<section class="shared-invitations"><h2>คำเชิญที่รอการตอบรับ</h2><div class="utility-list">${invitations}</div></section>` : ''}
+    <div data-collaboration-queue>${renderCollaborationQueue(collaborationQueue, collaborationError, linkedCollaboration)}</div>
+    ${invitations ? `<section class="shared-invitations"><h2>คำเชิญแชร์ที่รอการตอบรับ</h2><div class="utility-list">${invitations}</div></section>` : ''}
     ${projects ? `<section class="shared-invitations"><h2>โปรเจกต์ที่แชร์กับคุณ</h2><div class="utility-list">${projects}</div></section>` : ''}
     <div data-shared-list${projects && !state.tasks.some(task => task.shared && !task.projectId) ? ' hidden' : ''}>${sharedTasks()}</div>`;
+  }
+  function focusLinkedCollaboration() {
+    if (!linkedCollaboration || linkedCollaboration === focusedCollaboration) return;
+    const row = app.querySelector<HTMLElement>('[data-linked-invitation]');
+    if (!row) return;
+    row.focus();
+    focusedCollaboration = linkedCollaboration;
+  }
+  function updateCollaborationQueue() {
+    const holder = app.querySelector<HTMLElement>('[data-collaboration-queue]');
+    if (holder) {
+      const expanded = ['collaboration-sent', 'collaboration-review'].filter(name => holder.querySelector<HTMLDetailsElement>(`details.${name}`)?.open);
+      const focused = holder.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset : undefined;
+      holder.innerHTML = renderCollaborationQueue(collaborationQueue, collaborationError, linkedCollaboration);
+      for (const name of expanded) holder.querySelector<HTMLDetailsElement>(`details.${name}`)?.setAttribute('open', '');
+      if (focused?.invitationId) {
+        const entryButton = [...holder.querySelectorAll<HTMLButtonElement>('[data-invitation-id]')].find(button =>
+          button.dataset.invitationId === focused.invitationId && button.dataset.collaborationAction === focused.collaborationAction);
+        (entryButton ?? holder.querySelector<HTMLElement>('#collaboration-received'))?.focus({ preventScroll: true });
+      }
+      focusLinkedCollaboration();
+    }
+    const badge = app.querySelector<HTMLElement>('[data-collaboration-count]');
+    if (badge) {
+      const count = sharedCount();
+      badge.textContent = String(count);
+      badge.hidden = !count;
+    }
+  }
+  async function loadCollaborations(urgent = false) {
+    if (!state || state.user.demo || lifetime.signal.aborted || collaborationLoading && !urgent) return;
+    const accountId = state.user.id;
+    const version = ++collaborationVersion;
+    collaborationLoading = true;
+    try {
+      const queue = await api<CollaborationQueue>(collaborationEndpoint);
+      if (lifetime.signal.aborted || state?.user.id !== accountId || version !== collaborationVersion) return;
+      if (collaborationError || JSON.stringify(collaborationQueue) !== JSON.stringify(queue)) {
+        collaborationQueue = queue;
+        collaborationError = false;
+        updateCollaborationQueue();
+      }
+    } catch {
+      if (!lifetime.signal.aborted && state?.user.id === accountId && version === collaborationVersion && (!collaborationQueue || urgent)) {
+        collaborationError = true;
+        updateCollaborationQueue();
+      }
+    } finally { if (version === collaborationVersion) collaborationLoading = false; }
+  }
+  async function updateCollaborationInvite(button: HTMLButtonElement) {
+    const { invitationId, collaborationAction } = button.dataset;
+    const action = collaborationAction as InvitationAction;
+    const invite = collaborationQueue && [...collaborationQueue.received, ...collaborationQueue.review, ...collaborationQueue.sent]
+      .find(item => item.id === invitationId && item.actions.includes(action));
+    if (!invite || changingInvitations.has(invite.id)) return;
+    const accountId = state.user.id;
+    changingInvitations.add(invite.id);
+    try {
+      const reason = await confirmInvitationAction(invite, action);
+      if (reason === null || state?.user.id !== accountId || !button.isConnected) return;
+      setButtonLoading(button, true);
+      await api(`${collaborationEndpoint}/${encodeURIComponent(invite.id)}`, 'PATCH', { action, reason });
+      if (state?.user.id !== accountId) return;
+      await loadCollaborations(true);
+      if (action === 'accept' || action === 'revoke') {
+        try { await refresh(); }
+        catch { return notify('บันทึกคำตอบแล้ว แต่ยังโหลดสิทธิ์ล่าสุดไม่ได้ กรุณารีเฟรช'); }
+      }
+      if (action === 'accept' && state?.user.id === accountId) openCollaborationTarget(invite);
+      notify(action === 'accept' ? 'ตอบรับคำเชิญแล้ว' : 'บันทึกสถานะคำเชิญแล้ว');
+    } finally { changingInvitations.delete(invite.id); setButtonLoading(button, false); }
+  }
+  function openCollaborationTarget(invite: CollaborationEntry) {
+    const member = state.workspaces.some(workspace => workspace.id === invite.workspaceId);
+    if (invite.scopeType === 'team' && member) { switchWorkspace(invite.workspaceId); return; }
+    if (invite.scopeType === 'project') {
+      if (member && state.projects.some(item => item.id === invite.scopeId)) {
+        ui.workspaceId = invite.workspaceId;
+        navigate('project', invite.scopeId);
+      } else openRedeemedShare({ projectId: invite.scopeId });
+      return;
+    }
+    const task = state.tasks.find(item => item.id === invite.scopeId);
+    if (!task) return;
+    if (member && !task.shared && ui.workspaceId !== task.workspaceId) switchWorkspace(task.workspaceId);
+    openTask(taskContext, task.id);
   }
   function openSharedBoard(taskId: string) {
     navigate('shared');
@@ -572,7 +705,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
   }
   function placeBoardCard(parentId: string, change: BoardCardMove) {
     const card = state.tasks.find(task => task.id === change.taskId && task.parentId === parentId);
-    if (!card?.canEdit || boardTask()?.id !== parentId) return;
+    if (!(card?.canChangeStatus ?? card?.canEdit) || boardTask()?.id !== parentId) return;
     const crossColumn = change.sourceColumnId !== change.columnId;
     const userId = state.user.id;
     const project = state.projects.find(project => project.id === card.projectId);
@@ -625,7 +758,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
   }
   async function moveMainCard(id: string, status: Status) {
     const t = state.tasks.find(t => t.id === id);
-    if (!t || t.canEdit === false) return;
+    if (!t || (t.canChangeStatus ?? t.canEdit) === false) return;
     const confirmed = await confirmBoardMove([t]);
     if (confirmed === null) return;
     const path = '/api/tasks/' + id + '/board-status';
@@ -675,8 +808,8 @@ export function mountWorkspace(app: HTMLElement): () => void {
     const differentUser = state && state.user.id !== next.user.id;
     const lostWorkspace = ui.workspaceId && !next.workspaces.some(w => w.id === ui.workspaceId);
     if (shareDialog && (differentUser || lostWorkspace || (shareDialog.projectId
-      ? !next.projects.some(p => p.id === shareDialog.projectId && p.canShare)
-      : !next.tasks.some(task => task.id === shareDialog.taskId && task.canShare)))) closeShareDialog();
+      ? !next.projects.some(p => p.id === shareDialog.projectId && (shareDialog.collaboration ? p.canInvite : p.canShare))
+      : shareDialog.taskId && !next.tasks.some(task => task.id === shareDialog.taskId && (shareDialog.collaboration ? task.canInvite : task.canShare))))) closeShareDialog();
     if (mcpDialog && (differentUser || lostWorkspace || !canConnectMcp(next,
       next.projects.find(p => p.id === mcpDialog.projectId && p.workspaceId === ui.workspaceId)))) closeMcpDialog();
     if (differentUser || lostWorkspace) {
@@ -686,6 +819,10 @@ export function mountWorkspace(app: HTMLElement): () => void {
       selectedDueDate = '';
       ui.page = 'overview'; ui.projectId = null; ui.workspaceId = null; ui.query = ''; ui.menu = false; clearFilters();
       if (differentUser) {
+        collaborationQueue = null;
+        collaborationError = false;
+        collaborationLoading = false;
+        collaborationVersion++;
         closeThemeEditor?.();
         Object.assign(inboxFilters, initialInboxFilters);
         boardMoves.length = 0;
@@ -702,7 +839,10 @@ export function mountWorkspace(app: HTMLElement): () => void {
         ui.workspaceId = matchedProject.workspaceId;
       }
     }
-    ui.workspaceId ??= state.workspaces[0]?.id;
+    if (!ui.workspaceId) {
+      const rememberedId = rememberedWorkspace(next.user.id);
+      ui.workspaceId = next.workspaces.find(w => w.id === rememberedId)?.id ?? next.workspaces[0]?.id;
+    }
     if (next.user.demo && ui.page === 'shared') ui.page = 'overview';
     const hasProject = ui.page === 'shared' ? Boolean(sharedProject())
       : next.projects.some(p => p.id === ui.projectId && p.workspaceId === ui.workspaceId);
@@ -723,6 +863,8 @@ export function mountWorkspace(app: HTMLElement): () => void {
     const boardOffset = app.querySelector('.mt-board')?.scrollLeft;
     boardNeedsDraw = false;
     render();
+    focusLinkedCollaboration();
+    if (!collaborationQueue && !collaborationError) void loadCollaborations();
     if (boardOffset !== undefined) app.querySelector('.mt-board')?.scrollTo({ left: boardOffset });
     if (search) {
       const field = document.querySelector<HTMLInputElement>('#global-search');
@@ -730,7 +872,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     }
   }
   function requireWorkspaceAccess(next: AppState, requireAccount = false) {
-    if (next.user.demo && (requireAccount || shareInvite !== null || sessionStorage.getItem(demoAccountKey) !== next.user.id)) {
+    if (next.user.demo && (requireAccount || shareInvite !== null || linkedCollaboration !== null || sessionStorage.getItem(demoAccountKey) !== next.user.id)) {
       throw new ApiError('กรุณาเข้าสู่ระบบ', 401);
     }
   }
@@ -796,6 +938,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     await withLoading('กำลังโหลดพื้นที่ทำงาน…', () => refresh());
     clearSignInRequest();
     if (shareInvite && !state?.user.demo) navigate('shared', null, '', 'replace');
+    else if (linkedCollaboration && !state?.user.demo && ui.page !== 'shared') navigate('shared', null, '', 'replace');
     openLinkedTask();
     openBillingReturn();
   }
@@ -807,6 +950,10 @@ export function mountWorkspace(app: HTMLElement): () => void {
   async function loginPage(resetToken: string | null = null, message = '', googleSetup = false, forgotPassword = false) {
     ++generation;
     state = null;
+    collaborationQueue = null;
+    collaborationError = false;
+    collaborationLoading = false;
+    collaborationVersion++;
     closeThemeEditor?.();
     setTheme();
     notifications = { preferences: defaultNotificationPreferences, items: [] };
@@ -820,22 +967,24 @@ export function mountWorkspace(app: HTMLElement): () => void {
     closeMcpDialog();
     closeDialog();
     sessionStorage.removeItem(demoAccountKey);
-    showAuth(app, enter, { resetToken, forgotPassword, invite: shareInvite, message, googleSetup, onDemo: enterDemo });
+    showAuth(app, enter, { resetToken, forgotPassword, invite: shareInvite, message: message || (linkedCollaboration ? 'เข้าสู่ระบบด้วยอีเมลที่ได้รับคำเชิญร่วมงาน' : ''), googleSetup, onDemo: enterDemo });
     if (location.hash === '#demo-enter') app.querySelector<HTMLButtonElement>('#demo-enter')?.focus();
   }
   async function signedOut({ goHome = false } = {}) {
     await api('/api/logout', 'POST', {});
+    writeWorkspaceCookie();
     await loginPage();
     if (goHome) location.replace('/');
   }
   setupDialogs({
     state: () => state, workspace, ui, notifications: () => notifications, refresh, notify, navigate, switchWorkspace,
     boardTask, openSharedBoard, confirmBoardMove, editTheme,
+    onCollaborationChange: taskContext.onCollaborationChange,
     selectTaskFolder: (id: string) => { activeTaskFolder = id; render(); },
     signedOut, loginPage, enter, render, focusReturn: () => lastFocus
   });
   app.addEventListener('click', async event => {
-    const b = (event.target as Element).closest<HTMLButtonElement | HTMLAnchorElement>('[data-page],[data-action],[data-project],[data-view],[data-list-mode],[data-list-scope],[data-task-folder],[data-metric],[data-unfilter],[data-restore],[data-notification-open],[data-notification-toggle],[data-inbox-read],[data-shared-project],[data-shared-task],[data-account-invite]');
+    const b = (event.target as Element).closest<HTMLButtonElement | HTMLAnchorElement>('[data-page],[data-action],[data-project],[data-view],[data-list-mode],[data-list-scope],[data-task-folder],[data-metric],[data-unfilter],[data-restore],[data-notification-open],[data-notification-toggle],[data-inbox-read],[data-shared-project],[data-shared-task],[data-account-invite],[data-collaboration-action],[data-collaboration-retry],[data-collaboration-copy]');
     if (!b || !state) return;
     if (b instanceof HTMLAnchorElement && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
     event.preventDefault();
@@ -852,7 +1001,21 @@ export function mountWorkspace(app: HTMLElement): () => void {
         app.querySelector<HTMLElement>('#task-page-title')?.focus({ preventScroll: true });
         return;
       }
-      if (d.page) return navigate(d.page as WorkspacePage);
+      if (d.page) {
+        navigate(d.page as WorkspacePage);
+        if (d.page === 'shared') void loadCollaborations();
+        return;
+      }
+      if (b instanceof HTMLButtonElement && d.collaborationAction) { await updateCollaborationInvite(b); return; }
+      if ('collaborationRetry' in d) { await loadCollaborations(true); return; }
+      if (d.collaborationCopy) {
+        const link = collaborationLink(collaborationQueue?.sent.find(invite => invite.id === d.collaborationCopy)?.link);
+        if (link) {
+          try { await navigator.clipboard.writeText(link); notify('คัดลอกลิงก์แล้ว'); }
+          catch { notify(link, 'คัดลอกลิงก์คำเชิญ'); }
+        }
+        return;
+      }
       if (d.sharedProject) { openRedeemedShare({ projectId: d.sharedProject }); return; }
       if (d.sharedTask) {
         const shared = state.tasks.find(task => task.shared && task.id === d.sharedTask);
@@ -987,11 +1150,32 @@ export function mountWorkspace(app: HTMLElement): () => void {
       if (d.action === 'menu') { ui.menu = !ui.menu; render(); app.querySelector<HTMLElement>(ui.menu ? '.ws-picker' : '.mobile-menu')?.focus(); return; }
       if (d.action === 'back-task-board') { closeTaskBoard(); return; }
       if (d.action === 'task-board-details') { const parent = boardTask(); if (parent) openTask(taskContext, parent.id); return; }
-      if (d.action === 'project-share') {
+      if (d.action === 'project-team-invite') {
         const selected = project();
-        if (selected?.canShare) {
+        const team = workspace();
+        if (selected && team?.type === 'group' && (team.role !== 'member' || selected.creatorId === state.user.id && selected.canManageManagers)) {
+          closeShareDialog();
+          shareDialog = { collaboration: true, close: openCollaborationInvite({ scopeType: 'team', scopeId: team.id,
+            title: team.name, roles: ['member'], sourceProjectId: team.role === 'member' ? selected.id : undefined, onChange: taskContext.onCollaborationChange }) };
+        }
+        return;
+      }
+      if (d.action === 'project-share' || d.action === 'project-collaboration') {
+        const selected = project();
+        const openRead = () => {
           closeShareDialog();
           shareDialog = { projectId: selected.id, close: openProjectShares(selected, notify) };
+        };
+        if (d.action === 'project-collaboration' && selected?.canInvite) {
+          const roles = ['responsible'] as Array<'responsible' | 'helper' | 'member' | 'manager'>;
+          if (selected.canManage || selected.assigneeIds.includes(state.user.id)) roles.push('helper');
+          if (selected.canManage) roles.push('member');
+          if (selected.canManageManagers) roles.push('manager');
+          closeShareDialog();
+          shareDialog = { projectId: selected.id, collaboration: true, close: openCollaborationInvite({ scopeType: 'project', scopeId: selected.id,
+            title: `${workspace().name} › ${selected.name}`, roles, canShareRead: selected.canShare, openRead, onChange: taskContext.onCollaborationChange }) };
+        } else if (selected?.canShare) {
+          openRead();
         }
         return;
       }
@@ -1005,17 +1189,34 @@ export function mountWorkspace(app: HTMLElement): () => void {
       }
       if (d.action === 'board-invite') {
         const parent = boardTask();
-        if (parent?.canShare) {
-          const selected = state.projects.find(p => p.id === parent.projectId);
+        const openRead = () => {
           closeShareDialog();
-          if (selected?.canShare) shareDialog = { projectId: selected.id, close: openProjectShares(selected, notify, parent) };
-          else if (!parent.projectId) shareDialog = { taskId: parent.id, close: openTaskShares(parent, notify, true) };
+          const group = state.workspaces.some(space => space.id === parent.workspaceId && space.type === 'group');
+          shareDialog = { taskId: parent.id, close: openTaskShares(parent, notify, !group, group) };
+        };
+        if (parent?.canInvite) {
+          closeShareDialog();
+          shareDialog = { taskId: parent.id, collaboration: true, close: openCollaborationInvite({ scopeType: 'task', scopeId: parent.id,
+            title: taskInvitationTrail(state, parent), roles: ['helper', 'responsible'], canShareRead: parent.canShare, openRead, onChange: taskContext.onCollaborationChange }) };
+        } else if (parent?.canShare) {
+          const group = state.workspaces.some(space => space.id === parent.workspaceId && space.type === 'group');
+          const project = !group && parent.projectId && state.projects.find(item => item.id === parent.projectId);
+          if (project) {
+            if (project.canShare) {
+              closeShareDialog();
+              shareDialog = { projectId: project.id, close: openProjectShares(project, notify, parent) };
+            }
+          } else openRead();
         }
         return;
       }
       if (d.action === 'task-folder-manage') { if (activeTaskFolder) showDialog(d.action, activeTaskFolder); return; }
       if (d.action === 'project-delete') { showDialog('project-delete', d.projectId); return; }
-      if (d.action === 'create') { if (boardTask()?.canEdit || ui.page !== 'shared') createTask(); return; }
+      if (d.action === 'create') {
+        const parent = boardTask();
+        if (parent ? parent.canEdit && parent.canManageStructure !== false : ui.page !== 'shared' && project()?.canCreateTask !== false) createTask();
+        return;
+      }
       showDialog(d.action);
     } catch (e) { notify(e.message); }
   }, listeners);
@@ -1060,6 +1261,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
       if (savedMoves.length || boardNeedsDraw || JSON.stringify(next) !== JSON.stringify(state) || JSON.stringify(alerts) !== JSON.stringify(notifications)) {
         applyState(next, alerts);
       }
+      if (!changingInvitations.size) void loadCollaborations();
     } catch (e) {
       if (e.status === 401 && ticket === generation && boardTicket === boardMoveRevision && !busy()) await loginPage();
     } finally {
@@ -1089,6 +1291,15 @@ export function mountWorkspace(app: HTMLElement): () => void {
     const googleResult = url.searchParams.get('auth');
     if (googleResult === 'google-success' || googleResult === 'google-error' || googleResult === 'google-setup') {
       shareInvite ??= restoreGoogleShareInvite(sessionStorage.getItem('meteam-google-invite'));
+      const savedCollaboration = sessionStorage.getItem(googleCollaborationKey);
+      sessionStorage.removeItem(googleCollaborationKey);
+      if (savedCollaboration && !linkedCollaboration) {
+        url.searchParams.set(collaborationQuery, savedCollaboration);
+        linkedCollaboration = readCollaborationId(url);
+        if (linkedCollaboration) { url.pathname = workspaceRoutePath('shared'); ui.page = 'shared'; }
+        else url.searchParams.delete(collaborationQuery);
+        history.replaceState(history.state, '', url);
+      }
       const taskId = sessionStorage.getItem(googleTaskLinkKey);
       sessionStorage.removeItem(googleTaskLinkKey);
       if (taskId && /^[\w-]{1,128}$/.test(taskId)) {
@@ -1118,11 +1329,14 @@ export function mountWorkspace(app: HTMLElement): () => void {
     if (!state) return;
     if (signInRequested) clearSignInRequest();
     if (shareInvite) navigate('shared');
+    else if (linkedCollaboration && ui.page !== 'shared') navigate('shared', null, '', 'replace');
     openLinkedTask();
     openBillingReturn();
   }
   window.addEventListener('popstate', () => {
     if (!state) return;
+    linkedCollaboration = readCollaborationId(new URL(location.href));
+    focusedCollaboration = null;
     const route = parseWorkspaceRoute(location.pathname);
     if (!route) return navigate('overview', null, '', 'replace');
     if (route.page === 'shared' && state.user.demo) return navigate('overview', null, '', 'replace');
@@ -1137,6 +1351,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
       return navigate('project', matched.id, '', 'none');
     }
     navigate(route.page, null, '', 'none');
+    focusLinkedCollaboration();
     openLinkedTask();
   }, listeners);
   window.addEventListener('hashchange', () => {

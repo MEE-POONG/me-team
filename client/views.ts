@@ -90,7 +90,7 @@ function projectTag(task: Task, env: ViewEnv) {
   return project ? `<span class="mt-tag" style="--project-color:${projectColor(project.color)}" title="${esc(project.name)}"><i></i><span>${esc(project.name)}</span></span>` : '<span class="mt-dash">—</span>';
 }
 function assigned(task: Task, env: ViewEnv) {
-  return (task.assigneeIds || []).map(id => env.people.get(id)).filter(Boolean);
+  return [...new Set([...(task.assigneeIds ?? []), ...(task.guestAssigneeIds ?? [])])].map(id => env.people.get(id)).filter(Boolean);
 }
 function avatars(task: Task, env: ViewEnv) {
   const people = assigned(task, env);
@@ -178,7 +178,7 @@ function listRow(task: Task, env: ViewEnv) {
 }
 function taskActions(task: Task, env: ViewEnv) {
   const buttons = [copyTaskLinkButton(task.id)];
-  if (env.onMoveToProject && !task.parentId && !task.shared && task.canEdit !== false) {
+  if (env.onMoveToProject && !task.parentId && !task.shared && task.canEdit !== false && task.canManageStructure !== false) {
     const label = esc('ย้ายงานเข้าโปรเจกต์ · '+task.title);
     buttons.push(`<button type="button" class="mt-icon-button mt-folder-action" data-action="move-to-project" data-id="${esc(task.id)}" aria-label="${label}" title="${label}">${icon('layers',15)}</button>`);
   }
@@ -329,7 +329,7 @@ function cardColumn(task: Task, env: ViewEnv) {
 
 function boardCard(task: Task, env: ViewEnv) {
   const id = esc(task.id), title = esc(task.title);
-  const canPlace = task.canEdit !== false && (env.taskBoard ? Boolean(env.onBoardChange) : !task.parentId && !task.shared);
+  const canPlace = (task.canChangeStatus ?? task.canEdit) !== false && (env.taskBoard ? Boolean(env.onPlaceBoardCard) : !task.parentId && !task.shared);
   return `<article class="mt-card mt-board-card" data-board-card="${id}">
     <button type="button" class="mt-board-open"${canPlace ? ` draggable="true" data-drag="${id}"` : ''} data-action="open" data-id="${id}">
       ${taskCover(task,'mt-card-cover')}<span class="mt-card-tags">${env.showProject && task.projectId ? projectTag(task, env) : ''}${priority(task)}</span>
@@ -425,7 +425,7 @@ function gantt(env: ViewEnv) {
 const views = { list, board, calendar, timeline, gantt };
 
 function canMoveMainCard(task: Task, target: Status) {
-  return !task.parentId && !task.shared && task.canEdit !== false
+  return !task.parentId && !task.shared && (task.canChangeStatus ?? task.canEdit) !== false
     && target !== task.status && target !== 'mixed' && statusOrder.includes(target);
 }
 function closest(target: EventTarget | null, selector: string): HTMLElement | null {
@@ -478,7 +478,7 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
   };
   function moveCard(task: Task, target: Status, anchor?: HTMLElement | null, after = false) {
     if (ctx.taskBoard) {
-      if (anchor?.dataset.boardCard === task.id || task.canEdit === false || !env.visibleBoardIds.includes(target)) return;
+      if (anchor?.dataset.boardCard === task.id || (task.canChangeStatus ?? task.canEdit) === false || !env.visibleBoardIds.includes(target)) return;
       ctx.onPlaceBoardCard?.({taskId:task.id,sourceColumnId:cardColumn(task,env),columnId:target,
         anchorId:anchor?.dataset.boardCard,after});
       return;

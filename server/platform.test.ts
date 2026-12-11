@@ -15,6 +15,7 @@ import { testStore } from './test-mongo.ts';
 import { createWorkspace, createProject, createTask, deleteTask, editTask, getTask, restoreTask } from './tasks.ts';
 import { projectQuota, teamProjectQuota } from './project-quota.ts';
 import type { TaskShareMail } from './task-invitations.ts';
+import { accessibleMcpProject } from './mcp-tools.ts';
 
 async function fixture(t, getShareMail?:()=>TaskShareMail | null) {
   const store = await testStore(t);
@@ -50,9 +51,196 @@ async function fixture(t, getShareMail?:()=>TaskShareMail | null) {
       }
       assert.fail('Could not reach requested status');
     }
-    return {store, call, advance, state:() => call('GET','state'), register:email => call('POST','register',{name:'สมาชิก',email,password:'test-pass-1234'})};
+    async function acceptCollaboration(scopeId:string, role:string, expected = 200) {
+      const inbox = await call('GET','collaboration/invitations');
+      const invite = inbox.received.find(entry=>entry.scopeId === scopeId && entry.role === role && entry.status === 'pending_acceptance');
+      assert.ok(invite,`Missing pending ${role} invitation for ${scopeId}`);
+      return call('PATCH',`collaboration/invitations/${invite.id}`,{action:'accept'},expected);
+    }
+    async function register(email:string, verified = true) {
+      const account = await call('POST','register',{name:'สมาชิก',email,password:'test-pass-1234'});
+      if (verified) await rows(store,'users').updateOne({_id:account.id},{$set:{emailVerifiedAt:Date.now()}});
+      return account;
+    }
+    return {store, call, advance, acceptCollaboration, state:() => call('GET','state'), register};
   };
 }
+
+test('team consent, independent collaboration responsibilities, and scope are enforced through normal API routes', async t => {
+  const client = await fixture(t);
+  const owner = client(), lead = client(), peer = client(), helper = client(), guest = client();
+  const ownerAccount = await owner.register('collaboration-owner@example.test');
+  const leadAccount = await lead.register('collaboration-lead@example.test');
+  const peerAccount = await peer.register('collaboration-peer@example.test');
+  const helperEmail = 'collaboration-helper@example.test';
+  const guestEmail = 'collaboration-guest@example.test';
+  const helperAccount = await helper.register(helperEmail);
+  const guestAccount = await guest.register(guestEmail,false);
+  const {id:team} = await owner.call('POST','workspaces',{name:'ทีมคำเชิญ',type:'group'},201);
+  const invitations = 'collaboration/invitations';
+  const invite = (actor:typeof owner, scopeType:string, scopeId:string, role:string, identifier:string, extra = {}) =>
+    actor.call('POST',invitations,{scopeType,scopeId,role,identifier,...extra});
+  const act = (actor:typeof owner, id:string, action:string, reason?:string, status = 200) =>
+    actor.call('PATCH',`${invitations}/${id}`,{action,reason},status);
+  const projects = rows(owner.store,'projects');
+  const leadEmail = 'collaboration-lead@example.test';
+  for (const [email,recipient] of [[leadEmail,lead],['collaboration-peer@example.test',peer]] as const) {
+    const named = await invite(owner,'team',team,'member',email);
+    assert.equal(named.status,'pending_acceptance');
+    assert.ok(!(await recipient.state()).workspaces.some(space=>space.id === team));
+    await act(recipient,named.id,'accept');
+  }
+  const {id:project} = await lead.call('POST','projects',{workspaceId:team,name:'คำเชิญระดับโปรเจกต์',assigneeIds:[peerAccount.id]},201);
+  assert.deepEqual((await projects.findOne({_id:project})).assigneeIds,[]);
+  const proposed = (await peer.call('GET',invitations)).received.find(entry=>entry.scopeId === project);
+  assert.equal(proposed.role,'responsible');
+  await act(peer,proposed.id,'decline');
+  assert.deepEqual((await projects.findOne({_id:project})).assigneeIds,[]);
+
+  const teamRequest = await invite(lead,'team',team,'member',helperEmail,{sourceProjectId:project});
+  assert.equal(teamRequest.status,'pending_approval');
+  assert.ok(!(await helper.call('GET',invitations)).received.some(entry=>entry.id === teamRequest.id));
+  await act(owner,teamRequest.id,'approve');
+  await act(helper,teamRequest.id,'accept');
+  assert.ok((await helper.state()).workspaces.some(space=>space.id === team));
+
+  const added = await invite(peer,'project',project,'responsible',helperEmail);
+  assert.equal(added.status,'pending_acceptance');
+  const retry = await invite(lead,'project',project,'responsible',helperEmail.toUpperCase());
+  assert.equal(retry.id,added.id);
+  await Promise.all([act(helper,added.id,'accept'),act(helper,added.id,'accept')]);
+  assert.deepEqual((await projects.findOne({_id:project})).assigneeIds,[helperAccount.id]);
+  assert.equal((await helper.call('GET','billing')).joinedProjects,1);
+  const {id:board} = await lead.call('POST','tasks',{workspaceId:team,projectId:project,title:'บอร์ดส่วนตัวของโปรเจกต์'},201);
+  const taskPath = (id:string) => `tasks/${id}`;
+  const card = async (title:string,parentId = board) =>
+    (await lead.call('POST','tasks',{workspaceId:team,projectId:project,parentId,title},201)).id;
+  const target = await card('การ์ดที่ให้แก้');
+  const child = await card('งานย่อยที่ไม่ได้ให้แก้',target);
+  const sibling = await card('การ์ดอีกใบ');
+  await peer.call('GET',taskPath(target));
+  await peer.call('PATCH',taskPath(target),{title:'ไม่อยู่ในความรับผิดชอบ',version:1},403);
+  const help = await invite(lead,'task',target,'helper',guestEmail);
+  assert.equal(help.status,'pending_review');
+  await guest.call('GET',taskPath(target),undefined,404);
+  await act(lead,help.id,'object','ขอให้ตรวจขอบเขต');
+  await act(owner,help.id,'override','ตรวจแล้ว ให้ช่วยเฉพาะการ์ดนี้');
+  await act(peer,help.id,'accept',undefined,404);
+  assert.ok(!(await guest.call('GET',invitations)).received.some(entry=>entry.id === help.id));
+  await rows(owner.store,'users').updateOne({_id:guestAccount.id},{$set:{emailVerifiedAt:Date.now()}});
+  await act(guest,help.id,'accept');
+  await guest.call('GET',taskPath(target));
+  await guest.call('PATCH',taskPath(target),{title:'ช่วยแก้ไขแล้ว',version:(await guest.state()).tasks.find(task=>task.id===target).version});
+  for (const id of [board,child,sibling]) await guest.call('GET',taskPath(id),undefined,404);
+  assert.deepEqual((await guest.state()).tasks.map(task=>task.id),[target]);
+  assert.equal(await rows(owner.store,'assignments').countDocuments({taskId:target,userId:guestAccount.id}),0);
+  assert.equal(await rows(owner.store,'members').countDocuments({workspaceId:team,userId:guestAccount.id}),0);
+  await owner.call('POST',`${taskPath(target)}/shares`,{role:'edit',identifier:guestEmail,delivery:'account'},409);
+  await act(owner,help.id,'revoke');
+  await guest.call('GET',taskPath(target),undefined,404);
+
+  const sharedProject = await invite(lead,'project',project,'responsible',guestEmail);
+  assert.equal(sharedProject.status,'pending_approval');
+  await act(owner,sharedProject.id,'approve');
+  await act(guest,sharedProject.id,'accept');
+  const projectGuestState = await guest.state();
+  assert.ok(projectGuestState.sharedProjects.some(item=>item.id===project));
+  assert.ok(!projectGuestState.workspaces.some(item=>item.id===team));
+  assert.equal((await guest.call('GET','billing')).joinedProjects,1);
+  await guest.call('GET',taskPath(sibling));
+  assert.equal(await accessibleMcpProject(owner.store,guestAccount.id,project),null);
+  await act(owner,sharedProject.id,'revoke');
+  await guest.call('GET',taskPath(sibling),undefined,404);
+
+  const treeHelp = await invite(owner,'task',target,'helper',guestEmail,{includeDescendants:true});
+  await act(lead,treeHelp.id,'review');
+  await act(owner,treeHelp.id,'approve');
+  await act(guest,treeHelp.id,'accept');
+  await guest.call('GET',taskPath(child));
+  await guest.call('GET',taskPath(sibling),undefined,404);
+  await act(owner,treeHelp.id,'revoke');
+  await guest.call('GET',taskPath(child),undefined,404);
+
+  const manager = await lead.call('PATCH',`projects/${project}/members`,{userId:peerAccount.id,action:'appoint-manager'});
+  assert.equal(manager.status,'pending_acceptance');
+  assert.equal((await projects.findOne({_id:project})).managerIds?.includes(peerAccount.id) ?? false,false);
+  await act(peer,manager.id,'accept');
+  assert.deepEqual((await projects.findOne({_id:project})).managerIds,[peerAccount.id]);
+  await owner.call('POST',`workspaces/${team}/remove-member`,{userId:peerAccount.id});
+  const current = await projects.findOne({_id:project});
+  assert.equal(current.managerIds.includes(peerAccount.id),false);
+  assert.equal(current.creatorId,leadAccount.id);
+  assert.ok(!(await peer.state()).workspaces.some(space=>space.id === team));
+  assert.ok((await owner.state()).workspaces.some(space=>space.id === team && space.memberIds.includes(ownerAccount.id)));
+});
+
+test('named collaboration email waits for approval and safe retry uses one invitation', async t => {
+  const messages:{email:string;link:string;kind?:string}[] = [];
+  let failFirst = true;
+  let signalRetry:()=>void;
+  let completeRetry:()=>void;
+  const retryStarted = new Promise<void>(resolve => { signalRetry = resolve; });
+  const releaseRetry = new Promise<void>(resolve => { completeRetry = resolve; });
+  const client = await fixture(t,()=>({
+    base:new URL('https://meteam.example.test'),
+    async send(email, link, kind) {
+      messages.push({email,link,kind});
+      if (failFirst) {
+        failFirst = false;
+        throw new Error('fixture mail failure');
+      }
+      signalRetry();
+      await releaseRetry;
+    },
+  }));
+  const owner = client(), creator = client(), guest = client();
+  const creatorEmail = 'named-invite-creator@example.test';
+  const email = 'named-invite-guest@example.test';
+  await owner.register('named-invite-owner@example.test');
+  await creator.register(creatorEmail);
+  await guest.register(email);
+  const {id:team} = await owner.call('POST','workspaces',{name:'ทีมทดสอบอีเมล',type:'group'},201);
+  const endpoint = 'collaboration/invitations';
+  const teamInvite = {scopeType:'team',scopeId:team,role:'member'};
+  const enroll = await owner.call('POST',endpoint,{...teamInvite,identifier:creatorEmail});
+  await creator.call('PATCH',endpoint+'/'+enroll.id,{action:'accept'});
+  const {id:project} = await creator.call('POST','projects',{workspaceId:team,name:'โปรเจกต์ทดสอบอีเมล'},201);
+  const invitation = {...teamInvite,identifier:email,sourceProjectId:project,delivery:'email'};
+  const requested = await creator.call('POST',endpoint,invitation);
+  assert.equal(requested.status,'pending_approval');
+  assert.deepEqual(messages,[]);
+  assert.equal((await guest.call('GET',endpoint)).received.some(item=>item.id===requested.id),false);
+  const path = endpoint+'/'+requested.id;
+  const approved = await owner.call('PATCH',path,{action:'approve'});
+  assert.equal(approved.deliveryFailed,true);
+  assert.equal(approved.status,'pending_acceptance');
+  assert.equal(messages.length,1);
+  assert.equal((await creator.call('GET',endpoint)).sent.find(item=>item.id===requested.id).deliveryFailed,true);
+  assert.equal((await creator.call('POST',endpoint,{...invitation,delivery:'account'})).id,requested.id);
+
+  const firstRetry = creator.call('PATCH',path,{action:'resend'});
+  try {
+    await Promise.race([retryStarted,firstRetry.then(()=>{ throw new Error('The retry did not reach the mail transport'); })]);
+    assert.equal((await owner.call('PATCH',path,{action:'resend'})).status,'pending_acceptance');
+    assert.equal(messages.length,2);
+  } finally {
+    completeRetry();
+    await firstRetry;
+  }
+  assert.deepEqual(messages[0],messages[1]);
+  assert.equal(messages[1].email,email);
+  assert.equal(messages[1].kind,'team');
+  const link = new URL(messages[1].link);
+  assert.equal(link.origin,'https://meteam.example.test');
+  assert.equal(link.pathname,'/workspace/shared');
+  assert.equal(link.searchParams.get('collaboration'),requested.id);
+  assert.ok(!(await creator.call('GET',endpoint)).sent.find(item=>item.id===requested.id).deliveryFailed);
+  await guest.call('PATCH',path,{action:'accept'});
+  assert.ok((await guest.state()).workspaces.some(workspace=>workspace.id===team));
+  await owner.call('PATCH',path,{action:'revoke'});
+  assert.ok(!(await guest.state()).workspaces.some(workspace=>workspace.id===team));
+  assert.equal((await creator.call('GET',endpoint)).sent.find(item=>item.id===requested.id).status,'revoked');
+});
 
 test('feedback accepts valid submissions from real accounts and has no member read route', async t => {
   const createClient = await fixture(t);
@@ -97,7 +285,10 @@ test('free creation and membership have separate account-wide limits, including 
     sharedIds.push(id);
   }
   const freeQuota = {plan:'free',createdProjects:0,projectLimit:3,joinedProjects:0,joinedLimit:3,paidUntil:null};
-  const add = (id:string,expected = 200) => paid.call('PATCH',`projects/${id}/members`,{action:'add',userId:freeId},expected);
+  const add = async (id:string) => {
+    const invite = await paid.call('PATCH',`projects/${id}/members`,{action:'add',userId:freeId});
+    if (invite.id) await free.call('PATCH',`collaboration/invitations/${invite.id}`,{action:'accept'});
+  };
   assert.deepEqual(await projectQuota(free.store,freeId),freeQuota);
   for (const id of sharedIds.slice(0,2)) await add(id);
   const simultaneousJoins = await Promise.allSettled(sharedIds.slice(2).map(id => add(id)));
@@ -108,7 +299,20 @@ test('free creation and membership have separate account-wide limits, including 
   const enrolled = (await free.state()).projects.filter(project => sharedIds.includes(project.id));
   assert.equal(enrolled.filter(project => project.memberIds.includes(freeId)).length,3);
   const blockedProject = enrolled.find(project => !project.memberIds.includes(freeId)).id;
-  await paid.call('PATCH',`projects/${blockedProject}/members`,{action:'appoint-manager',userId:freeId},409);
+  await paid.call('PATCH',`projects/${blockedProject}/members`,{action:'appoint-manager',userId:freeId});
+  await free.acceptCollaboration(blockedProject,'manager',409);
+  await paid.call('PATCH',`projects/${blockedProject}/assignees`,{assigneeIds:[freeId]});
+  await free.acceptCollaboration(blockedProject,'responsible',409);
+  const unchanged = (await paid.state()).projects.find(project => project.id === blockedProject);
+  assert.deepEqual(unchanged.assigneeIds,[]);
+  assert.deepEqual(unchanged.memberIds,[paidId]);
+  await paid.call('PATCH',`projects/${sharedIds[0]}/assignees`,{assigneeIds:[freeId]});
+  await free.acceptCollaboration(sharedIds[0],'responsible');
+  const blockedCreation = {workspaceId:team,name:'ผู้รับผิดชอบเกินโควตา',assigneeIds:[freeId]};
+  const {id:createdWithPending} = await paid.call('POST','projects',blockedCreation,201);
+  await free.acceptCollaboration(createdWithPending,'responsible',409);
+  assert.deepEqual((await projects.findOne({_id:createdWithPending})).assigneeIds,[]);
+  await paid.call('DELETE',`projects/${createdWithPending}`);
   await add(sharedIds[0]);
   await paid.call('PATCH',`projects/${sharedIds[0]}/members`,{action:'remove',userId:freeId});
   await add(blockedProject);
@@ -119,6 +323,7 @@ test('free creation and membership have separate account-wide limits, including 
 
   const legacyId = 'legacy-project';
   await projects.insertOne({_id:legacyId,id:legacyId,workspaceId:freeSpace,name:'โปรเจกต์เดิม',workflow:'easy'});
+  assert.deepEqual((await free.state()).projects.find(project => project.id === legacyId).assigneeIds,[]);
   const created = await free.call('POST','projects',{workspaceId:company,name:'โปรเจกต์บริษัท',creatorId:paidId},201);
   assert.equal((await projects.findOne({_id:created.id})).creatorId,freeId);
   assert.equal((await projectQuota(free.store,freeId)).createdProjects,2);
@@ -162,6 +367,7 @@ test('team members can create projects with their own quota and lose access when
   assert.equal(created.workspaceId,team);
   assert.equal(created.creatorId,memberId);
   assert.deepEqual(created.memberIds,[memberId]);
+  assert.deepEqual(created.assigneeIds,[]);
   assert.ok((await member.state()).projects.some(project => project.id === id));
   assert.ok((await owner.state()).projects.some(project => project.id === id));
   await member.call('PATCH',`projects/${id}`,{workflow:'easy'});
@@ -174,6 +380,93 @@ test('team members can create projects with their own quota and lose access when
   await owner.call('POST',`workspaces/${team}/remove-member`,{userId:memberId});
   await create('หลังถูกนำออก',404);
   assert.ok((await owner.state()).projects.some(project => project.id === id));
+});
+
+test('project creation invites selected workspace assignees and enrolls them after consent', async t => {
+  const createClient = await fixture(t);
+  const owner = createClient(), creator = createClient(), assignee = createClient();
+  const {id:ownerId} = await owner.register('project-assignees-owner@example.test');
+  const {id:creatorId} = await creator.register('project-assignees-creator@example.test');
+  const {id:assigneeId} = await assignee.register('project-assignees-member@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{name:'ทีม',type:'group'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  await creator.call('POST','join',{token});
+  const input = {workspaceId,name:'โปรเจกต์ที่มีผู้รับผิดชอบ'};
+  await creator.call('POST','projects',{...input,assigneeIds:null},400);
+  await creator.call('POST','projects',{...input,assigneeIds:[assigneeId]},400);
+  assert.equal(await rows(owner.store,'projects').countDocuments({workspaceId}),0);
+
+  await assignee.call('POST','join',{token});
+  const {id} = await creator.call('POST','projects',{...input,assigneeIds:[creatorId,assigneeId,assigneeId]},201);
+  const path = `projects/${id}`;
+  const project = async (client:typeof creator) => (await client.state()).projects.find(project => project.id === id);
+  assert.deepEqual((await project(assignee)).assigneeIds,[creatorId]);
+  await assignee.acceptCollaboration(id,'responsible');
+  const selected = await project(assignee);
+  assert.equal(selected.creatorId,creatorId);
+  assert.deepEqual(selected.assigneeIds,[creatorId,assigneeId].sort());
+  assert.deepEqual(selected.memberIds,[creatorId,assigneeId]);
+  assert.ok(!selected.memberIds.includes(ownerId));
+  assert.deepEqual(selected.managerIds,[]);
+  await assignee.call('PATCH',path,{workflow:'easy'},403);
+  const {id:taskId} = await creator.call('POST','tasks',{workspaceId,projectId:id,title:'งานแรก',assigneeIds:[assigneeId]},201);
+  await assignee.acceptCollaboration(taskId,'responsible');
+  assert.deepEqual((await assignee.state()).tasks.find(task => task.id === taskId).assigneeIds,[assigneeId]);
+
+  await creator.call('PATCH',`${path}/members`,{action:'remove',userId:assigneeId});
+  assert.deepEqual((await project(creator)).assigneeIds,[creatorId]);
+  assert.deepEqual((await project(creator)).memberIds,[creatorId]);
+});
+
+test('project owners update responsibility while preserving members, manager roles, and task assignments', async t => {
+  const createClient = await fixture(t);
+  const owner = createClient(), creator = createClient(), assistant = createClient(), peer = createClient(), outsider = createClient();
+  await owner.register('edit-assignees-owner@example.test');
+  const {id:creatorId} = await creator.register('edit-assignees-creator@example.test');
+  const {id:assistantId} = await assistant.register('edit-assignees-assistant@example.test');
+  const {id:peerId} = await peer.register('edit-assignees-peer@example.test');
+  const {id:outsiderId} = await outsider.register('edit-assignees-outsider@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{name:'ทีม',type:'group'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  for (const client of [creator,assistant,peer]) await client.call('POST','join',{token});
+  const {id} = await creator.call('POST','projects',{workspaceId,name:'โปรเจกต์ที่แก้ผู้รับผิดชอบได้',assigneeIds:[creatorId]},201);
+  const path = `projects/${id}`;
+  const read = async () => (await owner.state()).projects.find(project => project.id === id);
+  const save = (client:typeof creator,assigneeIds:string[],expected = 200) => client.call('PATCH',`${path}/assignees`,{assigneeIds},expected);
+
+  await creator.call('PATCH',`${path}/members`,{action:'appoint-manager',userId:assistantId});
+  await assistant.acceptCollaboration(id,'manager');
+  await save(assistant,[assistantId],403);
+  await save(peer,[peerId],403);
+  await save(outsider,[outsiderId],404);
+  await save(owner,[peerId,outsiderId],400);
+  await owner.call('PATCH',`${path}/assignees`,{},400);
+  assert.deepEqual((await read()).assigneeIds,[creatorId]);
+  assert.deepEqual((await read()).memberIds,[creatorId,assistantId]);
+
+  assert.deepEqual(await save(creator,[creatorId,peerId,assistantId,peerId]),{ok:true});
+  await assistant.acceptCollaboration(id,'responsible');
+  await peer.acceptCollaboration(id,'responsible');
+  const updated = await read();
+  assert.deepEqual(updated.assigneeIds,[creatorId,peerId,assistantId].sort());
+  assert.deepEqual(updated.memberIds,[creatorId,assistantId,peerId]);
+  assert.deepEqual(updated.managerIds,[assistantId]);
+  await save(peer,[peerId],403);
+  const {id:taskId} = await creator.call('POST','tasks',{workspaceId,projectId:id,title:'งานที่มอบหมายแล้ว',assigneeIds:[peerId]},201);
+  await peer.acceptCollaboration(taskId,'responsible');
+
+  await save(owner,[]);
+  const cleared = await read();
+  assert.deepEqual(cleared.assigneeIds,[]);
+  assert.deepEqual(cleared.memberIds,updated.memberIds);
+  assert.deepEqual(cleared.managerIds,updated.managerIds);
+  assert.deepEqual((await peer.state()).tasks.find(task => task.id === taskId).assigneeIds,[peerId]);
+
+  await owner.call('PATCH',`${path}/members`,{action:'remove',userId:creatorId});
+  await save(creator,[creatorId],403);
+  await save(owner,[peerId]);
+  await peer.acceptCollaboration(id,'responsible');
+  assert.deepEqual((await read()).assigneeIds,[peerId]);
 });
 
 test('project creators can appoint assistants with management limited to their project', async t => {
@@ -200,6 +493,7 @@ test('project creators can appoint assistants with management limited to their p
   await peer.call('POST','join',{token});
   await membership(creator,'appoint-manager',assistantId);
   await membership(creator,'appoint-manager',assistantId);
+  await assistant.acceptCollaboration(id,'manager');
   const appointed = await project(assistant);
   assert.deepEqual(appointed.managerIds,[assistantId]);
   assert.deepEqual(appointed.memberIds,[creatorId,assistantId]);
@@ -210,12 +504,14 @@ test('project creators can appoint assistants with management limited to their p
   await assistant.call('PATCH',path,{workflow:'easy',color:'#3a7d50'});
   assert.equal((await project(owner)).color,'#3a7d50');
   await membership(assistant,'add',peerId);
+  await peer.acceptCollaboration(id,'member');
   await membership(assistant,'remove',peerId);
   assert.ok(!(await project(owner)).memberIds.includes(peerId));
   await membership(assistant,'appoint-manager',peerId,403);
   await membership(assistant,'remove-manager',assistantId,403);
   await membership(assistant,'remove',creatorId,403);
   await membership(owner,'appoint-manager',peerId);
+  await peer.acceptCollaboration(id,'manager');
   await membership(assistant,'remove',peerId,403);
   await assistant.call('PATCH',`projects/${otherId}`,{workflow:'easy'},403);
   await assistant.call('PATCH',`workspaces/${workspaceId}`,{name:'เปลี่ยนชื่อทีม'},403);
@@ -228,6 +524,7 @@ test('project creators can appoint assistants with management limited to their p
   assert.equal(demoted.canManage,false);
   await assistant.call('PATCH',path,{workflow:'normal'},403);
   await membership(creator,'appoint-manager',assistantId);
+  await assistant.acceptCollaboration(id,'manager');
   await membership(creator,'remove',assistantId);
   assert.ok(!(await project(assistant)).memberIds.includes(assistantId));
   assert.deepEqual((await project(owner)).managerIds,[peerId]);
@@ -235,6 +532,7 @@ test('project creators can appoint assistants with management limited to their p
   assert.deepEqual((await project(owner)).managerIds,[]);
   await peer.call('PATCH',path,{workflow:'normal'},404);
   await membership(owner,'appoint-manager',assistantId);
+  await assistant.acceptCollaboration(id,'manager');
   await membership(owner,'remove',creatorId);
   assert.equal((await project(creator)).canManageManagers,false);
   await membership(assistant,'add',creatorId,403);
@@ -475,6 +773,12 @@ test('external task sharing is scoped, account-bound and revocable in personal a
     await guest.call('POST','tasks',{parentId:child,title:'งานใหม่'},403);
 
     const sharePath = `${sharesPath}/${invitation.id}`;
+    if (workspaceId === teamId) {
+      await owner.call('PATCH',sharePath,{role:'edit'},409);
+      await owner.call('DELETE',sharePath,{});
+      assert.deepEqual((await guest.state()).tasks,[]);
+      continue;
+    }
     await owner.call('PATCH',sharePath,{role:'edit'});
     const editable = (await guest.state()).tasks.find(task => task.id === child);
     assert.equal(editable.canEdit,true);
@@ -598,7 +902,7 @@ test('tasks can be assigned to every project member when the roster exceeds 100'
   const createClient = await fixture(t);
   const owner = createClient();
   const {id:ownerId} = await owner.register('large-project-owner@example.test');
-  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีม'},201);
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'organization',name:'บริษัท'},201);
   const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์'},201);
   const projectMembers = Array.from({length:100},(_,index) => `project-member-${index}`);
   const workspaceOnlyId = 'workspace-member';
@@ -640,13 +944,15 @@ test('project members are eligible for assignments and confirm before taking a c
   const members = 'projects/'+projectId+'/members';
   const {id:parentId} = await owner.call('POST','tasks',{workspaceId,projectId,title:'งานหลัก'},201);
   const child = {workspaceId,parentId,title:'งานย่อย'};
-  await owner.call('POST','tasks',{...child,assigneeIds:[userId]},400);
+  const {id:pendingCard} = await owner.call('POST','tasks',{...child,assigneeIds:[userId]},201);
+  assert.deepEqual((await owner.state()).tasks.find(task=>task.id===pendingCard).assigneeIds,[]);
   const {id} = await owner.call('POST','tasks',child,201);
   const board = 'tasks/'+parentId+'/board';
   const move = {action:'place',taskId:id,sourceColumnId:'todo',columnId:'doing'};
   await member.call('PATCH',board,{...move,confirmResponsibility:true},403);
   await member.call('PATCH',members,{action:'add',userId},403);
   await owner.call('PATCH',members,{action:'add',userId});
+  await member.acceptCollaboration(projectId,'member');
   const read = async () => (await owner.state()).tasks.find(task=>task.id===id);
   await member.call('PATCH',board,move,409);
   assert.equal((await read()).status,'todo');
@@ -670,9 +976,12 @@ test('project moves into and out of an organization preserve nested work and che
   const {id:company} = await owner.call('POST','workspaces',{type:'organization',name:'บริษัท'},201);
   const {token} = await owner.call('POST','workspaces/'+group+'/invites');
   await member.call('POST','join',{token});
-  const {id:projectId} = await owner.call('POST','projects',{workspaceId:group,name:'โปรเจกต์'},201);
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId:group,name:'โปรเจกต์',assigneeIds:[ownerId,memberId]},201);
+  await member.acceptCollaboration(projectId,'responsible');
   await owner.call('PATCH','projects/'+projectId+'/members',{action:'appoint-manager',userId:memberId});
+  await member.acceptCollaboration(projectId,'manager');
   const {id:root} = await owner.call('POST','tasks',{workspaceId:group,projectId,title:'งานหลัก',assigneeIds:[ownerId,memberId]},201);
+  await member.acceptCollaboration(root,'responsible');
   const {id:child} = await owner.call('POST','tasks',{workspaceId:group,parentId:root,title:'งานย่อย'},201);
   const {id:grandchild} = await owner.call('POST','tasks',{workspaceId:group,parentId:child,title:'งานย่อยชั้นสอง'},201);
   const {checklist:[item]} = await owner.call('PATCH','tasks/'+grandchild+'/checklist',{action:'add',title:'ตรวจเอกสาร'});
@@ -686,7 +995,8 @@ test('project moves into and out of an organization preserve nested work and che
   assert.equal(preview.tasks,1);
   assert.equal(preview.subtasks,2);
   assert.equal(preview.removedAssignments,1);
-  assert.equal(preview.revokedShares,1);
+  assert.deepEqual(preview.removedProjectAssignees,['สมาชิก']);
+  assert.equal(preview.revokedShares,4);
   assert.equal(preview.revokedProjectManagers,1);
   await owner.call('POST',move,{destinationId:company,review:preview.review});
   const verify = async destination => {
@@ -694,6 +1004,7 @@ test('project moves into and out of an organization preserve nested work and che
     const project = state.projects.find(project=>project.id===projectId);
     assert.equal(project.workspaceId,destination);
     assert.deepEqual(project.managerIds,[]);
+    assert.deepEqual((await rows(owner.store,'projects').findOne({_id:projectId}))?.assigneeIds,[ownerId]);
     const moved = [root,child,grandchild].map(id=>state.tasks.find(task=>task.id===id));
     assert.ok(moved.every(task=>task.workspaceId===destination && task.projectId===projectId));
     assert.deepEqual(moved.map(task=>task.parentId),[null,root,child]);
@@ -703,6 +1014,7 @@ test('project moves into and out of an organization preserve nested work and che
   await verify(company);
   await member.call('GET','tasks/'+root,undefined,404);
   const back = await owner.call('POST',move,{destinationId:group});
+  assert.deepEqual(back.removedProjectAssignees,[]);
   await owner.call('POST',move,{destinationId:group,review:back.review});
   await verify(group);
   await member.call('POST','join',{token:code},400);
@@ -803,11 +1115,13 @@ test('deleting a project requires ownership, unlinks active and trashed tasks, p
   await member.call('POST','join',{token});
   const {id:projectId} = await owner.call('POST','projects',{workspaceId:groupId,name:'โปรเจกต์ชั่วคราว'},201);
   await owner.call('PATCH','projects/'+projectId+'/members',{action:'add',userId:memberId});
+  await member.acceptCollaboration(projectId,'member');
   const {id:root} = await owner.call('POST','tasks',{workspaceId:groupId,projectId,title:'งานหลัก',assigneeIds:[ownerId,memberId]},201);
+  await member.acceptCollaboration(root,'responsible');
   const {id:child} = await owner.call('POST','tasks',{workspaceId:groupId,parentId:root,title:'งานย่อย'},201);
   const {id:trashed} = await owner.call('POST','tasks',{workspaceId:groupId,projectId,title:'งานในถังขยะ'},201);
   await owner.call('DELETE','tasks/'+trashed,{version:1});
-  const {link} = await owner.call('POST','tasks/'+root+'/shares',{email:'project-delete-guest@example.test',role:'edit',delivery:'link'});
+  const {link} = await owner.call('POST','tasks/'+root+'/shares',{email:'project-delete-guest@example.test',role:'view',delivery:'link'});
   await guest.call('POST','task-shares/accept',{token:link.split('=')[1]});
 
   await anon.call('DELETE','projects/'+projectId,undefined,401);
@@ -827,7 +1141,7 @@ test('deleting a project requires ownership, unlinks active and trashed tasks, p
   assert.equal(afterChild.projectId,null);
   assert.equal(afterTrashed.projectId,null);
   assert.equal(afterRoot.version,beforeRootVersion+1);
-  assert.deepEqual(afterRoot.assigneeIds,[ownerId,memberId].sort());
+  assert.deepEqual(afterRoot.assigneeIds,[ownerId]);
   const details = await owner.call('GET','tasks/'+root);
   assert.ok(details.history.some(event=>event.body.includes('โปรเจกต์ชั่วคราว')));
 
@@ -876,11 +1190,17 @@ test('profile updates, password rotation and team membership work across indepen
   const shared = (await peer.state()).workspaces.find(space => space.id===id);
   assert.equal(shared.name,'ทีมใหม่');
   assert.equal(shared.description,'โปรเจกต์หน้าเว็บ');
+  const {id:projectId} = await owner.call('POST','projects',{
+    workspaceId:id,name:'โปรเจกต์ของทีม',assigneeIds:[signup.id,peerId],
+  },201);
+  await peer.acceptCollaboration(projectId,'responsible');
   const {id:taskId} = await owner.call('POST','tasks',{workspaceId:id,title:'ส่งมอบ',assigneeIds:[peerId]},201);
+  await peer.acceptCollaboration(taskId,'responsible');
   await owner.call('POST',team+'/leave',{},403);
   await peer.call('POST',team+'/leave',{});
   assert.equal((await peer.state()).people.some(person => person.id === signup.id),false);
   assert.deepEqual((await owner.state()).tasks.find(task => task.id===taskId).assigneeIds,[]);
+  assert.deepEqual((await rows(owner.store,'projects').findOne({_id:projectId}))?.assigneeIds,[signup.id]);
   const newPassword = 'new-private-password';
   await owner.call('POST','profile/password',{currentPassword:'incorrect',password:newPassword},401);
   const changed = await owner.call('POST','profile/password',{currentPassword:'test-pass-1234',password:newPassword});
@@ -1361,6 +1681,7 @@ test('due reminders respect the account, membership, active status and current d
   const date = days => new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Bangkok',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(now+days*86400000));
   async function create(title,days,status='todo') {
     const {id} = await owner.call('POST','tasks',{workspaceId,title,dueDate:date(days),assigneeIds:[memberId]},201);
+    await member.acceptCollaboration(id,'responsible');
     await owner.advance(id,status);
     return id;
   }
@@ -1375,7 +1696,7 @@ test('due reminders respect the account, membership, active status and current d
   await member.call('PATCH','reminders',{enabled:false});
   assert.deepEqual(await reminders(),{enabled:false,items:[]});
   await member.call('PATCH','reminders',{enabled:true});
-  await owner.call('PATCH','tasks/'+next,{version:1,dueDate:date(1)});
+  await owner.call('PATCH','tasks/'+next,{version:(await owner.state()).tasks.find(task=>task.id===next).version,dueDate:date(1)});
   assert.equal((await reminders()).items[1].alreadyRead,false);
   await member.call('PATCH','reminders',{readAll:true});
   assert.ok((await reminders()).items.every(row => row.alreadyRead));
@@ -1394,6 +1715,7 @@ test('the notification inbox tracks task activity, read state, and preferences p
   await member.call('POST','join',{token});
   const {id:parentId} = await owner.call('POST','tasks',{title:'งานหลัก',workspaceId,workflow:'easy'},201);
   const {id} = await owner.call('POST','tasks',{title:'งานย่อย',workspaceId,parentId,assigneeIds:[memberId],dueDate:'2020-01-01'},201);
+  await member.acceptCollaboration(id,'responsible');
   const path = 'tasks/'+id;
   const inbox = (client = member) => client.call('GET','notifications');
   const update = (body: object) => member.call('PATCH','notifications',body);
@@ -1439,7 +1761,10 @@ test('the notification inbox tracks task activity, read state, and preferences p
 
   await update({preference:'assignments',enabled:false});
   const {id:secondTask} = await owner.call('POST','tasks',{title:'งานอีกชิ้น',workspaceId},201);
-  await owner.call('PATCH','tasks/'+secondTask,{version:1,assigneeIds:[memberId],dueDate:'2099-01-01'});
+  await owner.call('PATCH','tasks/'+secondTask,{version:1,assigneeIds:[memberId]});
+  await member.acceptCollaboration(secondTask,'responsible');
+  const secondVersion = (await owner.state()).tasks.find(task=>task.id===secondTask).version;
+  await owner.call('PATCH','tasks/'+secondTask,{version:secondVersion,dueDate:'2099-01-01'});
   const updates = (await inbox()).items.filter(item => item.taskId === secondTask);
   assert.deepEqual(updates.map(item => item.kind),['changed']);
   assert.deepEqual(updates[0].deadline,{from:'',to:'2099-01-01'});
@@ -1579,7 +1904,9 @@ test('hard workflow protects testing and approval, retains precise review histor
   await editor.call('POST','join',{token});
   await editor.call('PATCH','projects/'+projectId,{workflow:'easy'},403);
   await owner.call('PATCH','projects/'+projectId+'/members',{action:'add',userId:editorId});
+  await editor.acceptCollaboration(projectId,'member');
   const {id} = await owner.call('POST','tasks',{workspaceId,projectId,title:'ตรวจงาน',assigneeIds:[editorId],dueDate:'2020-01-01'},201);
+  await editor.acceptCollaboration(id,'responsible');
   const path = 'tasks/'+id;
   const find = async c => (await c.state()).tasks.find(task => task.id===id);
   const patch = async (c,fields,code=200) => c.call('PATCH',path,{version:(await find(c)).version,...fields},code);

@@ -6,6 +6,7 @@ import { dueNotificationId, getReminders, setReminderReads } from './reminders.t
 import { taskShareRoles } from './task-shares.ts';
 import { projectShareScopes } from './project-share-access.ts';
 import { ApiError } from './task-validation.ts';
+import { collaborationGrantScopes } from './collaboration-access.ts';
 
 type StoredActivity = TaskActivity & {
   _id: string; taskId: string; actorId: string; createdAt: Date; alreadyRead: boolean;
@@ -52,8 +53,11 @@ async function visibleActivity(store: Store, userId: string, kinds: TaskActivity
     $or: projectScopes.map(scope => ({ workspaceId: scope.workspaceId, _id: { $in: scope.projectIds } })),
   }, { ...options, projection: { workspaceId: 1 } }).toArray() : [];
   const sharedProjects = new Map(projects.map(project => [project._id, project.workspaceId]));
+  const collaboration = tasks.some(task => !workspaceNames.has(task.workspaceId))
+    ? await collaborationGrantScopes(store, userId, workspaceIds) : null;
   const accessibleTasks = new Map(tasks.filter(task => workspaceNames.has(task.workspaceId)
-    || shareRoles.has(task._id) || sharedProjects.get(task.projectId) === task.workspaceId)
+    || shareRoles.has(task._id) || sharedProjects.get(task.projectId) === task.workspaceId
+    || collaboration?.taskGrants.has(task._id) || collaboration?.projectGrants.get(task.projectId)?.workspaceId === task.workspaceId)
     .map(task => [task._id, task]));
 
   const visible = activity.filter(item => accessibleTasks.has(item.taskId));

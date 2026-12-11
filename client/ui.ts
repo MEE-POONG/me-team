@@ -1,4 +1,5 @@
 import { paths } from './icons';
+import type { Person } from './types';
 
 export { statusLabel } from '../shared/workflow';
 export const priorityLabel = { low: 'ต่ำ', normal: 'ปกติ', high: 'สูง' };
@@ -60,6 +61,19 @@ export function avatar(person) {
   for (const c of name) hash = ((hash * 31) + c.codePointAt(0)) >>> 0;
   const initials = name.split(/\s+/u).slice(0, 2).map(word => Array.from(word)[0]).join('').toUpperCase();
   return '<span class="avatar" title="' + esc(name) + '" aria-label="' + esc(name) + '" style="--avatar:' + colors[hash % colors.length] + '">' + esc(initials) + '</span>';
+}
+
+export function assigneeChoices(people: Person[], selected: string[] = []) {
+  const selectedIds = new Set(selected);
+  return people.map(person => `<label><input type="checkbox" name="assigneeId" value="${esc(person.id)}"${selectedIds.has(person.id) ? ' checked' : ''}><span aria-hidden="true">${avatar(person)}</span><span>${esc(person.name)}</span></label>`).join('');
+}
+
+export function updateAssigneeCount(group: Element) {
+  const count = group.querySelector('[data-assignee-count]');
+  if (!count) return;
+  const total = group.querySelectorAll('input[name="assigneeId"]').length;
+  const selected = group.querySelectorAll('input[name="assigneeId"]:checked').length;
+  count.textContent = total ? `เลือก ${selected} จาก ${total} คน` : '';
 }
 
 export function dateLabel(value) {

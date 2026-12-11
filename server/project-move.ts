@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { rows, type Store } from './mongo.ts';
 import { requireProjectSlot } from './project-quota.ts';
 import { ApiError, idField, noAccess } from './task-validation.ts';
+import { closeCollaborationGrants } from './collaboration-invitations.ts';
 
 export async function moveProject(store:Store, actorId:string, projectId:string, destination:unknown, confirmation?:unknown) {
   const destinationId = idField(destination);
@@ -30,11 +31,24 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
   const eligibleMembers = new Set(destinationMembers.map(member=>member.userId));
   const projectMembers:string[] = project.memberIds ?? [];
   const managerIds:string[] = project.managerIds ?? [];
-  const memberIds = projectMembers.filter(id=>eligibleMembers.has(id));
+  const projectAssignees:string[] = project.assigneeIds ?? [];
+  const openStatuses = ['pending_review','pending_approval','objected','pending_acceptance'];
+  const invitations = await rows(store,'collaboration_invitations').find({workspaceId:sourceId,$or:[
+    {projectId,status:{$in:[...openStatuses,'accepted']}},
+    {sourceProjectId:projectId,status:{$in:openStatuses}},
+  ]},options).sort({_id:1}).toArray();
+  const accepted = invitations.filter(invite=>invite.status === 'accepted');
+  const invitedMembers = new Set(accepted.filter(invite=>invite.applied?.projectMember).map(invite=>invite.recipientId));
+  const invitedAssignees = new Set(accepted.filter(invite=>invite.applied?.projectResponsible).map(invite=>invite.recipientId));
+  const memberIds = projectMembers.filter(id=>eligibleMembers.has(id) && !invitedMembers.has(id));
+  const retainedMembers = new Set(memberIds);
+  const assigneeIds = projectAssignees.filter(id=>retainedMembers.has(id) && !invitedAssignees.has(id));
+  const removedProjectAssigneeIds = new Set(projectAssignees.filter(id=>!assigneeIds.includes(id)));
   const assignments = rows(store,'assignments');
-  const removedAssignment = {...linked,userId:{$nin:destinationMembers.map(member=>member.userId)}};
+  const invitedAssignments = accepted.filter(invite=>invite.applied?.taskAssigned)
+    .map(invite=>JSON.stringify([invite.scopeId,invite.recipientId]));
+  const removedAssignment = {...linked,$or:[{userId:{$nin:destinationMembers.map(member=>member.userId)}},{_id:{$in:invitedAssignments}}]};
   const removed = await assignments.find(removedAssignment,{...options,projection:{_id:1,userId:1}}).sort({_id:1}).toArray();
-  const people = await rows(store,'users').find({_id:{$in:[...new Set(removed.map(row=>row.userId))]}},{...options,projection:{name:1}}).sort({_id:1}).toArray();
   const shares = rows(store,'task_shares');
   const codes = rows(store,'task_invite_codes');
   const projectShares = rows(store,'project_shares');
@@ -43,22 +57,30 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
   const projectShareIds = await projectShares.distinct('_id',{projectId},options);
   const review = createHash('sha256').update(JSON.stringify([
     projectId,sourceId,destinationId,moving.map(task=>task._id),destinationMembers.map(member=>member.userId).sort(),
-    projectMembers,managerIds,removed.map(row=>row._id),shareIds.sort(),codeIds.sort(),projectShareIds.sort(),
+    projectMembers,managerIds,projectAssignees,removed.map(row=>row._id),shareIds.sort(),codeIds.sort(),projectShareIds.sort(),
+    invitations.map(invite=>[invite._id,invite.status]),
   ])).digest('hex');
-  if (confirmation === undefined) return {
-    review, tasks:moving.filter(task=>!task.parentId).length, subtasks:moving.filter(task=>task.parentId).length,
-    removedAssignees:people.map(person=>person.name), removedAssignments:removed.length,
-    revokedShares:shareIds.length+codeIds.length+projectShareIds.length, revokedProjectManagers:managerIds.length,
-  };
+  if (confirmation === undefined) {
+    const removedTaskAssigneeIds = new Set(removed.map(row=>row.userId));
+    const people = await rows(store,'users').find({_id:{$in:[...removedTaskAssigneeIds,...removedProjectAssigneeIds]}},
+      {...options,projection:{name:1}}).sort({_id:1}).toArray();
+    return {
+      review, tasks:moving.filter(task=>!task.parentId).length, subtasks:moving.filter(task=>task.parentId).length,
+      removedAssignees:people.filter(person=>removedTaskAssigneeIds.has(person._id)).map(person=>person.name), removedAssignments:removed.length,
+      removedProjectAssignees:people.filter(person=>removedProjectAssigneeIds.has(person._id)).map(person=>person.name),
+      revokedShares:shareIds.length+codeIds.length+projectShareIds.length+invitations.length, revokedProjectManagers:managerIds.length,
+    };
+  }
   if (confirmation!==review) throw new ApiError(409,'ข้อมูลเปลี่ยนไป กรุณาเปิดหน้าตรวจสอบการย้ายอีกครั้ง');
   const creatorId = project.creatorId ?? actorId;
   await requireProjectSlot(store,creatorId,destinationId,projectId);
+  await closeCollaborationGrants(store,{workspaceId:sourceId,projectId},actorId);
   await assignments.deleteMany(removedAssignment,options);
   await shares.deleteMany(linked,options);
   await codes.deleteMany(linked,options);
   await projectShares.deleteMany({projectId},options);
   await tasks.updateMany(source,{$set:{workspaceId:destinationId},$inc:{version:1}},options);
-  await projects.updateOne({_id:projectId,workspaceId:sourceId},{$set:{workspaceId:destinationId,memberIds,managerIds:[],creatorId},
+  await projects.updateOne({_id:projectId,workspaceId:sourceId},{$set:{workspaceId:destinationId,memberIds,managerIds:[],assigneeIds,creatorId},
     $max:{lastActivityAt:new Date().toISOString()}},options);
   return {ok:true};
 }

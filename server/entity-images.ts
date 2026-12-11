@@ -9,6 +9,7 @@ import type { UploadedImage } from './resource.ts';
 import { ApiError, getTask, recordEvent } from './tasks.ts';
 import { taskInviteRecipientImage } from './task-invitations.ts';
 import { projectShareAccess } from './project-share-access.ts';
+import { hasCollaborationProjectGrant } from './collaboration-access.ts';
 import { updateProjectActivity } from './project-activity.ts';
 import { canCreateWorkspaceProject } from '../shared/workspace-permissions.ts';
 
@@ -41,7 +42,8 @@ async function imageState(store:Store, target:Target, userId:string, method:Imag
   if (kind !== 'users') {
     const workspaceId = kind === 'workspaces' ? id : document.workspaceId;
     const member = await rows(store,'members').findOne({workspaceId,userId},options);
-    if (!member && !edit && kind === 'projects' && await projectShareAccess(store,userId,id,workspaceId)) {
+    if (!member && !edit && kind === 'projects' && (await projectShareAccess(store,userId,id,workspaceId) ||
+      await hasCollaborationProjectGrant(store,userId,workspaceId,id,false))) {
       return {image:document.image,shared:true};
     }
     if (!member) throw missing();

@@ -1,0 +1,146 @@
+import { rows, type Store } from './mongo.ts';
+import { projectManagementAccess } from './project-permissions.ts';
+
+type Scope = { workspaceId: string; projectId?: string | null; parentId?: string | null };
+type TaskScope = Scope & { id: string; creatorId?: string };
+type Project = { creatorId?: string; memberIds?: string[]; managerIds?: string[]; assigneeIds?: string[] };
+type Grant = Scope & {
+  scopeType: 'project' | 'task'; scopeId: string; role: 'member' | 'helper' | 'responsible';
+  requiresMembership: boolean; includeDescendants: boolean;
+};
+export type CollaborationAccess = 'view' | 'edit';
+
+const isTeamLeader = (role?: string) => role === 'owner' || role === 'manager';
+const sameProject = (left: Scope, right: Scope) => left.workspaceId === right.workspaceId &&
+  (left.projectId ?? null) === (right.projectId ?? null);
+const matchesTask = (grant: Grant, task: TaskScope) => sameProject(grant, task) &&
+  (grant.parentId ?? null) === (task.parentId ?? null);
+const grantAccess = (grant: Grant): CollaborationAccess => grant.role === 'member' ? 'view' : 'edit';
+
+export function canCreateProjectTask(project: Project, userId: string, role?: string) {
+  return Boolean(role && (isTeamLeader(role) || project.memberIds?.includes(userId) || project.assigneeIds?.includes(userId)));
+}
+
+export function taskCollaborationPermissions(task: TaskScope, userId: string, {
+  workspaceType, memberRole, project, assigned, grantRole,
+}: {
+  workspaceType?: string; memberRole?: string; project?: Project | null;
+  assigned?: boolean; grantRole?: CollaborationAccess | null;
+}) {
+  const member = Boolean(memberRole);
+  const team = workspaceType === 'group';
+  const teamProject = team && Boolean(task.projectId);
+  const projectManager = Boolean(project && projectManagementAccess(project, userId, memberRole).canManage);
+  const manages = member && (isTeamLeader(memberRole) || (team && (projectManager || task.creatorId === userId || assigned === true)));
+  return {
+    canEdit: (member && (!teamProject || manages || project?.assigneeIds?.includes(userId) === true)) || grantRole === 'edit',
+    canManageStructure: member && (!teamProject || manages),
+    canApprove: isTeamLeader(memberRole) || (teamProject && member && projectManager),
+    canDelete: isTeamLeader(memberRole),
+    canInvite: team && manages,
+  };
+}
+
+async function acceptedGrants(store: Store, userId: string, filters: Record<string, unknown> = {}) {
+  return rows(store, 'collaboration_invitations').find<Grant>({
+    recipientId: userId, status: 'accepted', scopeType: { $in: ['project', 'task'] },
+    role: { $in: ['member', 'helper', 'responsible'] }, ...filters,
+  }, { session: store.session, projection: {
+    _id: 0, workspaceId: 1, projectId: 1, parentId: 1, scopeType: 1, scopeId: 1,
+    role: 1, requiresMembership: 1, includeDescendants: 1,
+  } }).toArray();
+}
+
+function appliesToMember(grant: Grant, member: boolean) {
+  return grant.requiresMembership ? member : true;
+}
+
+export async function hasCollaborationProjectGrant(
+  store: Store, userId: string, workspaceId: string, projectId: string, member: boolean,
+) {
+  const [grant] = await acceptedGrants(store, userId, {
+    workspaceId, scopeType: 'project', scopeId: projectId, projectId,
+    role: { $in: ['helper', 'responsible'] }, ...(!member ? { requiresMembership: false } : {}),
+  });
+  return Boolean(grant);
+}
+
+export async function collaborationTaskGrant(store: Store, userId: string, task: TaskScope, member: boolean, requiresDescendants = false) {
+  const grants = (await acceptedGrants(store, userId, {
+    workspaceId: task.workspaceId, projectId: task.projectId ?? null,
+  })).filter(grant => appliesToMember(grant, member));
+  let access: CollaborationAccess | null = null;
+  for (const grant of grants) {
+    if (grant.scopeType !== 'project' || grant.scopeId !== task.projectId) continue;
+    if (grantAccess(grant) === 'edit') return 'edit';
+    access = 'view';
+  }
+  const taskGrants = grants.filter(grant => grant.scopeType === 'task' && (!requiresDescendants || grant.includeDescendants));
+  if (!taskGrants.length) return access;
+  const seen = new Set<string>();
+  for (let current: TaskScope | null = task; current && !seen.has(current.id);) {
+    for (const grant of taskGrants) {
+      if (grant.scopeId !== current.id || !matchesTask(grant, current) || (current.id !== task.id && !grant.includeDescendants)) continue;
+      if (grantAccess(grant) === 'edit') return 'edit';
+      access = 'view';
+    }
+    if (!current.parentId || !taskGrants.some(grant => grant.includeDescendants)) break;
+    seen.add(current.id);
+    current = await rows(store, 'tasks').findOne<TaskScope>({
+      _id: current.parentId, workspaceId: task.workspaceId, projectId: task.projectId ?? null, deletedBatch: null,
+    }, { session: store.session, projection: { _id: 0, id: 1, workspaceId: 1, projectId: 1, parentId: 1 } });
+  }
+  return access;
+}
+
+export async function hasCollaborationTaskGrant(store: Store, userId: string, task: TaskScope, member: boolean, requiresDescendants = false) {
+  return await collaborationTaskGrant(store, userId, task, member, requiresDescendants) === 'edit';
+}
+
+export async function collaborationGrantScopes(store: Store, userId: string, memberWorkspaceIds: string[]) {
+  const projectGrants = new Map<string, { workspaceId: string; access: CollaborationAccess }>();
+  const taskGrants = new Map<string, CollaborationAccess>();
+  const grants = (await acceptedGrants(store, userId)).filter(grant => appliesToMember(grant, memberWorkspaceIds.includes(grant.workspaceId)));
+  if (!grants.length) return { projectGrants, taskGrants };
+  const options = { session: store.session };
+  const workspaceIds = await rows(store, 'workspaces').distinct('_id', {
+    _id: { $in: [...new Set(grants.map(grant => grant.workspaceId))] }, type: 'group',
+  }, options);
+  const activeWorkspaces = new Set(workspaceIds);
+  const projectIds = [...new Set(grants.flatMap(grant => grant.projectId ? [grant.projectId] : []))];
+  const projects = projectIds.length ? await rows(store,'projects').find({ _id:{ $in:projectIds } }, {
+    ...options, projection:{ _id:1, workspaceId:1 },
+  }).toArray() : [];
+  const projectWorkspaces = new Map(projects.map(project => [project._id, project.workspaceId]));
+  const active = grants.filter(grant => activeWorkspaces.has(grant.workspaceId) &&
+    (!grant.projectId || projectWorkspaces.get(grant.projectId) === grant.workspaceId));
+  for (const grant of active.filter(grant => grant.scopeType === 'project' && grant.scopeId === grant.projectId)) {
+    if (projectGrants.get(grant.scopeId)?.access !== 'edit') {
+      projectGrants.set(grant.scopeId, { workspaceId: grant.workspaceId, access: grantAccess(grant) });
+    }
+  }
+
+  const scoped = active.filter(grant => grant.scopeType === 'task');
+  if (!scoped.length) return { projectGrants, taskGrants };
+  const roots = await rows(store, 'tasks').find<TaskScope>({ _id: { $in: scoped.map(grant => grant.scopeId) }, deletedBatch: null }, {
+    ...options, projection: { _id: 0, id: 1, workspaceId: 1, projectId: 1, parentId: 1 },
+  }).toArray();
+  const byId = new Map(roots.map(task => [task.id, task]));
+  for (const grant of scoped) {
+    const root = byId.get(grant.scopeId);
+    if (!root || !matchesTask(grant, root)) continue;
+    const access = grantAccess(grant);
+    const seen = new Set<string>([root.id]);
+    let current = [root.id];
+    while (current.length) {
+      for (const id of current) if (taskGrants.get(id) !== 'edit') taskGrants.set(id, access);
+      if (!grant.includeDescendants) break;
+      const children = await rows(store, 'tasks').distinct('id', {
+        workspaceId: root.workspaceId, projectId: root.projectId ?? null, parentId: { $in: current }, deletedBatch: null,
+      }, options);
+      current = children.filter(id => !seen.has(id));
+      for (const id of current) seen.add(id);
+    }
+  }
+  return { projectGrants, taskGrants };
+}

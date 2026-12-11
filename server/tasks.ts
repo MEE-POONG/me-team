@@ -17,6 +17,8 @@ import { updateProjectActivity } from './project-activity.ts';
 import { recordTaskActivity } from './notifications.ts';
 import { attachmentPath, type Attachment } from '../shared/attachments.ts';
 import { canCreateWorkspaceProject } from '../shared/workspace-permissions.ts';
+import { canCreateProjectTask, collaborationTaskGrant, taskCollaborationPermissions } from './collaboration-access.ts';
+import { closeCollaborationGrants, queueCollaborationForMember } from './collaboration-invitations.ts';
 
 export { ApiError, choice, stringField } from './task-validation.ts';
 export { statusLabel as statusNames } from '../shared/workflow.ts';
@@ -65,6 +67,20 @@ function projectColor(value:unknown) {
   return value;
 }
 
+type ProjectAssigneeMembership = {_id:string; workspaceId:string; creatorId?:string; memberIds?:string[]; assigneeIds?:string[]};
+
+async function teamWorkspace(s:Store, workspaceId:string) {
+  return Boolean(await rows(s,'workspaces').findOne({_id:workspaceId,type:'group'},{...opt(s),projection:{_id:1}}));
+}
+
+async function projectMembersWithAssignees(s:Store, project:ProjectAssigneeMembership, assigneeIds:string[]) {
+  const memberIds = project.memberIds ?? [];
+  const members = new Set(memberIds);
+  const addedMembers = assigneeIds.filter(userId => !members.has(userId));
+  for (const userId of addedMembers) await requireJoinedProjectSlot(s,userId,project);
+  return [...memberIds,...addedMembers];
+}
+
 export async function createProject(s:Store, actorId:string, input:Input) {
   return atomic(s,async tx => {
     const workspaceId = idField(input.workspaceId);
@@ -76,12 +92,22 @@ export async function createProject(s:Store, actorId:string, input:Input) {
     const color = input.color === undefined ? 'green' : projectColor(input.color);
     const plan = resolvePlan(input);
     const name = stringField(input.name,'ชื่อโปรเจกต์',100,true);
+    const selected = await checkedAssignees(tx,workspaceId,input.assigneeIds === undefined ? [] : input.assigneeIds);
+    const consentRequired = await teamWorkspace(tx,workspaceId);
+    const assigneeIds = consentRequired ? selected.filter(userId=>userId === actorId) : selected;
     await requireProjectSlot(tx,actorId,workspaceId);
     const id = randomUUID();
+    const project = {_id:id,id,workspaceId,creatorId:actorId,memberIds:[actorId]};
+    const memberIds = await projectMembersWithAssignees(tx,project,assigneeIds);
     const createdAt = new Date().toISOString();
-    await rows(tx,'projects').insertOne({_id:id,id,workspaceId,name,color,creatorId:actorId,
+    await rows(tx,'projects').insertOne({...project,name,color,assigneeIds,
       createdAt,lastActivityAt:createdAt,incompleteSince:createdAt,
-      workflow:plan.workflow,requiresTest:Number(plan.requiresTest),memberIds:[actorId],seq:seq()},opt(tx));
+      workflow:plan.workflow,requiresTest:Number(plan.requiresTest),memberIds,seq:seq()},opt(tx));
+    if (consentRequired) {
+      for (const userId of selected.filter(userId=>userId !== actorId)) {
+        await queueCollaborationForMember(tx,actorId,'project',id,userId,'responsible');
+      }
+    }
     return id;
   });
 }
@@ -96,6 +122,36 @@ export async function editProject(s:Store, actorId:string, id:string, input:Inpu
     ...(input.color === undefined ? {} : {color:projectColor(input.color)})};
   const change = await rows(s,'projects').updateOne({_id:id},{$set:changes},opt(s));
   if (change.modifiedCount) await updateProjectActivity(s,id);
+}
+
+export async function editProjectAssignees(s:Store, actorId:string, projectId:string, input:Input) {
+  const projects = rows(s,'projects');
+  const project = await projects.findOne<ProjectAssigneeMembership>({_id:projectId},opt(s));
+  if (!project) throw noAccess();
+  const role = await workspaceRole(s,actorId,project.workspaceId,true);
+  if (!projectManagementAccess(project,actorId,role).canManageManagers) {
+    throw new ApiError(403,'เฉพาะเจ้าของพื้นที่หรือผู้สร้างโปรเจกต์ที่จัดการผู้รับผิดชอบได้');
+  }
+  const selected = await checkedAssignees(s,project.workspaceId,input.assigneeIds);
+  let assigneeIds = selected;
+  if (await teamWorkspace(s,project.workspaceId)) {
+    const current = new Set(project.assigneeIds ?? []);
+    for (const userId of current) {
+      if (!selected.includes(userId)) {
+        await closeCollaborationGrants(s,{workspaceId:project.workspaceId,scopeType:'project',scopeId:projectId,recipientId:userId,roles:['responsible']},actorId);
+      }
+    }
+    for (const userId of selected) {
+      if (userId !== actorId && !current.has(userId)) {
+        await queueCollaborationForMember(s,actorId,'project',projectId,userId,'responsible');
+      }
+    }
+    assigneeIds = selected.filter(userId=>userId === actorId || current.has(userId));
+  }
+  const memberIds = await projectMembersWithAssignees(s,project,assigneeIds);
+  const change = await projects.updateOne({_id:projectId},{$set:{assigneeIds,memberIds}},opt(s));
+  if (change.modifiedCount) await updateProjectActivity(s,projectId);
+  return {ok:true};
 }
 
 export async function deleteProject(s:Store, actorId:string, id:string):Promise<UploadedImage | undefined> {
@@ -114,12 +170,14 @@ export async function deleteProject(s:Store, actorId:string, id:string):Promise<
   ).toArray();
   if (affected.length) {
     const ids = affected.map(task => task._id);
+    await removeInvitedTaskAssignees(s,project.workspaceId,ids);
     await tasks.updateMany({_id:{$in:ids}},{$set:{projectId:null},$inc:{version:1}},opt(s));
     await rows(s,'history').insertMany(
       ids.map(taskId => eventDocument(taskId,actorId,`นำออกจากโปรเจกต์ “${project.name}” ที่ถูกลบ`)),
       opt(s),
     );
   }
+  await closeCollaborationGrants(s,{workspaceId:project.workspaceId,projectId},actorId);
   if (project.image?.resourceId) {
     await rows(s,'image_cleanup').updateOne(
       {_id:project.image.resourceId},
@@ -138,7 +196,7 @@ async function checkedProject(s:Store, workspaceId:string, id:unknown) {
 }
 
 export async function editProjectMember(s:Store, actorId:string, projectId:string, input:Input) {
-  const projects = rows(s,'projects');
+  const projects = s.db.collection<ProjectAssigneeMembership & {managerIds?:string[]; assigneeIds?:string[]}>('projects');
   const project = await projects.findOne({_id:projectId},opt(s));
   if (!project) throw noAccess();
   const role = await workspaceRole(s,actorId,project.workspaceId,true);
@@ -156,6 +214,7 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
   if (appoint && userId === project.creatorId) throw new ApiError(400,'ผู้สร้างโปรเจกต์มีสิทธิ์จัดการโปรเจกต์อยู่แล้ว');
   if (!await memberRole(s,userId,project.workspaceId)) throw new ApiError(400,'เลือกผู้ใช้จากสมาชิกในพื้นที่นี้');
   if (action === 'remove-manager') {
+    await closeCollaborationGrants(s,{workspaceId:project.workspaceId,scopeType:'project',scopeId:projectId,recipientId:userId,roles:['manager']},actorId);
     if (!managerIds.includes(userId)) return {ok:true};
     await projects.updateOne({_id:projectId},{$set:{managerIds:managerIds.filter(id=>id!==userId)}},opt(s));
     await updateProjectActivity(s,projectId);
@@ -164,6 +223,9 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
   if (action === 'add' || appoint) {
     const isMember = memberIds.includes(userId);
     if (isMember && (!appoint || managerIds.includes(userId))) return {ok:true};
+    if (await teamWorkspace(s,project.workspaceId)) {
+      return {ok:true,...await queueCollaborationForMember(s,actorId,'project',projectId,userId,appoint ? 'manager' : 'member')};
+    }
     if (!isMember) await requireJoinedProjectSlot(s,userId,{_id:projectId,creatorId:project.creatorId,workspaceId:project.workspaceId});
     const change = await projects.updateOne({_id:projectId},{$set:{
       memberIds:isMember ? memberIds : [...memberIds,userId],
@@ -173,9 +235,10 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
     return {ok:true};
   }
   const wasManager = managerIds.includes(userId);
+  await closeCollaborationGrants(s,{workspaceId:project.workspaceId,projectId,recipientId:userId},actorId);
   await projects.updateOne({_id:projectId},{$set:{memberIds:memberIds.filter(id=>id!==userId),
     ...(wasManager ? {managerIds:managerIds.filter(id=>id!==userId)} : {}),
-  }},opt(s));
+  },$pull:{assigneeIds:userId}},opt(s));
   const tasks = rows(s,'tasks');
   const projectTasks = await tasks.find({workspaceId:project.workspaceId,projectId},{...opt(s),projection:{_id:1}}).toArray();
   const assignments = rows(s,'assignments');
@@ -209,6 +272,14 @@ async function setAssignees(s:Store, taskId:string, ids:string[]) {
   })),opt(s));
 }
 
+async function removeInvitedTaskAssignees(s:Store, workspaceId:string, scopeIds:string[]) {
+  const invites = await rows(s,'collaboration_invitations').find({workspaceId,scopeType:'task',scopeId:{$in:scopeIds},
+    status:'accepted','applied.taskAssigned':true},{...opt(s),projection:{scopeId:1,recipientId:1}}).toArray();
+  if (invites.length) {
+    await rows(s,'assignments').deleteMany({_id:{$in:invites.map(invite=>composite(invite.scopeId,invite.recipientId))}},opt(s));
+  }
+}
+
 async function addAssignee(s:Store, taskId:string, userId:string) {
   const result = await rows(s,'assignments').updateOne({_id:composite(taskId,userId)},{
     $setOnInsert:{taskId,userId,seq:seq()}
@@ -223,28 +294,48 @@ async function taskParticipants(s:Store, taskId:string, creatorId:string):Promis
 
 async function confirmBoardResponsibility(s:Store, actorId:string, task:{id:string;workspaceId:string;projectId?:string;shared:boolean}, confirmed:unknown) {
   if (task.shared) return false;
+  if (await rows(s,'assignments').findOne({_id:composite(task.id,actorId)},opt(s))) return false;
   const project = await checkedProject(s,task.workspaceId,task.projectId);
   if (project && !project.memberIds?.includes(actorId)) throw new ApiError(403,'ต้องเป็นสมาชิกโปรเจกต์ก่อนย้ายการ์ด');
-  if (await rows(s,'assignments').findOne({_id:composite(task.id,actorId)},opt(s))) return false;
   if (confirmed !== true) throw new ApiError(409,'กรุณายืนยันการรับผิดชอบก่อนย้ายการ์ด');
   return true;
 }
 
-type TaskAccess = 'read' | 'edit' | 'write';
+type TaskAccess = 'read' | 'edit' | 'write' | 'board';
 
 export async function getTask(s:Store, actorId:string, id:unknown, deleted = false, access:TaskAccess = 'read') {
   const task = await rows(s,'tasks').findOne({_id:idField(id),deletedBatch:deleted ? {$ne:null} : null},opt(s));
   if (!task) throw noAccess();
-  const member = await memberRole(s,actorId,task.workspaceId,access === 'write');
-  const share = !member && !deleted
-    ? await taskShareAccess(s,actorId,{id:task.id,workspaceId:task.workspaceId,parentId:task.parentId,projectId:task.projectId},access === 'write') ??
+  const write = access === 'write' || access === 'board';
+  const member = await memberRole(s,actorId,task.workspaceId,write);
+  const workspace = await rows(s,'workspaces').findOne({_id:task.workspaceId},{...opt(s),projection:{type:1}});
+  if (!workspace) throw noAccess();
+  const scope = {id:task.id,workspaceId:task.workspaceId,projectId:task.projectId,parentId:task.parentId,creatorId:task.creatorId};
+  const team = workspace.type === 'group';
+  const project = team && task.projectId ? await rows(s,'projects').findOne({_id:task.projectId,workspaceId:task.workspaceId},opt(s)) : null;
+  const assigned = team && member ? Boolean(await rows(s,'assignments').findOne({taskId:task.id,userId:actorId},opt(s))) : false;
+  const grant = team && !deleted && (!task.projectId || project) ? await collaborationTaskGrant(s,actorId,scope,Boolean(member)) : null;
+  const legacy = !member && !deleted
+    ? await taskShareAccess(s,actorId,scope,write) ??
       (task.projectId && await projectShareAccess(s,actorId,task.projectId,task.workspaceId) ? 'view' : null)
     : null;
-  if (!member && !share) throw noAccess();
-  if (share === 'view' && access !== 'read') throw new ApiError(403,'คุณมีสิทธิ์ดูงานนี้เท่านั้น');
-  return {...task,role:member ?? 'guest',shared:Boolean(share)} as Record<string,any> & {
-    status:Status,workflow:Plan['workflow'],requiresTest:number,shared:boolean
+  if (!member && !grant && !legacy) throw noAccess();
+  const permissions = taskCollaborationPermissions(scope,actorId,{workspaceType:workspace.type,memberRole:member,project,assigned,grantRole:grant});
+  const canEdit = permissions.canEdit || legacy === 'edit';
+  const canManageStructure = permissions.canManageStructure || legacy === 'edit';
+  const canClaim = Boolean(member && project?.memberIds?.includes(actorId) && grant !== 'edit');
+  if (!canEdit && access !== 'read' && !(access === 'board' && canClaim)) throw new ApiError(403,'คุณมีสิทธิ์ดูงานนี้เท่านั้น');
+  if (!member && grant === 'edit' && write && legacy !== 'edit') {
+    await rows(s,'workspaces').updateOne({_id:task.workspaceId,type:'group'},{$inc:{mutationVersion:1}},opt(s));
+  }
+  return {...task,...permissions,role:member ?? 'guest',shared:!member,canEdit,canManageStructure,canClaim,team} as Record<string,any> & {
+    status:Status; workflow:Plan['workflow']; requiresTest:number; shared:boolean; canEdit:boolean;
+    canManageStructure:boolean; canClaim:boolean; canApprove:boolean; canDelete:boolean; team:boolean;
   };
+}
+
+function requireTaskStructure(task: { canManageStructure: boolean }) {
+  if (!task.canManageStructure) throw new ApiError(403,'คุณไม่มีสิทธิ์จัดการโครงสร้างของงานนี้');
 }
 
 function checkGuestFields(input:Input) {
@@ -316,13 +407,18 @@ async function recalculateAncestors(s:Store, workspaceId:string, id:string | nul
 
 export async function createTask(s:Store, actorId:string, input:Input, options:{demoSeed?:boolean} = {}) {
   const parent = input.parentId ? await getTask(s,actorId,input.parentId,false,'write') : null;
+  if (parent) requireTaskStructure(parent);
   if (parent?.shared) checkGuestFields(input);
   const workspaceId = parent?.shared ? parent.workspaceId : idField(input.workspaceId ?? parent?.workspaceId);
-  if (!parent) await workspaceRole(s,actorId,workspaceId,true);
+  const role = parent?.role ?? await workspaceRole(s,actorId,workspaceId,true);
   if (parent && workspaceId !== parent.workspaceId) throw noAccess();
   const project = await checkedProject(s,workspaceId,input.projectId || parent?.projectId);
   const projectId = project?.id ?? null;
   if (parent && projectId !== parent.projectId) throw new ApiError(400,'งานย่อยต้องอยู่ในโปรเจกต์เดียวกับงานแม่');
+  const consentRequired = !options.demoSeed && !parent?.shared && await teamWorkspace(s,workspaceId);
+  if (!parent && project && consentRequired && !canCreateProjectTask(project,actorId,role)) {
+    throw new ApiError(403,'คุณไม่มีสิทธิ์สร้างงานในโปรเจกต์นี้');
+  }
   const source = parent ?? project ?? basePlan;
   const plan = resolvePlan(input,{workflow:source.workflow,requiresTest:source.requiresTest});
   if (parent && (plan.workflow !== parent.workflow || plan.requiresTest !== Boolean(parent.requiresTest))) throw new ApiError(400,'กระบวนการของงานย่อยต้องตรงกับงานแม่');
@@ -330,7 +426,8 @@ export async function createTask(s:Store, actorId:string, input:Input, options:{
   if (!fields.title) throw new ApiError(400,'กรุณากรอกชื่องาน');
   if (!options.demoSeed && fields.status !== 'todo') throw new ApiError(400,'งานใหม่ต้องเริ่มที่รอดำเนินการ');
   validateRange(fields);
-  const ids = parent?.shared ? [] : await checkedAssignees(s,workspaceId,input.assigneeIds ?? [],project);
+  const selected = parent?.shared ? [] : await checkedAssignees(s,workspaceId,input.assigneeIds ?? [],consentRequired ? null : project);
+  const ids = consentRequired ? selected.filter(userId=>userId === actorId) : selected;
   const boardColumn = input.boardColumn;
   if (boardColumn !== undefined && !parent?.board?.columns?.some(column => column.id === boardColumn)) {
     throw new ApiError(400,'ไม่พบคอลัมน์ของงานแม่');
@@ -341,6 +438,9 @@ export async function createTask(s:Store, actorId:string, input:Input, options:{
     deletedBatch:null,deletedRoot:null,deletedAt:null,expiresAt:null,
     ...(boardColumn === undefined ? {} : {boardPlacement:{column:boardColumn}})},opt(s));
   await setAssignees(s,id,ids);
+  for (const userId of consentRequired ? selected.filter(userId=>userId !== actorId) : []) {
+    await queueCollaborationForMember(s,actorId,'task',id,userId,'responsible');
+  }
   await recordEvent(s,id,actorId,'สร้างงาน');
   await recordTaskActivity(s,id,actorId,ids,{kind:'assigned'});
   if (input.folderId !== undefined && input.folderId !== null) await setTaskFolder(s,actorId,id,input.folderId);
@@ -369,6 +469,16 @@ async function descendantIds(s:Store, workspaceId:string, root:string) {
 }
 
 type Task = Awaited<ReturnType<typeof getTask>>;
+function requireTeamStatusAuthority(task:Task, target:unknown) {
+  if (!task.team || !task.projectId || !target || target === task.status) return;
+  if (task.status === 'approval' && !task.canApprove) {
+    throw new ApiError(403,'เฉพาะเจ้าของทีม หัวหน้าทีม หรือผู้จัดการโปรเจกต์เท่านั้นที่อนุมัติงานได้');
+  }
+  if (!task.canManageStructure && (isDecisionStage(task.status) || target === 'cancelled' || target === 'closed')) {
+    throw new ApiError(403,'เฉพาะผู้ดูแลงานหรือผู้จัดการโปรเจกต์เท่านั้นที่ตัดสินใจขั้นตอนนี้ได้');
+  }
+}
+
 async function planChange(s:Store, actorId:string, task:Task, input:Input):Promise<Plan | null> {
   if (input.workflow === undefined && input.requiresTest === undefined) return null;
   const plan = resolvePlan(input,task);
@@ -386,6 +496,7 @@ async function transitionDecision(s:Store, task:Task, plan:Plan, target:Status |
   const rejection = target === 'rework' && isDecisionStage(task.status);
   if (!rejection && ('reviewPart' in input || 'reviewNote' in input)) throw new ApiError(400,'รายละเอียดการส่งกลับใช้เฉพาะเมื่อส่งงานกลับไปแก้ไข');
   if (!target || target === task.status) return null;
+  requireTeamStatusAuthority(task,target);
   if (task.parentId && await rows(s,'tasks').findOne({parentId:task.id,deletedBatch:null},opt(s))) {
     throw new ApiError(409,'สถานะงานย่อยที่มีงานแตกออกไปอัปเดตตามงานด้านใน');
   }
@@ -394,7 +505,7 @@ async function transitionDecision(s:Store, task:Task, plan:Plan, target:Status |
     throw new ApiError(409,'กรุณาเปิดงานกลับไปที่รอดำเนินการก่อน');
   }
   if (target === 'cancelled' || target === 'closed') return null;
-  if (task.status === 'approval' && !canDelete(task)) throw new ApiError(403,'การอนุมัติหรือส่งกลับจากขั้นอนุมัติต้องดำเนินการโดยเจ้าของพื้นที่หรือผู้จัดการ');
+  if (task.status === 'approval' && !task.canApprove) throw new ApiError(403,'การอนุมัติหรือส่งกลับจากขั้นอนุมัติต้องดำเนินการโดยผู้ดูแลที่มีสิทธิ์');
   if (rejection) return {stage:task.status,part:stringField(input.reviewPart,'ส่วนที่ต้องแก้ไข',200,true),
     note:stringField(input.reviewNote,'คำอธิบายที่ต้องแก้ไข',4000,true)};
   if (target !== nextStatus({...plan,status:task.status})) throw new ApiError(409,'ไม่สามารถข้ามขั้นตอนของกระบวนการนี้ได้');
@@ -409,9 +520,11 @@ async function propagate(s:Store, task:Task, actorId:string, fields:Input, messa
 }
 
 export async function editTask(s:Store, actorId:string, id:string, input:Input, undoOf:string | null = null, fromMainBoard = false) {
-  const task = await getTask(s,actorId,id,false,'write');
+  const task = await getTask(s,actorId,id,false,fromMainBoard ? 'board' : 'write');
   checkVersion(task,input.version);
   if (fromMainBoard && (task.parentId || task.shared)) throw noAccess();
+  if (fromMainBoard && !task.canManageStructure && !task.canClaim) requireTaskStructure(task);
+  if (fromMainBoard) requireTeamStatusAuthority(task,input.status);
   if (task.shared) {
     checkGuestFields(input);
     if (input.parentId != null) throw new ApiError(403,'ผู้รับเชิญไม่มีสิทธิ์เปลี่ยนงานแม่');
@@ -426,10 +539,17 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
     const project = await checkedProject(s,task.workspaceId,input.projectId);
     fields.projectId = project?.id ?? null;
     if (task.parentId && task.projectId !== fields.projectId) throw new ApiError(400,'โปรเจกต์ของงานย่อยอิงตามงานแม่');
+    if ((task.projectId ?? null) !== fields.projectId) {
+      requireTaskStructure(task);
+      if (task.team && project && !['owner','manager'].includes(task.role) && !projectManagementAccess(project,actorId,task.role).canManage) {
+        throw new ApiError(403,'คุณไม่มีสิทธิ์ย้ายงานเข้าโปรเจกต์นี้');
+      }
+    }
   }
   const formattingChanged = descriptionHtml !== undefined && descriptionHtml !== (task.descriptionHtml ?? null);
   const changes = Object.entries(fields).filter(([key,value]) => task[key] !== value || (key === 'description' && formattingChanged));
   const assignOnMove = (fromMainBoard || input.boardMove === true) && fields.status && fields.status!==task.status
+    && (task.canManageStructure || task.canClaim)
     && await confirmBoardResponsibility(s,actorId,{id,workspaceId:task.workspaceId,projectId:task.projectId,shared:task.shared},input.confirmResponsibility);
   const labels:string[] = [];
   let newAssignees:string[] = [];
@@ -444,9 +564,24 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
   if (!task.shared && (input.assigneeIds !== undefined || fields.projectId !== undefined && fields.projectId!==task.projectId)) {
     const existing = await rows(s,'assignments').find({taskId:id},opt(s)).sort({userId:1}).toArray();
     const project = await checkedProject(s,task.workspaceId,fields.projectId===undefined ? task.projectId : fields.projectId);
-    const ids = await checkedAssignees(s,task.workspaceId,input.assigneeIds === undefined ? existing.map(row=>row.userId) : input.assigneeIds,project);
-    if (JSON.stringify(ids) !== JSON.stringify(existing.map(row => row.userId))) {
-      const previous = new Set(existing.map(row => row.userId));
+    const consentRequired = await teamWorkspace(s,task.workspaceId);
+    const previousIds:string[] = existing.map(row=>row.userId);
+    const previous = new Set(previousIds);
+    const selected = await checkedAssignees(s,task.workspaceId,input.assigneeIds === undefined ? previousIds : input.assigneeIds,
+      consentRequired && fields.projectId === undefined ? null : project);
+    if (consentRequired) {
+      for (const userId of previousIds.filter(userId=>!selected.includes(userId))) {
+        await closeCollaborationGrants(s,{workspaceId:task.workspaceId,scopeType:'task',scopeId:id,recipientId:userId,roles:['responsible']},actorId);
+      }
+      for (const userId of selected.filter(userId=>userId !== actorId && !previous.has(userId))) {
+        if (fields.projectId !== undefined && fields.projectId !== task.projectId) {
+          throw new ApiError(409,'ย้ายงานก่อนส่งคำเชิญให้ผู้รับผิดชอบคนใหม่');
+        }
+        await queueCollaborationForMember(s,actorId,'task',id,userId,'responsible');
+      }
+    }
+    const ids = consentRequired ? selected.filter(userId=>userId === actorId || previous.has(userId)) : selected;
+    if (JSON.stringify(ids) !== JSON.stringify(previousIds)) {
       newAssignees = ids.filter(userId => !previous.has(userId));
       await setAssignees(s,id,ids);
       labels.push('ผู้รับผิดชอบ');
@@ -460,8 +595,11 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
     } else {
       if (key === 'projectId') {
         const project = await checkedProject(s,task.workspaceId,value);
+        const descendants = await descendantIds(s,task.workspaceId,id);
+        const scopeIds = [id,...descendants];
+        await removeInvitedTaskAssignees(s,task.workspaceId,scopeIds);
+        await closeCollaborationGrants(s,{workspaceId:task.workspaceId,scopeType:'task',scopeIds},actorId);
         if (project) {
-          const descendants = await descendantIds(s,task.workspaceId,id);
           const conflicting = await rows(s,'assignments').findOne({taskId:{$in:descendants},userId:{$nin:project.memberIds ?? []}},opt(s));
           if (conflicting) throw new ApiError(400,'เพิ่มผู้รับผิดชอบของงานย่อยเป็นสมาชิกโปรเจกต์ปลายทางก่อนย้าย');
         }
@@ -505,7 +643,7 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
 }
 
 export async function editTaskBoard(s:Store, actorId:string, parentId:string, input:Input) {
-  const parent = await getTask(s,actorId,parentId,false,'write');
+  const parent = await getTask(s,actorId,parentId,false,'board');
   const board:TaskBoard = parent.board ?? {};
   const columns = board.columns ?? [];
   const collection = rows(s,'tasks');
@@ -522,7 +660,14 @@ export async function editTaskBoard(s:Store, actorId:string, parentId:string, in
     await collection.bulkWrite(cards.map((card,rank)=>({updateOne:{filter:{_id:card.id},
       update:{$set:{boardPlacement:{column,rank}}}}})),opt(s));
   };
+  const requireCardMove = async (id:string, crossColumn:boolean) => {
+    if (!parent.team || !parent.projectId || parent.shared) return requireTaskStructure(parent);
+    const task = await getTask(s,actorId,id,false,'board');
+    if (!(crossColumn && task.canClaim)) requireTaskStructure(task);
+    if (crossColumn && statusColumn) requireTeamStatusAuthority(task,statusColumn);
+  };
   if (input.action === 'delete') {
+    requireTaskStructure(parent);
     if (typeof columnId !== 'string' || !visible.includes(columnId)) throw new ApiError(404,'ไม่พบคอลัมน์');
     if (visible.length <= 1) throw new ApiError(400,'บอร์ดต้องมีอย่างน้อยหนึ่งคอลัมน์');
     const cards = await activeCards();
@@ -538,6 +683,7 @@ export async function editTaskBoard(s:Store, actorId:string, parentId:string, in
     return;
   }
   if (input.action === 'add' || input.action === 'rename') {
+    requireTaskStructure(parent);
     const title = stringField(input.title,'ชื่อคอลัมน์',80,true);
     if (input.action === 'add') {
       if (columns.length >= 30) throw new ApiError(400,'เพิ่มได้สูงสุด 30 คอลัมน์');
@@ -589,6 +735,7 @@ export async function editTaskBoard(s:Store, actorId:string, parentId:string, in
     const remaining = sourceCards.filter(card => !requestedSet.has(card.id));
     const assignMap = new Map<string,boolean>();
     for (const card of selected) {
+      await requireCardMove(card.id,true);
       const assign = await confirmBoardResponsibility(s,actorId,{
         id:card.id,workspaceId:parent.workspaceId,projectId:parent.projectId,shared:parent.shared,
       },input.confirmResponsibility);
@@ -612,6 +759,7 @@ export async function editTaskBoard(s:Store, actorId:string, parentId:string, in
   const task = siblings.find(item => item.id === taskId);
   if (!task) throw noAccess();
   const fromColumn = taskBoardColumn(task,visible);
+  await requireCardMove(taskId,fromColumn !== columnId);
   if (input.sourceColumnId !== undefined && input.sourceColumnId !== fromColumn) {
     throw new ApiError(409,'การ์ดย้ายไปแล้ว กรุณาลองอีกครั้ง');
   }
@@ -645,6 +793,7 @@ export async function deleteTask(s:Store, actorId:string, id:string, version:unk
   const ids = [id,...await descendantIds(s,task.workspaceId,id)];
   await rows(s,'tasks').updateMany({_id:{$in:ids},deletedBatch:null},{$set:{deletedBatch:batch,deletedRoot:id,
     deletedAt:new Date(now).toISOString(),expiresAt:new Date(now+30*86400000).toISOString()},$inc:{version:1}},opt(s));
+  await closeCollaborationGrants(s,{workspaceId:task.workspaceId,scopeType:'task',scopeIds:ids,pendingOnly:true},actorId);
   await recordBatch(s,batch,actorId,'ย้ายงานเข้าถังขยะ');
   await recalculateAncestors(s,task.workspaceId,task.parentId,true);
   await updateProjectActivity(s,task.projectId,true);

@@ -40,8 +40,8 @@ function shareStatus(share: Share) {
   return expiration <= Date.now() ? 'คำเชิญหมดอายุ' : `รอรับคำเชิญ · ถึง ${shareTime.format(expiration)}`;
 }
 
-export function openTaskShares(task: Pick<Task, 'id' | 'title'>, notify: (message: string) => void, collaboration = false): () => void {
-  return openShares(task, notify, 'task', collaboration);
+export function openTaskShares(task: Pick<Task, 'id' | 'title'>, notify: (message: string) => void, collaboration = false, readOnly = false): () => void {
+  return openShares(task, notify, 'task', collaboration, { readOnly });
 }
 
 export function openProjectShares(project: Pick<Project, 'id' | 'name'>, notify: (message: string) => void,
@@ -50,7 +50,7 @@ export function openProjectShares(project: Pick<Project, 'id' | 'name'>, notify:
 }
 
 function openShares(target: { id: string; title: string }, notify: (message: string) => void, kind: ShareInvite['kind'],
-  collaboration = false, { legacyTask, manageOnly = false }: { legacyTask?: Pick<Task, 'id' | 'title'>; manageOnly?: boolean } = {}): () => void {
+  collaboration = false, { legacyTask, manageOnly = false, readOnly = false }: { legacyTask?: Pick<Task, 'id' | 'title'>; manageOnly?: boolean; readOnly?: boolean } = {}): () => void {
   const dialog = document.createElement('dialog');
   const project = kind === 'project';
   const targetPath = `/api/${project ? 'projects' : 'tasks'}/${encodeURIComponent(target.id)}`;
@@ -63,9 +63,9 @@ function openShares(target: { id: string; title: string }, notify: (message: str
   dialog.className = 'app-dialog task-shares-dialog';
   const titleId = manageOnly ? 'legacy-task-shares-title' : 'task-shares-title';
   dialog.setAttribute('aria-labelledby', titleId);
-  dialog.innerHTML = `<header class="dialog-head"><h2 id="${titleId}">${manageOnly ? 'จัดการสิทธิ์แชร์งานเดิม' : project ? 'แชร์โปรเจกต์' : collaboration ? 'เชิญเพื่อน' : 'แชร์งาน'}</h2><button type="button" class="icon-btn" aria-label="ปิด" data-close-shares>${icon('x',18)}</button></header>
+  dialog.innerHTML = `<header class="dialog-head"><h2 id="${titleId}">${manageOnly ? 'จัดการสิทธิ์แชร์งานเดิม' : project ? 'แชร์โปรเจกต์' : readOnly ? 'แชร์ให้อ่าน' : collaboration ? 'เชิญเพื่อน' : 'แชร์งาน'}</h2><button type="button" class="icon-btn" aria-label="ปิด" data-close-shares>${icon('x',18)}</button></header>
     <div class="dialog-body"><p class="share-task-title">${esc(target.title)}</p>
-    ${manageOnly ? '' : `<p class="form-help">${project ? 'ผู้รับจะอ่านรายละเอียดงานและงานย่อยทั้งหมดในโปรเจกต์นี้ได้' : 'ผู้รับจะเข้าถึงงานนี้และงานย่อยตามสิทธิ์ที่เลือก'}</p>`}
+    ${manageOnly ? '' : `<p class="form-help">${project ? 'ผู้รับจะอ่านรายละเอียดงานและงานย่อยทั้งหมดในโปรเจกต์นี้ได้' : readOnly ? 'ผู้รับจะอ่านรายละเอียดงานนี้และงานย่อยได้' : 'ผู้รับจะเข้าถึงงานนี้และงานย่อยตามสิทธิ์ที่เลือก'}</p>`}
     <form class="share-invite-form${project ? ' project-share-invite-form' : ''}"${manageOnly ? ' hidden' : ''}><div class="share-recipient" data-recipient>
       <div class="share-selected-recipient" data-selected-recipient role="group" aria-label="บัญชีที่เลือก" hidden></div>
       <label class="field"><span></span><input name="identifier" maxlength="254" required autofocus></label>
@@ -73,9 +73,9 @@ function openShares(target: { id: string; title: string }, notify: (message: str
       <div data-recipient-loading hidden>${contentSkeleton('กำลังค้นหาบัญชี…', 'list')}</div>
       <p class="form-help" data-recipient-status role="status" hidden></p>
     </div>
-    ${project ? '' : `<label class="field">สิทธิ์<select name="role">${roleOptions(collaboration ? 'edit' : 'view')}</select></label>`}
+    ${project || readOnly ? '' : `<label class="field">สิทธิ์<select name="role">${roleOptions(collaboration ? 'edit' : 'view')}</select></label>`}
     <label class="field">วิธีเชิญ<select name="delivery">
-      <option value="account"${collaboration ? ' selected' : ''}>เชิญบัญชี MeTeam</option>${project ? '' : '<option value="code">สร้างรหัสเชิญ</option>'}
+      <option value="account"${collaboration ? ' selected' : ''}>เชิญบัญชี MeTeam</option>${project || readOnly ? '' : '<option value="code">สร้างรหัสเชิญ</option>'}
       <option value="link"${collaboration ? '' : ' selected'}>สร้างลิงก์เพื่อส่งเอง</option><option value="email">ส่งทางอีเมล</option>
     </select></label>
     <p class="form-help" data-delivery-help></p><button class="primary" type="submit" data-invite-submit></button></form>
@@ -254,7 +254,7 @@ function openShares(target: { id: string; title: string }, notify: (message: str
     }
     list.innerHTML = shares.length ? `<ul class="share-people">${shares.map(share =>
       `<li><div class="row-text"><b>${esc(share.recipientLabel ?? share.email)}</b><small>${esc(shareStatus(share))}</small></div>
-      ${project ? '' : `<select data-share-role data-share-id="${esc(share.id)}" data-current-role="${share.role}" aria-label="สิทธิ์ของ ${esc(share.email)}">${roleOptions(share.role)}</select>`}
+      ${project ? '' : readOnly ? `<small>${share.role === 'edit' ? 'แก้ไขได้' : 'ดูได้'}</small>` : `<select data-share-role data-share-id="${esc(share.id)}" data-current-role="${share.role}" aria-label="สิทธิ์ของ ${esc(share.email)}">${roleOptions(share.role)}</select>`}
       <button type="button" class="text-btn danger" data-remove-share data-share-id="${esc(share.id)}" data-share-email="${esc(share.email)}" aria-label="ถอนสิทธิ์ของ ${esc(share.email)}">ถอนสิทธิ์</button></li>`
     ).join('')}</ul>` : '<p class="form-help">ยังไม่มีผู้รับเชิญ</p>';
     if (codes.length) list.insertAdjacentHTML('beforeend',`<h3>รหัสเชิญที่ยังใช้ได้</h3><ul class="share-people">${codes.map(code=>
@@ -343,7 +343,7 @@ function openShares(target: { id: string; title: string }, notify: (message: str
     const data = new FormData(form);
     const recipient = String(data.get('identifier') ?? '').trim();
     const mode = data.get('delivery');
-    const role = project ? 'view' : data.get('role');
+    const role = project || readOnly ? 'view' : data.get('role');
     const recipientIds = mode === 'account' ? [...selectedRecipients.keys()] : [];
     if (recipientIds.length && recipient) {
       identifier.focus();

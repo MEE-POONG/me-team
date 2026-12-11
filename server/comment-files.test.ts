@@ -86,6 +86,12 @@ test('private comment images follow task access, trash, and transaction outcomes
   assert.equal(uploads,0);
   const invitation = await owner.json('/api/workspaces/' + group.id + '/invites','POST');
   await member.json('/api/join','POST',{token:invitation.token});
+  assert.equal((await member.upload(task.id)).status,403);
+  const collaboration = '/api/collaboration/invitations';
+  const {id:help} = await owner.json(collaboration,'POST',{
+    scopeType:'task',scopeId:task.id,role:'helper',identifier:'images-member@example.test',
+  });
+  await member.json(`${collaboration}/${help}`,'PATCH',{action:'accept'});
 
   const response = await member.upload(task.id, undefined, '<p><strong>คำอธิบายรูป</strong></p>');
   assert.equal(response.status,201);

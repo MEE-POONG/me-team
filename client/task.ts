@@ -1,10 +1,11 @@
-import { api, avatar, esc, icon, contentSkeleton, loadingPopup, priorityLabel, setLoadingNotice } from './ui';
+import { api, assigneeChoices, avatar, esc, icon, contentSkeleton, loadingPopup, priorityLabel, setLoadingNotice, updateAssigneeCount } from './ui';
 import { bindImagePreviews, dialogPreviewUrl, checkImage, entityImageSrc, imageEditor, imageTypes, saveEntityImage, validateImageSelection } from './entity-image';
 import { planSummary, statusLabel, workflowNames, workflowSteps } from '../shared/workflow';
 import { handlePlanFieldChange, planFields, updatePlanFields } from './plan-fields';
 import { confirmAction } from './notice';
 import type { createDescriptionEditor } from './description-editor';
 import { openProjectShares, openTaskShares } from './task-shares';
+import { openCollaborationInvite, taskInvitationTrail } from './collaboration';
 import { copyTaskLink, copyTaskLinkButton, taskCardId } from './task-links';
 import type { AppState, Task, TaskContext } from './types';
 import type { Status, Workflow } from '../shared/workflow';
@@ -241,10 +242,11 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       closeForAccessChange();
       return;
     }
-    if (!entry?.canShare) closeShares?.();
+    if (!entry?.canShare && !entry?.canInvite) closeShares?.();
     if (mode === 'detail' && entry && task
         && (entry.canEdit !== task.canEdit || entry.canShare !== task.canShare || entry.canDelete !== task.canDelete
-          || entry.canApprove !== task.canApprove || entry.shared !== task.shared || entry.parentId !== task.parentId || entry.projectId !== task.projectId)) render();
+          || entry.canApprove !== task.canApprove || entry.canInvite !== task.canInvite || entry.canManageStructure !== task.canManageStructure
+          || entry.shared !== task.shared || entry.parentId !== task.parentId || entry.projectId !== task.projectId)) render();
   };
 
   function accessDenied(error) {
@@ -385,7 +387,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       return count ? `<span>${esc(statusLabel[key])} ${count}</span>` : '';
     }).join('');
     return `<section class="td-section"><div class="td-section-head"><h3>งานย่อย <small>${children.length}</small></h3>
-      ${task.canEdit === false ? '' : action('child', 'เพิ่มงานย่อย', 'plus', 'td-btn-plain')}</div>
+      ${task.canEdit === false || task.canManageStructure === false ? '' : action('child', 'เพิ่มงานย่อย', 'plus', 'td-btn-plain')}</div>
       ${children.length ? `<div class="td-subtasks">${children.map(child => `<div class="td-subtask-row"><button type="button" data-act="open" data-id="${esc(child.id)}"><span>${icon('corner-down-right', 14)}${esc(child.title)} ${taskCardId(child.id)}</span>${task.parentId ? '' : statusChip(child.status)}${icon('chevron-right', 14)}</button>${copyTaskLinkButton(child.id, 'data-act')}</div>`).join('')}</div>
       ${task.parentId ? '' : `<div class="td-outcomes"><span>สิ้นสุดแล้ว ${endedCount} จาก ${leaves.length} งานระดับสุดท้าย</span>${totals}</div>`}` : '<p class="td-empty-mini">ยังไม่มีงานย่อย</p>'}</section>`;
   }
@@ -398,7 +400,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     return `<section class="td-workflow" aria-labelledby="td-workflow-heading"><div class="td-workflow-heading"><h3 id="td-workflow-heading">ขั้นตอนของงาน</h3><span>${esc(workflowNames[workflow])}</span></div>
       <ol class="td-step-list">${steps.map((step, i) => `<li${step === task.status ? ' aria-current="step"' : ''} class="${i < index ? 'td-step-done' : ''}"><i aria-hidden="true"></i>${esc(statusLabel[step])}</li>`).join('')}</ol>
       ${feedbackBlock(details?.reviewFeedback)}
-      ${task.canEdit && !task.shared ? '<p class="td-workflow-note">ลากการ์ดบนบอร์ดรวมเพื่อเปลี่ยนสถานะ</p>' : ''}
+      ${task.canEdit && task.canManageStructure !== false && !task.shared ? '<p class="td-workflow-note">ลากการ์ดบนบอร์ดรวมเพื่อเปลี่ยนสถานะ</p>' : ''}
     </section>`;
   }
 
@@ -488,7 +490,8 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
 
   function detailBody(state: AppState) {
     const project = state.projects.find(item => item.id === task.projectId);
-    const assignees = state.people.filter(person => task.assigneeIds.includes(person.id));
+    const assigneeIds = new Set([...(task.assigneeIds ?? []), ...(task.guestAssigneeIds ?? [])]);
+    const assignees = state.people.filter(person => assigneeIds.has(person.id));
     const cover = entityImageSrc('tasks',task.id,task.imageUrl);
     const compact = Boolean(task.parentId);
     const badges = `${compact ? '' : statusChip(task.status)}${task.shared ? `<span class="td-access-note">${icon(task.canEdit ? 'pencil' : 'eye', 14)}${task.canEdit ? 'แก้ไขได้' : 'ดูได้'}</span>` : ''}${task.blocked ? `<span class="td-blocked">${icon('flag', 13)}ติดปัญหา</span>` : ''}`;
@@ -497,7 +500,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       !compact || task.priority !== 'normal' ? property('ความสำคัญ', esc(priorityLabel[task.priority])) : '',
       !compact || task.startDate ? property('วันที่เริ่ม', dueDate(task.startDate)) : '',
       !compact || task.dueDate ? property('กำหนดส่ง', dueDate(task.dueDate)) : '',
-      !task.shared && (!compact || assignees.length) ? `<div class="td-property td-wide"><dt>ผู้รับผิดชอบ</dt><dd class="td-assignee-names">${assignees.length ? assignees.map(person => `<span>${avatar(person)}${esc(person.name)}</span>`).join('') : 'ยังไม่ได้มอบหมาย'}</dd></div>` : '',
+      (!task.shared && (!compact || assignees.length)) || (task.shared && task.assigneeIds.includes(state.user.id)) ? `<div class="td-property td-wide"><dt>ผู้รับผิดชอบ</dt><dd class="td-assignee-names">${task.shared ? 'คุณ' : assignees.length ? assignees.map(person => `<span>${avatar(person)}${esc(person.name)}</span>`).join('') : 'ยังไม่ได้มอบหมาย'}</dd></div>` : '',
     ].join('');
     return `<div class="td-intro"><div class="td-heading-row">${taskCardId(task.id)}${badges}</div><h2 id="td-title" tabindex="-1">${esc(task.title)}</h2></div>
       ${cover ? `<a class="td-cover-link" href="${esc(cover)}" target="_blank" rel="noopener noreferrer"><img class="td-cover" src="${esc(cover)}" alt="รูปปกงาน ${esc(task.title)}"></a>` : ''}
@@ -611,23 +614,17 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   function assigneeOptions(state:AppState, projectId:string | null, selected:string[]) {
     const space = state.workspaces.find(item => item.id === task.workspaceId);
     const members = new Set(projectId ? state.projects.find(item=>item.id===projectId)?.memberIds : space?.memberIds);
-    const selectedIds = new Set(selected);
     const people = state.people.filter(person=>members.has(person.id));
-    return people.length ? people.map(person=>`<label><input type="checkbox" name="assigneeId" value="${esc(person.id)}"${selectedIds.has(person.id)?' checked':''}>${avatar(person)}<span>${esc(person.name)}</span></label>`).join('')
+    return people.length ? assigneeChoices(people, selected)
       : '<p class="form-help">ยังไม่มีสมาชิกให้เลือก เพิ่มสมาชิกในการตั้งค่าโปรเจกต์ก่อน</p>';
   }
 
-  function updateAssigneeCount() {
-    const count = $('[data-assignee-count]');
-    if (!count) return;
-    const options = [...dialog.querySelectorAll<HTMLInputElement>('input[name="assigneeId"]')];
-    count.textContent = options.length ? `เลือก ${options.filter(input => input.checked).length} จาก ${options.length} คน` : '';
-  }
-
   function editBody(state: AppState) {
-    const projects = state.projects.filter(project => project.workspaceId === task.workspaceId);
+    const projects = state.projects.filter(project => project.workspaceId === task.workspaceId && (project.canCreateTask !== false || project.id === task.projectId));
     const title = mode === 'edit' ? 'แก้ไขงาน' : (task.parentId ? 'สร้างงานย่อย' : 'สร้างงาน');
     const inheritsPlan = Boolean(task.parentId) || creatingInProject();
+    const group = state.workspaces.some(space => space.id === task.workspaceId && space.type === 'group');
+    const manageStructure = !task.shared && task.canManageStructure !== false;
     return `<h2 id="td-title" tabindex="-1">${title}</h2><form id="td-edit-form" data-form="edit" class="td-edit">
       <label class="td-field td-wide"><span>ชื่องาน <em>*</em></span><input name="title" required maxlength="200" value="${esc(task.title)}" placeholder="ระบุชื่องาน" autocomplete="off"></label>
       <div class="td-field td-wide"><span id="td-description-label">รายละเอียด</span>
@@ -642,13 +639,13 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         <div data-task-file-draft aria-live="polite">${attachmentDraftList(taskFileDraft,'task')}</div>
       </fieldset>` : ''}
       ${imageEditor('รูปปกงาน',task.id ? entityImageSrc('tasks',task.id,task.imageUrl) : '')}
-      ${task.shared || inheritsPlan ? '' : `<label class="td-field"><span>โปรเจกต์</span><select name="projectId"><option value="">ไม่ระบุโปรเจกต์</option>${projects.map(project => `<option value="${esc(project.id)}"${project.id === task.projectId ? ' selected' : ''}>${esc(project.name)}</option>`).join('')}</select></label>`}
+      ${!manageStructure || inheritsPlan ? '' : `<label class="td-field"><span>โปรเจกต์</span><select name="projectId"><option value="">ไม่ระบุโปรเจกต์</option>${projects.map(project => `<option value="${esc(project.id)}"${project.id === task.projectId ? ' selected' : ''}>${esc(project.name)}</option>`).join('')}</select></label>`}
       ${inheritsPlan ? '' : workflowEditor(task, mode === 'create' || task.canEditWorkflow)}
       <label class="td-field"><span>วันที่เริ่ม</span><input type="date" name="startDate" value="${esc(task.startDate || '')}"></label>
       <label class="td-field"><span>กำหนดส่ง</span><input type="date" name="dueDate" min="${esc(task.startDate || '')}" value="${esc(task.dueDate || '')}"></label>
       <label class="td-field"><span>ความสำคัญ</span><select name="priority">${options(priorities, priorityLabel, task.priority)}</select></label>
       <label class="td-check td-flag"><input type="checkbox" name="blocked"${task.blocked ? ' checked' : ''}>${icon('flag', 15)} ติดปัญหา</label>
-      ${task.shared ? '' : `<fieldset class="td-people td-wide"><legend>ผู้รับผิดชอบ</legend><small class="td-assignee-count" data-assignee-count aria-live="polite"></small><div data-assignee-options>${assigneeOptions(state,task.projectId,task.assigneeIds)}</div></fieldset>`}
+      ${!manageStructure ? '' : `<fieldset class="td-people td-wide"><legend>ผู้รับผิดชอบ</legend><small class="td-assignee-count" data-assignee-count aria-live="polite"></small><div data-assignee-options>${assigneeOptions(state,task.projectId,task.assigneeIds)}</div>${group ? '<p class="form-help">ผู้ร่วมรับผิดชอบที่เลือกเพิ่มต้องตอบรับคำเชิญ</p>' : ''}</fieldset>`}
       </form>`;
   }
 
@@ -706,10 +703,10 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       <div class="td-window-actions">${isDetail ? copyTaskLinkButton(task.id, 'data-act') : ''}${isDelete ? '' : `<button type="button" class="td-icon-btn td-fullscreen-btn" data-act="fullscreen" aria-label="${fullscreenLabel()}" title="${fullscreenLabel()}">${fullscreenContent()}</button>`}
       <button type="button" class="td-icon-btn" data-act="close" aria-label="ปิดหน้าต่าง">${icon('x', 19)}</button></div></header>
       <div class="td-scroll">${action('reload', 'โหลดข้อมูลล่าสุด', null, 'td-btn-secondary td-reload', 'hidden')}${isDetail ? detailBody(state) : isDelete ? `<h2 id="td-title" tabindex="-1">ย้ายงานเข้าถังขยะ?</h2><p class="td-delete-note">งาน “${esc(task.title)}” และงานย่อย ${taskFamily(task, state.tasks).descendantCount} งาน รวมถึงความคิดเห็นและประวัติของงานเหล่านี้ จะถูกย้ายไปพร้อมกัน คุณกู้คืนได้จากถังขยะภายในเวลาที่กำหนด</p>` : editBody(state)}</div>
-      <footer class="td-footer">${isDetail ? `${task.canDelete === false ? '' : action('delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger-plain')}<div class="td-push"></div>${task.canShare ? action('share', task.projectId ? 'แชร์โปรเจกต์' : 'แชร์งาน', 'user-plus', 'td-btn-secondary') : ''}${task.canEdit === false ? '' : action('edit', 'แก้ไขงาน', 'pencil', 'td-btn-primary')}` : `${action('cancel', 'ยกเลิก', '', 'td-btn-secondary')} ${isDelete ? action('confirm-delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger') : `<button type="submit" form="td-edit-form" class="td-btn td-btn-primary">${icon(mode === 'create' ? 'plus' : 'check', 16)} ${mode === 'create' ? (task.parentId ? 'สร้างงานย่อย' : 'สร้างงาน') : 'บันทึก'}</button>`}`}</footer>`;
+      <footer class="td-footer">${isDetail ? `${task.canDelete === false ? '' : action('delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger-plain')}<div class="td-push"></div>${task.canShare || task.canInvite ? action('share', task.canInvite ? 'เชิญร่วมงาน' : task.projectId ? 'แชร์โปรเจกต์' : 'แชร์งาน', 'user-plus', 'td-btn-secondary') : ''}${task.canEdit === false ? '' : action('edit', 'แก้ไขงาน', 'pencil', 'td-btn-primary')}` : `${action('cancel', 'ยกเลิก', '', 'td-btn-secondary')} ${isDelete ? action('confirm-delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger') : `<button type="submit" form="td-edit-form" class="td-btn td-btn-primary">${icon(mode === 'create' ? 'plus' : 'check', 16)} ${mode === 'create' ? (task.parentId ? 'สร้างงานย่อย' : 'สร้างงาน') : 'บันทึก'}</button>`}`}</footer>`;
     if (isDetail) renderActivity();
     else if (!isDelete) {
-      updateAssigneeCount();
+      updateAssigneeCount(dialog);
       void mountDescriptionEditor();
     }
     dialog.insertAdjacentHTML('beforeend', loadingPopup());
@@ -798,7 +795,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       return;
     }
     if (picker instanceof HTMLInputElement && picker.name === 'assigneeId') {
-      updateAssigneeCount();
+      updateAssigneeCount(dialog);
       return;
     }
     if (picker instanceof HTMLInputElement && picker.name === 'image') {
@@ -838,7 +835,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const selected = [...dialog.querySelectorAll<HTMLInputElement>('input[name="assigneeId"]:checked')].map(input=>input.value);
     const holder = $('[data-assignee-options]');
     if (holder) holder.innerHTML = assigneeOptions(state,input.value || null,selected);
-    updateAssigneeCount();
+    updateAssigneeCount(dialog);
     if (mode !== 'create') return;
     const project = state.projects.find(item => item.id === input.value);
     const fieldset = $('select[name="workflow"]')?.closest('fieldset');
@@ -925,13 +922,21 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         break;
       }
       case 'child':
+        if (!task.canEdit || task.canManageStructure === false) break;
         defaults = { parentId: task.id }; mode = 'create'; render(); break;
       case 'share': {
-        if (!task.canShare || !task.id) break;
+        if ((!task.canShare && !task.canInvite) || !task.id) break;
+        const state = ctx.getState();
         const target = { id: task.id, title: task.title };
-        const project = ctx.getState().projects.find(item => item.id === task.projectId);
-        if (project?.canShare) closeShares = openProjectShares(project, ctx.notify, target);
-        else if (!task.projectId) closeShares = openTaskShares(target, ctx.notify);
+        const group = state.workspaces.some(space => space.id === task.workspaceId && space.type === 'group');
+        const openRead = () => { closeShares = openTaskShares(target, ctx.notify, false, group); };
+        if (task.canInvite) {
+          closeShares = openCollaborationInvite({ scopeType: 'task', scopeId: task.id, title: taskInvitationTrail(state, task),
+            roles: ['helper', 'responsible'], canShareRead: task.canShare, openRead, onChange: ctx.onCollaborationChange });
+        } else if (!group && task.projectId) {
+          const project = state.projects.find(item => item.id === task.projectId);
+          if (project?.canShare) closeShares = openProjectShares(project, ctx.notify, target);
+        } else openRead();
         break;
       }
       case 'edit': mode = 'edit'; render(); break;
@@ -1016,7 +1021,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       priority: data.get('priority'),
       ...(data.has('workflow') ? { workflow: String(data.get('workflow')) as Workflow, requiresTest: data.get('requiresTest')==='true' } : {}),
       startDate: data.get('startDate'), dueDate: data.get('dueDate'),
-      ...(!base.shared ? {
+      ...(!base.shared && base.canManageStructure !== false ? {
         projectId: base.parentId || creatingInProject() ? base.projectId : (data.get('projectId') || null),
         assigneeIds: data.getAll('assigneeId').sort(),
       } : {}),
@@ -1035,6 +1040,8 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       await validateImageSelection(editor);
       if (!current()) return;
       const creating = mode === 'create';
+      const hasInvitedAssignees = ctx.getState().workspaces.some(space => space.id === base.workspaceId && space.type === 'group')
+        && (edit.assigneeIds ?? []).some(id => id !== ctx.getState().user.id && !base.assigneeIds.includes(String(id)));
       const parentId = base.parentId;
       let savedId = taskId;
       if (mode === 'create') {
@@ -1057,7 +1064,9 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         }
       }
       await synchronizeAfterSave(() => {
-        ctx.notify(creating ? (parentId ? 'สร้างงานย่อยแล้ว' : 'สร้างงานแล้ว') : 'บันทึกงานแล้ว');
+        if (hasInvitedAssignees) ctx.onCollaborationChange?.();
+        const savedMessage = creating ? (parentId ? 'สร้างงานย่อยแล้ว' : 'สร้างงานแล้ว') : 'บันทึกงานแล้ว';
+        ctx.notify(hasInvitedAssignees ? `${savedMessage} ผู้ร่วมรับผิดชอบที่เพิ่มใหม่รอตอบรับ` : savedMessage);
         resetDetail(creating && parentId ? parentId : savedId);
       });
     } catch (error) {

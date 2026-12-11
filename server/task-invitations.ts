@@ -9,7 +9,7 @@ import { ApiError, choice, noAccess } from './task-validation.ts';
 import { shareWorkspaceTypes } from './task-shares.ts';
 
 type Actor = {id:string; email:string; demo:boolean};
-export type TaskShareMail = {base:URL; send:(email:string, link:string, kind?:'task'|'project')=>Promise<void>};
+export type TaskShareMail = {base:URL; send:(email:string, link:string, kind?:'task'|'project'|'team')=>Promise<void>};
 export const inviteLifetime = 7 * 86400000;
 export const invalidInvite = () => new ApiError(400,'ลิงก์เชิญใช้ไม่ได้หรือหมดอายุแล้ว');
 
@@ -17,7 +17,7 @@ export function taskShareMail():TaskShareMail | null {
   const mail = appMail();
   if (!mail) return null;
   return {base:mail.base,send:(email,link,kind) => {
-    const subject = kind === 'project' ? 'โปรเจกต์' : 'งาน';
+    const subject = kind === 'project' ? 'โปรเจกต์' : kind === 'team' ? 'ทีม' : 'งาน';
     return mail.send(email,`คำเชิญเข้าถึง${subject}ใน MeTeam`,
       `คุณได้รับคำเชิญให้เข้าถึง${subject}ใน MeTeam เปิดลิงก์ภายใน 7 วัน แล้วเข้าสู่ระบบด้วยอีเมลที่ได้รับคำเชิญ\n\n${link}`);
   }};
@@ -33,6 +33,13 @@ async function shareableTask(store:Store, taskId:string) {
 
 async function lockWorkspace(store:Store, workspaceId:string) {
   await rows(store,'workspaces').updateOne({_id:workspaceId},{$inc:{mutationVersion:1}},{session:store.session});
+}
+
+async function requireLegacyShareRole(store:Store, workspaceId:string, role:'view'|'edit') {
+  if (role === 'edit' && await rows(store,'workspaces').findOne({_id:workspaceId,type:'group'},
+    {session:store.session,projection:{_id:1}})) {
+    throw new ApiError(409,'ใช้คำเชิญร่วมงานเพื่อขอให้ผู้รับตอบรับสิทธิ์ช่วยแก้ไข');
+  }
 }
 
 async function requireShareManager(store:Store, actor:Actor, taskId:string, write = false) {
@@ -113,6 +120,7 @@ export async function inviteToTask(store:Store, req:IncomingMessage, taskId:stri
       const actor = await currentUser(tx,req);
       if (!actor) throw new ApiError(401,'กรุณาเข้าสู่ระบบ');
       const task = await requireShareManager(tx,actor,taskId,true);
+      await requireLegacyShareRole(tx,task.workspaceId,role);
       await rows(tx,'task_invite_codes').insertOne({_id:codeId,taskId,workspaceId:task.workspaceId,createdBy:actor.id,
         role,tokenDigest:digest(code),expiresAt:new Date(Date.now()+inviteLifetime)},{session:tx.session});
     });
@@ -122,6 +130,7 @@ export async function inviteToTask(store:Store, req:IncomingMessage, taskId:stri
     const actor = await currentUser(tx,req);
     if (!actor) throw new ApiError(401,'กรุณาเข้าสู่ระบบ');
     const task = await requireShareManager(tx,actor,taskId,true);
+    await requireLegacyShareRole(tx,task.workspaceId,role);
     const identifier = input.identifier ?? input.email;
     const requestedEmail = emailAddress(identifier);
     const username = delivery === 'account' && typeof identifier === 'string' ? normalizeUsername(identifier.trim().replace(/^@/,'')) : null;
@@ -147,7 +156,7 @@ export async function inviteToTask(store:Store, req:IncomingMessage, taskId:stri
     const now = Date.now();
     if (existing?.expiresAt > now) throw new ApiError(409,'อีเมลนี้มีคำเชิญที่ยังใช้ได้');
     const id = existing?._id ?? randomUUID();
-    const invitation = {_id:id,taskId,workspaceId:task.workspaceId,email,role,expiresAt:now+inviteLifetime,
+    const invitation = {_id:id,taskId,workspaceId:task.workspaceId,email,role,createdBy:actor.id,expiresAt:now+inviteLifetime,
       ...(delivery==='account' ? {inApp:true} : {tokenDigest}),
       ...(recipient && (recipientId || username) ? {recipientLabel:recipient.name || recipient.username || maskedEmail(email)} : {}),
       ...(recipient ? {targetUserId:recipient.id} : {})};
@@ -170,8 +179,9 @@ export async function inviteToTask(store:Store, req:IncomingMessage, taskId:stri
 }
 
 export async function updateTaskShare(store:Store, actor:Actor, taskId:string, shareId:string, input:{role?:unknown}) {
-  await requireShareManager(store,actor,taskId,true);
+  const task = await requireShareManager(store,actor,taskId,true);
   const role = choice(input.role,['view','edit'] as const);
+  await requireLegacyShareRole(store,task.workspaceId,role);
   const {matchedCount} = await rows(store,'task_shares').updateOne({_id:shareId,taskId},{$set:{role}},{session:store.session});
   if (!matchedCount) throw noAccess();
   return {ok:true};
@@ -256,6 +266,8 @@ export async function acceptTaskInvite(store:Store, actor:Actor, token:unknown, 
   const task = await shareableTask(store,invite.taskId);
   if (!task || task.workspaceId !== invite.workspaceId) throw invalidInvite();
   await lockWorkspace(store,task.workspaceId);
+  if (invite.createdBy && !await rows(store,'members').findOne({workspaceId:task.workspaceId,userId:invite.createdBy,
+    role:{$in:['owner','manager']}},options)) throw invalidInvite();
   const member = await rows(store,'members').findOne({workspaceId:task.workspaceId,userId:actor.id},options);
   if (!member) await shares.updateOne({_id:invite._id},{$set:{userId:actor.id},$unset:{tokenDigest:'',expiresAt:'',targetUserId:'',inApp:''}},options);
   else await shares.deleteOne({_id:invite._id},options);

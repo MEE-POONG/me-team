@@ -1,6 +1,7 @@
 import type { Document } from 'mongodb';
 import { accountBillingPlan, activeBillingExpiry, billingPlans } from '../shared/billing-plans.ts';
 import { rows, type Store } from './mongo.ts';
+import { hasCollaborationProjectGrant } from './collaboration-access.ts';
 import { projectShareAccess, projectShareScopes } from './project-share-access.ts';
 import { ApiError } from './task-validation.ts';
 
@@ -69,10 +70,17 @@ async function countProjects(store:Store, filter:Document, excludesCompleted:boo
 async function joinedProjects(store:Store, userId:string, limit?:number) {
   const owned = await ownedWorkspaceIds(store,userId);
   const shared = await projectShareScopes(store,userId);
+  const options = {session:store.session};
+  const memberWorkspaceIds = await rows(store,'members').distinct<string>('workspaceId',{userId},options);
+  const collaborations = await rows(store,'collaboration_invitations').find<{workspaceId:string;scopeId:string}>({
+    scopeType:'project',recipientId:userId,status:'accepted',role:{$in:['helper','responsible']},
+    $expr:{$eq:['$scopeId','$projectId']},$or:[{requiresMembership:false},{workspaceId:{$in:memberWorkspaceIds}}],
+  },{...options,projection:{scopeId:1,workspaceId:1}}).toArray();
   return rows(store,'projects').countDocuments({
     creatorId:{$ne:userId},demoSeed:{$ne:true},
     $and:[
-      {$or:[{memberIds:userId},...shared.map(scope=>({workspaceId:scope.workspaceId,_id:{$in:scope.projectIds}}))]},
+      {$or:[{memberIds:userId},...shared.map(scope=>({workspaceId:scope.workspaceId,_id:{$in:scope.projectIds}})),
+        ...collaborations.map(scope=>({workspaceId:scope.workspaceId,_id:scope.scopeId}))]},
       {$or:[{creatorId:{$type:'string'}},{workspaceId:{$nin:owned}}]},
     ],
   },{session:store.session,limit});
@@ -132,8 +140,11 @@ export async function requireJoinedProjectSlot(store:Store, userId:string, proje
     {session:store.session,projection:{_id:1}})) return;
   const account = await projectAccount(store,userId,true);
   const {joinedLimit} = billingPlans[accountBillingPlan(account).plan];
+  const member = Boolean(await rows(store,'members').findOne({workspaceId:project.workspaceId,userId},
+    {session:store.session,projection:{_id:1}}));
   if (joinedLimit !== null &&
       !await projectShareAccess(store,userId,project._id,project.workspaceId) &&
+      !await hasCollaborationProjectGrant(store,userId,project.workspaceId,project._id,member) &&
       await joinedProjects(store,userId,joinedLimit) >= joinedLimit) {
     throw new ApiError(409,`บัญชีฟรีเข้าร่วมโปรเจกต์ของผู้อื่นได้สูงสุด ${joinedLimit} โปรเจกต์`);
   }

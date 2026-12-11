@@ -13,17 +13,18 @@ export interface Workspace {
 }
 export interface Project extends Plan {
   id: string; workspaceId: string; name: string; color: string; imageUrl?: string;
-  creatorId?: string; memberIds: string[]; managerIds?: string[];
-  canShare?: boolean; canManage?: boolean; canManageManagers?: boolean;
+  creatorId?: string; memberIds: string[]; managerIds?: string[]; assigneeIds: string[]; guestAssigneeIds?: string[];
+  canShare?: boolean; canManage?: boolean; canManageManagers?: boolean; canInvite?: boolean; canCreateTask?: boolean;
 }
-export type SharedProject = Pick<Project, 'id' | 'name' | 'color' | 'imageUrl'>;
+export type SharedProject = Pick<Project, 'id' | 'name' | 'color' | 'imageUrl'> & { responsible?: boolean };
 export interface Task extends Plan {
   id: string; workspaceId: string; projectId: string | null; parentId: string | null;
   creatorId?: string;
   title: string; description: string; descriptionHtml?: string | null; status: Status; blocked: boolean;
   priority: 'low' | 'normal' | 'high'; startDate: string; dueDate: string; version: number;
-  assigneeIds: string[]; canEdit: boolean; canDelete: boolean; canApprove: boolean;
+  assigneeIds: string[]; guestAssigneeIds?: string[]; canEdit: boolean; canDelete: boolean; canApprove: boolean;
   canShare: boolean; shared?: boolean;
+  canInvite?: boolean; canManageStructure?: boolean; canChangeStatus?: boolean;
   canEditWorkflow: boolean; commentCount: number; imageUrl?: string;
   board?: import('../shared/task-board').TaskBoard;
   boardPlacement?: import('../shared/task-board').BoardPlacement;
@@ -40,6 +41,7 @@ export interface AppState {
 }
 export interface TaskContext {
   getState: () => AppState; getWorkspaceId: () => string; refresh: () => Promise<void>; notify: (message:string) => void;
+  onCollaborationChange?: () => void;
 }
 export interface Reminder {
   taskId:string; workspaceId:string; workspaceName:string; title:string; dueDate:string;
