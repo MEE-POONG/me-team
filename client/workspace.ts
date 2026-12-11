@@ -1,4 +1,5 @@
-import { api, apiJson, ApiError, avatar, dateLabel, entityImageSrc, esc, icon, projectColor, setButtonLoading, setLoadingNotice, shiftDate, terminal, todayKey } from './ui';
+import { api, ApiError, avatar, dateLabel, entityImageSrc, esc, icon, projectColor, setButtonLoading, setLoadingNotice, shiftDate, terminal, todayKey } from './ui';
+import { readWorkspaceData } from './workspace-state';
 import { readResetToken } from './recovery';
 import { openTask, syncTaskAccess } from './task';
 import { copyTaskLink, copyTaskLinkButton, taskCardId } from './task-links';
@@ -44,16 +45,6 @@ function writeWorkspaceCookie(value?: string) {
   }
 }
 
-async function readWorkspaceState(tag: string | null = null) {
-  const response = await fetch('/api/state?view=summary', {
-    credentials: 'same-origin', cache: 'no-store', headers: tag ? { 'If-None-Match': tag } : undefined,
-  });
-  return {
-    next: response.status === 304 ? null : await apiJson<AppState>(response),
-    tag: response.headers.get('etag'),
-  };
-}
-
 type PendingBoardMove = BoardCardMove & { parentId: string; userId: string; saved?: boolean };
 
 function previewBoardMove(tasks: Task[], allTasks: Task[], columns: string[], move: PendingBoardMove) {
@@ -83,7 +74,7 @@ function canConnectMcp(state: AppState, project: Project | undefined) {
   return Boolean(workspace && (workspace.role === 'owner' || project.memberIds.includes(state.user.id)));
 }
 
-export function mountWorkspace(app: HTMLElement): () => void {
+export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof readWorkspaceData>): () => void {
   const lifetime = new AbortController();
   const listeners = { signal: lifetime.signal };
   const initialRoute = parseWorkspaceRoute(location.pathname) ?? { page: 'overview' as WorkspacePage, projectId: null };
@@ -888,13 +879,13 @@ export function mountWorkspace(app: HTMLElement): () => void {
       throw new ApiError('กรุณาเข้าสู่ระบบ', 401);
     }
   }
-  async function refresh(requireAccount = false) {
+  async function refresh(requireAccount = false, startup?: ReturnType<typeof readWorkspaceData>) {
     const ticket = ++generation;
     const savedMoves = boardMoves.filter(move => move.saved);
     loading = true;
     try {
-      const [{ next, tag }, alerts] = await Promise.all([readWorkspaceState(), api<NotificationFeed>('/api/notifications')]);
-      if (ticket === generation && next) {
+      const [{ next, tag }, alerts] = await (startup ?? readWorkspaceData(null, lifetime.signal));
+      if (!lifetime.signal.aborted && ticket === generation && next) {
         requireWorkspaceAccess(next, requireAccount);
         savedMoves.forEach(discardBoardMove);
         applyState(next, alerts);
@@ -1269,7 +1260,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     const savedMoves = boardMoves.filter(move => move.saved);
     checking = true;
     try {
-      const [snapshot, alerts] = await Promise.all([readWorkspaceState(stateTag), api<NotificationFeed>('/api/notifications')]);
+      const [snapshot, alerts] = await readWorkspaceData(stateTag, lifetime.signal);
       if (ticket !== generation || boardTicket !== boardMoveRevision || busy()) return;
       const next = snapshot.next ?? state;
       requireWorkspaceAccess(next);
@@ -1339,7 +1330,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
         return loginPage(null, message);
       }
     }
-    try { await refresh(signInRequested); }
+    try { await refresh(signInRequested, initialRead); }
     catch (e) {
       if (e.status !== 401) throw e;
       return loginPage();

@@ -118,3 +118,10 @@ export async function atomic<T>(store:Store, operation:(store:Store)=>Promise<T>
   ));
 }
 
+export function readSnapshot<T>(store:Store, operation:(store:Store)=>Promise<T>):Promise<T> {
+  if (store.session) return operation(store);
+  const db = store.db.client.db(store.db.databaseName,{readPreference:'primary'});
+  // The driver pins these reads to one timestamp without committing a write transaction.
+  return db.client.withSession({snapshot:true,defaultTimeoutMS:45000},session=>operation({db,session}));
+}
+

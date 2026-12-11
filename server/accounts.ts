@@ -106,15 +106,17 @@ export async function startSession(store:Store, req:IncomingMessage, res:ServerR
 export async function currentUser(store:Store, req:IncomingMessage) {
   const token = sessionToken(req);
   if (!token) return null;
-  const session = await rows(store,'sessions').findOne(
-    {_id:digest(token), expiresAt:{$gt:Date.now()}}, {session:store.session, projection:{userId:1}},
-  );
-  if (!session) return null;
-  const user = await rows(store,'users').findOne({_id:session.userId}, {session:store.session, projection:{
+  const profile = {
     _id:0, id:1, name:1, email:1, username:1, demo:1, accent:1, mode:1, bio:1, emailVerifiedAt:1, imageUrl:imageUrlFor('users'),
     theme:1, themeRevision:1, themeImageRevision:1,
     hasPassword:{$eq:[{$type:'$passwordHash'},'string']},
-  }});
+  };
+  const user = await rows(store,'sessions').aggregate([
+    {$match:{_id:digest(token),expiresAt:{$gt:Date.now()}}},
+    {$lookup:{from:'users',localField:'userId',foreignField:'_id',pipeline:[{$project:profile}],as:'user'}},
+    {$unwind:'$user'},
+    {$replaceWith:'$user'},
+  ],{session:store.session}).next();
   if (!user) return null;
   const appearance = user.theme;
   const theme: Theme = {
