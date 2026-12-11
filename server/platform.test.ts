@@ -1180,6 +1180,23 @@ test('rich task descriptions stay searchable and restore formatting with field u
   assert.ok(structures.changes[0].afterHtml);
 });
 
+test('rich task comments keep formatted replies and legacy plain text', async t => {
+  const client = (await fixture(t))();
+  await client.register('rich-comment@example.test');
+  const workspaceId = (await client.state()).workspaces[0].id;
+  const {id} = await client.call('POST','tasks',{workspaceId,title:'งานที่มีความคิดเห็น'},201);
+  const path = 'tasks/' + id;
+  const legacy = await client.call('POST',path+'/comments',{body:'ข้อความเดิม <b>ตรงตัว</b>'},201);
+  await client.call('POST',path+'/comments',{parentId:legacy.id,bodyHtml:'<p style="position:fixed"><strong>คำตอบ</strong></p><ul><li>รายการ</li></ul>'},201);
+  await client.call('POST',path+'/comments',{bodyHtml:'<p><br></p>'},400);
+  const {comments} = await client.call('GET',path);
+  assert.equal(comments[0].body,'ข้อความเดิม <b>ตรงตัว</b>');
+  assert.equal(comments[0].bodyHtml,undefined);
+  assert.equal(comments[1].parentId,legacy.id);
+  assert.equal(comments[1].body,'คำตอบ\nรายการ');
+  assert.equal(comments[1].bodyHtml,'<p><strong>คำตอบ</strong></p><ul><li>รายการ</li></ul>');
+});
+
 test('due reminders respect the account, membership, active status and current date after a reschedule', async t => {
   const newClient = await fixture(t);
   const owner = newClient(), member = newClient();

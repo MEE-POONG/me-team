@@ -1,4 +1,5 @@
 export const workspacePath = '/workspace';
+export const googleTaskLinkKey = 'meteam-google-task-link';
 
 export type WorkspacePage = 'overview' | 'tasks' | 'mine' | 'shared' | 'inbox' | 'trash' | 'project';
 export type WorkspaceRoute = { page: WorkspacePage; projectId: string | null };
@@ -16,6 +17,16 @@ export function workspaceRoutePath(page: WorkspacePage, projectId: string | null
   if (page === 'project' && projectId) return `${workspacePath}/projects/${encodeURIComponent(projectId)}`;
   if (page === 'shared' && projectId) return `${pagePaths.shared}/projects/${encodeURIComponent(projectId)}`;
   return pagePaths[page === 'project' ? 'overview' : page] ?? pagePaths.overview;
+}
+
+export function taskLinkPath(id: string): string {
+  return `${pagePaths.tasks}?${new URLSearchParams({task: id})}`;
+}
+
+export function readTaskLink(url: URL): string | null {
+  if (parseWorkspaceRoute(url.pathname)?.page !== 'tasks') return null;
+  const id = url.searchParams.get('task') ?? '';
+  return /^[\w-]{1,128}$/.test(id) ? id : null;
 }
 
 export function parseWorkspaceRoute(pathname: string): WorkspaceRoute | null {

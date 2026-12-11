@@ -1,4 +1,4 @@
-import { api, esc, imagePath, type ImageEntity } from './ui';
+import { api, esc, icon, imagePath, type ImageEntity } from './ui';
 import { showNotice } from './notice';
 
 export { imagePath, entityImageSrc, type ImageEntity } from './ui';
@@ -17,7 +17,14 @@ export function imageEditor(label: string, currentUrl = '') {
   return `<fieldset class="entity-image-editor"><legend>${esc(label)}</legend>
     ${existing ? `<figure class="image-choice"><figcaption>รูปปัจจุบัน</figcaption><img class="entity-image-preview" src="${esc(currentUrl)}" alt="${esc(label)}ปัจจุบัน"></figure>` : ''}
     <figure class="image-choice" data-image-preview hidden><figcaption>ตัวอย่างรูปที่เลือก</figcaption><img class="entity-image-preview" alt="ตัวอย่าง${esc(label)}"></figure>
-    <label class="field">${existing ? 'เลือกรูปใหม่' : 'เลือกรูป'}<input data-image-file type="file" accept="${imageTypes.join(',')}"></label>
+    <div class="entity-file-field">
+      <label class="field"><span>${existing ? 'เลือกรูปใหม่' : 'เลือกรูป'}</span><span class="entity-file-picker">
+        <input data-image-file type="file" accept="${imageTypes.join(',')}" aria-label="${existing ? 'เลือกรูปใหม่' : 'เลือกรูป'}">
+        <span class="entity-file-button" aria-hidden="true">${icon('folder-open', 16)} เลือกไฟล์</span>
+        <span class="entity-file-name" data-image-file-name aria-live="polite">ยังไม่ได้เลือกไฟล์</span>
+      </span></label>
+      <button type="button" class="entity-file-clear" data-clear-image-file aria-label="เอาไฟล์ที่เลือกออก" title="เอาไฟล์ที่เลือกออก" hidden>${icon('x', 16)}</button>
+    </div>
     <small>JPG, PNG, GIF หรือ WebP · ไม่เกิน 20 MB · ระบบปรับขนาดรูปเล็กให้ · ผู้ที่มีลิงก์รูปเปิดดูได้</small>
     ${existing ? '<label class="entity-image-remove"><input data-image-remove type="checkbox"> ลบรูปปัจจุบัน</label>' : ''}
   </fieldset>`;
@@ -41,6 +48,14 @@ export function dialogPreviewUrl(dialog: HTMLDialogElement) {
 
 export function bindImagePreviews(dialog: HTMLDialogElement) {
   const select = dialogPreviewUrl(dialog);
+  dialog.addEventListener('click', event => {
+    const button = (event.target as Element).closest<HTMLButtonElement>('[data-clear-image-file]');
+    if (!button || button.disabled) return;
+    const picker = button.closest('fieldset').querySelector<HTMLInputElement>('[data-image-file]');
+    picker.value = '';
+    picker.dispatchEvent(new Event('change', {bubbles: true}));
+    picker.focus({preventScroll: true});
+  });
   dialog.addEventListener('change', event => {
     const input = event.target;
     if (!(input instanceof HTMLInputElement) || !input.matches('[data-image-file], [data-image-remove]')) return;
@@ -50,6 +65,10 @@ export function bindImagePreviews(dialog: HTMLDialogElement) {
     if (input === remove && remove.checked) picker.value = '';
     const file = picker.files?.[0];
     if (file && remove) remove.checked = false;
+    const name = editor.querySelector<HTMLElement>('[data-image-file-name]');
+    name.textContent = file?.name ?? 'ยังไม่ได้เลือกไฟล์';
+    name.title = file?.name ?? '';
+    editor.querySelector<HTMLElement>('[data-clear-image-file]').hidden = !file;
     const problem = file ? checkImage(file) : '';
     picker.setCustomValidity(problem);
     const preview = editor.querySelector<HTMLElement>('[data-image-preview]')!;
@@ -83,6 +102,7 @@ export async function saveEntityImage(kind: ImageEntity, id: string, container: 
     data.set('image', file);
     await api(imagePath(kind, id), 'PUT', data);
     picker.value = '';
+    picker.dispatchEvent(new Event('change', {bubbles: true}));
   } else if (remove?.checked) {
     await api(imagePath(kind, id), 'DELETE');
     remove.checked = false;

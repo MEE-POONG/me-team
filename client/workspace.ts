@@ -1,6 +1,7 @@
 import { api, ApiError, avatar, dateLabel, entityImageSrc, esc, icon, projectColor, setLoadingNotice, shiftDate, terminal, todayKey } from './ui';
 import { readResetToken } from './recovery';
 import { openTask, syncTaskAccess } from './task';
+import { copyTaskLink, copyTaskLinkButton, taskCardId } from './task-links';
 import { openProjectShares, openTaskShares, readShareInvite, restoreGoogleShareInvite, type ShareInvite } from './task-shares';
 import { openMcpConnections } from './mcp-connections';
 import { renderViews, type BoardCardMove, type ViewContext } from './views';
@@ -10,7 +11,7 @@ import { googleContinuation, showAuth, startGoogleAuth } from './auth';
 import { clearNotices, confirmAction, showNotice } from './notice';
 import { statusLabel, statusOrder, workflowNames, type Status, type Plan } from '../shared/workflow';
 import { taskBoardColumn, taskBoardColumnIds } from '../shared/task-board';
-import { parseWorkspaceRoute, workspaceRoutePath, type WorkspacePage } from '../shared/routes';
+import { googleTaskLinkKey, parseWorkspaceRoute, readTaskLink, taskLinkPath, workspaceRoutePath, type WorkspacePage } from '../shared/routes';
 import type { AppState, Project, Reminders, Task, TaskContext } from './types';
 
 const demoAccountKey = 'meteam-selected-demo';
@@ -110,9 +111,10 @@ export function mountWorkspace(app: HTMLElement): () => void {
   function syncRouteUrl(mode: 'push' | 'replace' = 'push') {
     const nextPath = workspaceRoutePath(ui.page, ui.projectId);
     const current = new URL(location.href);
-    if (current.pathname === nextPath) return;
+    if (current.pathname === nextPath && !(mode === 'push' && current.searchParams.has('task'))) return;
     current.pathname = nextPath;
     if (mode === 'push') {
+      current.searchParams.delete('task');
       current.hash = '';
       history.pushState(history.state, '', current);
     } else {
@@ -398,10 +400,10 @@ export function mountWorkspace(app: HTMLElement): () => void {
       : selected || !task.parentId);
     return `<div class="utility-list" aria-label="รายการงานที่แชร์">${items.length ? items.map(task => {
       const parent = names.get(task.parentId);
-      return `<button type="button" class="utility-row shared-task-row" data-shared-task="${esc(task.id)}">
+      return `<div class="shared-task-entry"><button type="button" class="utility-row shared-task-row" data-shared-task="${esc(task.id)}">
       <span class="utility-icon upcoming">${icon(task.canEdit ? 'pencil' : 'eye', 18)}</span>
-      <span class="row-text"><b>${esc(task.title)}</b><small>${esc([parent, statusLabel[task.status], task.dueDate ? 'ครบกำหนด ' + dateLabel(task.dueDate) : ''].filter(Boolean).join(' · '))}</small></span>
-      <span class="shared-task-role">${task.canEdit ? 'แก้ไขได้' : 'ดูได้'}</span>${icon('chevron-right', 16)}</button>`;
+      <span class="row-text">${taskCardId(task.id)}<b>${esc(task.title)}</b><small>${esc([parent, statusLabel[task.status], task.dueDate ? 'ครบกำหนด ' + dateLabel(task.dueDate) : ''].filter(Boolean).join(' · '))}</small></span>
+      <span class="shared-task-role">${task.canEdit ? 'แก้ไขได้' : 'ดูได้'}</span>${icon('chevron-right', 16)}</button>${copyTaskLinkButton(task.id)}</div>`;
     }).join('') : `<div class="empty-panel"><span>${icon(query ? 'search' : 'user-round-plus', 25)}</span>
       <h2>${query ? 'ไม่พบงานที่ค้นหา' : selected ? 'โปรเจกต์นี้ยังไม่มีงาน' : 'ยังไม่มีงานที่แชร์กับคุณ'}</h2></div>`}</div>`;
   }
@@ -732,6 +734,18 @@ export function mountWorkspace(app: HTMLElement): () => void {
       workspaceId: workspaceId ?? undefined, clear,
     });
   }
+  function openLinkedTask() {
+    const id = readTaskLink(new URL(location.href));
+    if (!id || !state) return;
+    const task = state.tasks.find(item => item.id === id);
+    if (!task) { notify('ไม่พบงานนี้ หรือบัญชีนี้ไม่มีสิทธิ์เข้าถึง'); return; }
+    if (!task.shared && ui.workspaceId !== task.workspaceId) {
+      ui.workspaceId = task.workspaceId;
+      render();
+    }
+    openTask(taskContext, task.id);
+  }
+
   async function enter() {
     taskBoardPath.length = 0;
     listScope = 'all';
@@ -742,6 +756,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     await withLoading('กำลังโหลดพื้นที่ทำงาน…', () => refresh());
     clearSignInRequest();
     if (shareInvite && !state?.user.demo) navigate('shared', null, '', 'replace');
+    openLinkedTask();
     openBillingReturn();
   }
   async function enterDemo() {
@@ -783,6 +798,10 @@ export function mountWorkspace(app: HTMLElement): () => void {
     lastFocus = b;
     const d = b.dataset;
     try {
+      if (d.action === 'copy-task-link' && state.tasks.some(task => task.id === d.id)) {
+        await copyTaskLink(d.id, notify);
+        return;
+      }
       if (d.project || (ui.page === 'project' && d.page === 'overview')) {
         navigate(d.project ? 'project' : 'overview', d.project ?? null);
         app.querySelector<HTMLElement>('#task-page-title')?.focus({ preventScroll: true });
@@ -996,6 +1015,15 @@ export function mountWorkspace(app: HTMLElement): () => void {
     const googleResult = url.searchParams.get('auth');
     if (googleResult === 'google-success' || googleResult === 'google-error' || googleResult === 'google-setup') {
       shareInvite ??= restoreGoogleShareInvite(sessionStorage.getItem('meteam-google-invite'));
+      const taskId = sessionStorage.getItem(googleTaskLinkKey);
+      sessionStorage.removeItem(googleTaskLinkKey);
+      if (taskId && /^[\w-]{1,128}$/.test(taskId)) {
+        const taskUrl = new URL(taskLinkPath(taskId), url.origin);
+        url.pathname = taskUrl.pathname;
+        url.searchParams.set('task', taskId);
+        ui.page = 'tasks';
+        history.replaceState(history.state, '', url);
+      }
       if (googleResult === 'google-setup') return loginPage(null, '', true);
       sessionStorage.removeItem('meteam-google-invite');
       const reason = url.searchParams.get('reason');
@@ -1016,6 +1044,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     if (!state) return;
     if (signInRequested) clearSignInRequest();
     if (shareInvite) navigate('shared');
+    openLinkedTask();
     openBillingReturn();
   }
   window.addEventListener('popstate', () => {
@@ -1034,6 +1063,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
       return navigate('project', matched.id, '', 'none');
     }
     navigate(route.page, null, '', 'none');
+    openLinkedTask();
   }, listeners);
   window.addEventListener('hashchange', () => {
     const token = readResetToken();

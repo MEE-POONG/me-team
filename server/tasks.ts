@@ -1,3 +1,4 @@
+import { cleanTaskDescription } from './task-description.ts';
 import { randomUUID } from 'node:crypto';
 import { isDecisionStage, nextStatus, statusLabel, statusOrder, workflowNames } from '../shared/workflow.ts';
 import { taskBoardColumn, taskBoardColumnIds, type BoardPlacement, type TaskBoard } from '../shared/task-board.ts';
@@ -610,17 +611,21 @@ export async function restoreTask(s:Store, actorId:string, id:string, version:un
 
 export async function validateComment(s:Store, actorId:string, taskId:string, input:Input, withImage:boolean, forWrite = false) {
   const task = await getTask(s,actorId,taskId,false,forWrite ? 'write' : 'edit');
-  const body = stringField(input.body ?? '','ความคิดเห็น',4000,!withImage);
+  const rich = 'bodyHtml' in input
+    ? cleanTaskDescription(stringField(input.bodyHtml,'รูปแบบความคิดเห็น',65536))
+    : null;
+  const body = stringField(rich ? rich.text : input.body ?? '','ความคิดเห็น',4000,!withImage && !rich?.hasStructure);
+  const bodyHtml = rich && (body || rich.hasStructure) ? rich.html : undefined;
   const parentId = input.parentId ? idField(input.parentId) : null;
   if (parentId && !await rows(s,'comments').findOne({_id:parentId,taskId},opt(s))) throw noAccess();
-  return {body,parentId,projectId:task.projectId};
+  return {body,bodyHtml,parentId,projectId:task.projectId};
 }
 
 export async function addComment(s:Store, actorId:string, taskId:string, input:Input, image?:{commentId:string,name:string}) {
-  const {body,parentId,projectId} = await validateComment(s,actorId,taskId,input,Boolean(image),true);
+  const {body,bodyHtml,parentId,projectId} = await validateComment(s,actorId,taskId,input,Boolean(image),true);
   const id = image?.commentId ?? randomUUID();
   await rows(s,'comments').insertOne({_id:id,id,taskId,authorId:actorId,body,parentId,createdAt:new Date().toISOString(),
-    imageName:image?.name ?? null,seq:seq()},opt(s));
+    ...(bodyHtml ? {bodyHtml} : {}),imageName:image?.name ?? null,seq:seq()},opt(s));
   await updateProjectActivity(s,projectId);
   return id;
 }
@@ -682,8 +687,9 @@ export async function taskDetails(s:Store, actorId:string, taskId:string) {
   const authorIds = [...new Set([...rawComments,...events].map(row => row.authorId).filter(Boolean))];
   const users = await rows(s,'users').find({_id:{$in:authorIds}},{...opt(s),projection:{id:1,name:1}}).toArray();
   const names = new Map(users.map(user => [user.id,user.name]));
-  const comments = rawComments.map(({id,authorId,body,parentId,createdAt,imageName}) => ({
+  const comments = rawComments.map(({id,authorId,body,bodyHtml,parentId,createdAt,imageName}) => ({
     id,authorId,authorName:names.get(authorId),body,parentId,createdAt,
+    ...(bodyHtml ? {bodyHtml} : {}),
     ...(imageName ? {image:{name:imageName,url:`/api/tasks/${taskId}/comments/${id}/image`}} : {})
   }));
   const transitions = await rows(s,'task_transitions').find({_id:{$in:events.map(event => event.id)}},opt(s)).toArray();

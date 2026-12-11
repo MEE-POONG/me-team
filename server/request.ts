@@ -22,8 +22,8 @@ export async function readBytes(req:IncomingMessage,limit:number) {
   return Buffer.concat(parts,size);
 }
 
-export async function readJson(req:IncomingMessage):Promise<Record<string,any>> {
-  const bytes = await readBytes(req,65536);
+export async function readJson(req:IncomingMessage, limit = 65536):Promise<Record<string,any>> {
+  const bytes = await readBytes(req,limit);
   if (!bytes.length) return {};
   if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') throw new ApiError(415,'กรุณาส่งข้อมูลแบบ JSON');
   try {
@@ -33,11 +33,11 @@ export async function readJson(req:IncomingMessage):Promise<Record<string,any>> 
   } catch { throw new ApiError(400,'รูปแบบข้อมูล JSON ไม่ถูกต้อง'); }
 }
 
-export async function readImageForm(req:IncomingMessage) {
+export async function readImageForm(req:IncomingMessage, maxFormBytes = 65536) {
   if (!/^multipart\/form-data\b/i.test(req.headers['content-type'] || '')) {
     throw new ApiError(415,'กรุณาส่งรูปภาพแบบ multipart/form-data');
   }
-  const bytes = await readBytes(req,MAX_IMAGE_BYTES + 65536);
+  const bytes = await readBytes(req,MAX_IMAGE_BYTES + maxFormBytes);
   let form:FormData;
   try {
     form = await new Response(new Uint8Array(bytes),{headers:{'Content-Type':req.headers['content-type']}}).formData();
@@ -48,7 +48,8 @@ export async function readImageForm(req:IncomingMessage) {
 }
 
 export async function readCommentForm(req:IncomingMessage) {
-  const {image,form} = await readImageForm(req);
-  return {image,input:{body:form.get('body') ?? '',parentId:form.get('parentId')}};
+  const {image,form} = await readImageForm(req, 128 * 1024);
+  const bodyHtml = form.get('bodyHtml');
+  return {image,input:{body:form.get('body') ?? '',parentId:form.get('parentId'),...(bodyHtml !== null ? {bodyHtml} : {})}};
 }
 

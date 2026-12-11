@@ -5,6 +5,7 @@ import { handlePlanFieldChange, planFields, updatePlanFields } from './plan-fiel
 import { confirmAction } from './notice';
 import type { createDescriptionEditor } from './description-editor';
 import { openProjectShares, openTaskShares } from './task-shares';
+import { copyTaskLink, copyTaskLinkButton, taskCardId } from './task-links';
 import type { AppState, Task, TaskContext } from './types';
 import type { Status, Workflow } from '../shared/workflow';
 
@@ -12,7 +13,7 @@ type TaskDefaults = Partial<Pick<Task, 'workspaceId' | 'projectId' | 'parentId' 
 type DraftTask = Pick<Task, 'workspaceId' | 'parentId' | 'projectId' | 'title' | 'description' | 'status' | 'workflow' | 'requiresTest' | 'priority' | 'blocked' | 'assigneeIds' | 'startDate' | 'dueDate'> & Partial<Task>;
 type Feedback = { part: string, note: string, stage: Status, authorName: string, createdAt: string };
 type CommentImage = { url: string, name: string };
-type TaskComment = { id: string, authorId?: string, authorName: string, body: string, parentId?: string, createdAt: string, image?: CommentImage };
+type TaskComment = { id: string, authorId?: string, authorName: string, body: string, bodyHtml?: string, parentId?: string, createdAt: string, image?: CommentImage };
 type FieldChange = {field: string, before: string | boolean, after: string | boolean, beforeHtml?: string, afterHtml?: string, canUndo: boolean};
 type HistoryEvent = {id: string, authorName: string, body: string, createdAt: string, changes?: FieldChange[], reviewFeedback?: Feedback};
 type ChecklistItem = {id:string;title:string;done:boolean};
@@ -126,7 +127,7 @@ function threadHtml(comments: TaskComment[], taskId: string, people: AppState['p
     const { comment, depth } = pending.pop();
     html.push(`<article class="td-comment${depth ? ' td-reply' : ''}" data-depth="${Math.min(3, depth)}">
       <header>${avatar(authors.get(comment.authorId) ?? {name:comment.authorName})}<strong>${esc(comment.authorName)}</strong><time>${esc(readableTime(comment.createdAt))}</time></header>
-      ${comment.body ? `<p>${linkedText(comment.body)}</p>` : ''}${commentImage(comment, taskId)}
+      ${comment.bodyHtml ? `<div class="td-rich-content td-comment-content">${comment.bodyHtml}</div>` : comment.body ? `<p>${linkedText(comment.body)}</p>` : ''}${commentImage(comment, taskId)}
       ${canReply ? `<button type="button" class="td-text-btn td-reply-btn" data-act="reply" data-id="${esc(comment.id)}">ตอบกลับ</button>` : ''}</article>`);
     const replies = byParent.get(comment.id) || [];
     for (let i = replies.length - 1; i >= 0; i--) pending.push({ comment: replies[i], depth: depth + 1 });
@@ -173,6 +174,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
 
   let taskId = id;
   let mode = id ? 'detail' : 'create';
+  let fullScreen = false;
   let defaults = initial;
   let task: DraftTask;
   let base: DraftTask;
@@ -180,10 +182,12 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   let tab = 'comments';
   let replyId = null;
   let commentDraft = '';
+  let commentDraftHtml = '';
   bindImagePreviews(dialog);
   const commentPreview = dialogPreviewUrl(dialog);
   let selectedImage: File | null = null;
   let descriptionEditor: ReturnType<typeof createDescriptionEditor> | undefined;
+  let commentEditor: ReturnType<typeof createDescriptionEditor> | undefined;
   let retryEditor: HTMLFieldSetElement | null = null;
   let busy = false;
   let deletedHere = false;
@@ -202,6 +206,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   function closeForAccessChange() {
     closeShares?.();
     destroyDescriptionEditor();
+    destroyCommentEditor();
     loadEpoch++;
     dialog.replaceChildren();
     dialog.close();
@@ -248,9 +253,37 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     if (!busy) dialog.close();
   }
 
+  const fullscreenLabel = () => fullScreen ? 'ออกจากเต็มจอ' : 'เต็มจอ';
+  const fullscreenContent = () => `${icon(fullScreen ? 'minimize' : 'maximize', 17)}<span>${fullscreenLabel()}</span>`;
+
+  function toggleFullscreen() {
+    const scroll = $<HTMLElement>('.td-scroll');
+    const top = scroll.scrollTop;
+    const viewportTop = scroll.getBoundingClientRect().top;
+    const anchor = top > 0 ? [...scroll.querySelectorAll('.td-section > .td-rich-content > *, .td-section > .td-prose')].find(block => {
+      const bounds = block.getBoundingClientRect();
+      return bounds.top <= viewportTop && bounds.bottom > viewportTop;
+    }) : undefined;
+    const before = anchor?.getBoundingClientRect();
+    const offset = before ? (viewportTop - before.top) / before.height : 0;
+    fullScreen = !fullScreen;
+    dialog.toggleAttribute('data-fullscreen', fullScreen);
+    const button = $<HTMLButtonElement>('[data-act="fullscreen"]');
+    if (button) {
+      button.setAttribute('aria-label', fullscreenLabel());
+      button.title = fullscreenLabel();
+      button.innerHTML = fullscreenContent();
+    }
+    const after = anchor?.getBoundingClientRect();
+    scroll.scrollTop = after
+      ? scroll.scrollTop + after.top + after.height * offset - scroll.getBoundingClientRect().top
+      : top;
+  }
+
   function setBusy(value: boolean, label = 'กำลังบันทึกข้อมูล…') {
     busy = value;
     descriptionEditor?.setEditable(!value);
+    commentEditor?.setEditable(!value);
     dialog.toggleAttribute('data-saving', value);
     dialog.querySelector('.td-scroll')?.setAttribute('aria-busy', String(value));
     setLoadingNotice(dialog, value ? label : '');
@@ -271,6 +304,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     tab = nextTab;
     details = null;
     commentDraft = '';
+    commentDraftHtml = '';
     selectedImage = null;
     replyId = null;
     authorizedId = null;
@@ -328,7 +362,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     }).join('');
     return `<section class="td-section"><div class="td-section-head"><h3>งานย่อย <small>${children.length}</small></h3>
       ${task.canEdit === false ? '' : action('child', 'เพิ่มงานย่อย', 'plus', 'td-btn-plain')}</div>
-      ${children.length ? `<div class="td-subtasks">${children.map(child => `<button type="button" data-act="open" data-id="${esc(child.id)}"><span>${icon('corner-down-right', 14)}${esc(child.title)}</span>${task.parentId ? '' : statusChip(child.status)}${icon('chevron-right', 14)}</button>`).join('')}</div>
+      ${children.length ? `<div class="td-subtasks">${children.map(child => `<div class="td-subtask-row"><button type="button" data-act="open" data-id="${esc(child.id)}"><span>${icon('corner-down-right', 14)}${esc(child.title)} ${taskCardId(child.id)}</span>${task.parentId ? '' : statusChip(child.status)}${icon('chevron-right', 14)}</button>${copyTaskLinkButton(child.id, 'data-act')}</div>`).join('')}</div>
       ${task.parentId ? '' : `<div class="td-outcomes"><span>สิ้นสุดแล้ว ${endedCount} จาก ${leaves.length} งานระดับสุดท้าย</span>${totals}</div>`}` : '<p class="td-empty-mini">ยังไม่มีงานย่อย</p>'}</section>`;
   }
 
@@ -400,7 +434,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       !compact || task.dueDate ? property('กำหนดส่ง', dueDate(task.dueDate)) : '',
       !task.shared && (!compact || assignees.length) ? `<div class="td-property td-wide"><dt>ผู้รับผิดชอบ</dt><dd class="td-assignee-names">${assignees.length ? assignees.map(person => `<span>${avatar(person)}${esc(person.name)}</span>`).join('') : 'ยังไม่ได้มอบหมาย'}</dd></div>` : '',
     ].join('');
-    return `<div class="td-intro">${badges ? `<div class="td-heading-row">${badges}</div>` : ''}<h2 id="td-title" tabindex="-1">${esc(task.title)}</h2></div>
+    return `<div class="td-intro"><div class="td-heading-row">${taskCardId(task.id)}${badges}</div><h2 id="td-title" tabindex="-1">${esc(task.title)}</h2></div>
       ${cover ? `<a class="td-cover-link" href="${esc(cover)}" target="_blank" rel="noopener noreferrer"><img class="td-cover" src="${esc(cover)}" alt="รูปปกงาน ${esc(task.title)}"></a>` : ''}
       ${compact ? feedbackBlock(details?.reviewFeedback) : workflowPanel()}
       ${meta ? `<dl class="td-meta">${meta}</dl>` : ''}
@@ -420,9 +454,42 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     }).join('');
   }
 
-  function renderActivity() {
+  function destroyCommentEditor() {
+    commentEditor?.destroy();
+    commentEditor = undefined;
+  }
+
+  async function mountCommentEditor(focus: boolean) {
+    const root = $('[data-comment-editor]');
+    if (!root) return;
+    const submit = root.closest('form').querySelector<HTMLButtonElement>('button[type="submit"]');
+    try {
+      const {createDescriptionEditor} = await import('./description-editor');
+      if (!current() || !root.isConnected) return;
+      const content = commentDraftHtml || `<p>${linkedText(commentDraft).replace(/\r?\n/g, '<br>')}</p>`;
+      commentEditor = createDescriptionEditor(root, content, {
+        field: 'comment',
+        onUpdate({html, text}) { commentDraftHtml = html; commentDraft = text; },
+      });
+      if (busy) commentEditor.setEditable(false);
+      else if (focus) commentEditor.focus();
+    } catch {
+      if (!current() || !root.isConnected) return;
+      root.innerHTML = `<textarea id="td-comment" name="body" aria-labelledby="td-comment-label" maxlength="4000" rows="2" placeholder="เขียนความคิดเห็น…">${esc(commentDraft)}</textarea>`;
+      if (focus) root.querySelector('textarea').focus();
+    } finally {
+      if (current() && root.isConnected) {
+        root.removeAttribute('aria-busy');
+        submit.disabled = busy;
+        if (busy) submit.dataset.pending = 'true';
+      }
+    }
+  }
+
+  function renderActivity(focusComment = false) {
     const panel = $('.td-activity-panel');
     if (!panel) return;
+    destroyCommentEditor();
     for (const button of dialog.querySelectorAll<HTMLButtonElement>('[data-act="tab"]')) button.setAttribute('aria-pressed', String(button.dataset.tab === tab));
     if (!details || loadError) {
       panel.innerHTML = loadError ? action('reload-detail', 'โหลดข้อมูลกิจกรรมอีกครั้ง', '', 'td-btn-plain') : contentSkeleton('กำลังโหลดข้อมูลกิจกรรม…', 'list');
@@ -436,16 +503,18 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     panel.innerHTML = `<div class="td-comments">${details.comments.length ? threadHtml(details.comments, taskId,ctx.getState().people,task.canEdit !== false) : '<p class="td-empty-mini">ยังไม่มีความคิดเห็น</p>'}</div>
       ${task.canEdit === false ? '' : `<form class="td-compose" data-form="comment">
         ${target ? `<div class="td-reply-to">ตอบกลับ ${esc(target.authorName)} ${action('cancel-reply', 'ยกเลิก', '', 'td-btn-plain')}</div>` : ''}
-        <label class="td-sr" for="td-comment">ความคิดเห็น</label><textarea id="td-comment" name="body" maxlength="4000" rows="2" placeholder="เขียนความคิดเห็น…">${esc(commentDraft)}</textarea>
+        <span class="td-sr" id="td-comment-label">ความคิดเห็น</span>
+        <div class="td-description-editor td-comment-editor" data-comment-editor aria-busy="true">${contentSkeleton('กำลังเตรียมตัวแก้ไขความคิดเห็น…', 'form')}</div>
         <div class="td-compose-actions">
           ${action('attach-image', 'แนบรูป', 'plus', 'td-btn-secondary', 'aria-describedby="td-image-help"')}
           <input name="image" type="file" accept="${imageTypes.join(',')}" hidden>
-          <button type="submit" class="td-btn td-btn-primary">${icon('send', 14)} <span>ส่งความคิดเห็น</span></button>
+          <button type="submit" class="td-btn td-btn-primary" disabled>${icon('send', 14)} <span>ส่งความคิดเห็น</span></button>
         </div>
         <small id="td-image-help">JPG, PNG, GIF หรือ WebP · ไม่เกิน 20 MB · ระบบปรับขนาดรูปเล็กให้ · ผู้ที่มีลิงก์รูปเปิดดูได้</small>
         <div class="td-image-selection" aria-live="polite"></div>
       </form>`}`;
     showSelectedImage();
+    void mountCommentEditor(focusComment);
   }
 
   function showSelectedImage() {
@@ -522,6 +591,8 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
 
   function render() {
     destroyDescriptionEditor();
+    destroyCommentEditor();
+    dialog.toggleAttribute('data-fullscreen', fullScreen && mode !== 'delete');
     const state = ctx.getState();
     if (protectedId() && authorizedId !== protectedId()) {
       dialog.dataset.mode = 'loading';
@@ -540,7 +611,9 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const isDelete = mode === 'delete';
     dialog.dataset.mode = mode;
     dialog.toggleAttribute('data-subtask', Boolean(task.parentId));
-    dialog.innerHTML = `<header class="td-top">${trail(state)}<button type="button" class="td-icon-btn" data-act="close" aria-label="ปิดหน้าต่าง">${icon('x', 19)}</button></header>
+    dialog.innerHTML = `<header class="td-top">${trail(state)}
+      <div class="td-window-actions">${isDetail ? copyTaskLinkButton(task.id, 'data-act') : ''}${isDelete ? '' : `<button type="button" class="td-icon-btn td-fullscreen-btn" data-act="fullscreen" aria-label="${fullscreenLabel()}" title="${fullscreenLabel()}">${fullscreenContent()}</button>`}
+      <button type="button" class="td-icon-btn" data-act="close" aria-label="ปิดหน้าต่าง">${icon('x', 19)}</button></div></header>
       <div class="td-scroll">${action('reload', 'โหลดข้อมูลล่าสุด', null, 'td-btn-secondary td-reload', 'hidden')}${isDetail ? detailBody(state) : isDelete ? `<h2 id="td-title" tabindex="-1">ย้ายงานเข้าถังขยะ?</h2><p class="td-delete-note">งาน “${esc(task.title)}” และงานย่อย ${taskFamily(task, state.tasks).descendantCount} งาน รวมถึงความคิดเห็นและประวัติของงานเหล่านี้ จะถูกย้ายไปพร้อมกัน คุณกู้คืนได้จากถังขยะภายในเวลาที่กำหนด</p>` : editBody(state)}</div>
       <footer class="td-footer">${isDetail ? `${task.canDelete === false ? '' : action('delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger-plain')}<div class="td-push"></div>${task.canShare ? action('share', task.projectId ? 'แชร์โปรเจกต์' : 'แชร์งาน', 'user-plus', 'td-btn-secondary') : ''}${task.canEdit === false ? '' : action('edit', 'แก้ไขงาน', 'pencil', 'td-btn-primary')}` : `${action('cancel', 'ยกเลิก', '', 'td-btn-secondary')} ${isDelete ? action('confirm-delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger') : `<button type="submit" form="td-edit-form" class="td-btn td-btn-primary">${icon(mode === 'create' ? 'plus' : 'check', 16)} ${mode === 'create' ? (task.parentId ? 'สร้างงานย่อย' : 'สร้างงาน') : 'บันทึก'}</button>`}`}</footer>`;
     if (isDetail) renderActivity();
@@ -573,6 +646,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     ++loadEpoch;
     taskId = savedId;
     mode = 'cover-retry';
+    dialog.removeAttribute('data-fullscreen');
     retryEditor = editor;
     dialog.dataset.mode = mode;
     dialog.innerHTML = `<div class="td-scroll"><h2 id="td-title" tabindex="-1">บันทึกงานแล้ว</h2>
@@ -599,18 +673,24 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   dialog.addEventListener('cancel', event => {
     event.preventDefault();
     if (busy) return;
+    if (dialog.hasAttribute('data-fullscreen')) {
+      toggleFullscreen();
+      $('[data-act="fullscreen"]')?.focus({preventScroll: true});
+      return;
+    }
     if (mode === 'detail') dismiss(); else cancel();
   });
   dialog.addEventListener('close', () => {
     closeShares?.();
     destroyDescriptionEditor();
+    destroyCommentEditor();
     loadEpoch++;
     if (activeDialog === dialog) { activeDialog = null; checkOpenTaskAccess = null; }
     dialog.remove();
   }, { once: true });
   dialog.addEventListener('input', event => {
     const input = event.target as HTMLInputElement | HTMLTextAreaElement;
-    if (input.name === 'body') commentDraft = input.value;
+    if (input.name === 'body') { commentDraft = input.value; commentDraftHtml = ''; }
     if (input.name === 'title') input.setCustomValidity('');
     if (['startDate', 'dueDate'].includes(input.name)) {
       const startDate = input.form.elements.namedItem('startDate') as HTMLInputElement;
@@ -657,6 +737,8 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     if (!button || busy) return;
     switch (button.dataset.act) {
       case 'close': dismiss(); break;
+      case 'fullscreen': toggleFullscreen(); break;
+      case 'copy-task-link': await copyTaskLink(button.dataset.id, ctx.notify); break;
       case 'remove-checklist': await saveChecklist({action:'remove',itemId:button.dataset.id}); break;
       case 'cancel': cancel(); break;
       case 'finish-cover':
@@ -681,7 +763,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         $('[data-act="attach-image"]').focus();
         break;
       case 'reply':
-      case 'cancel-reply': replyId = button.dataset.id || null; renderActivity(); $('#td-comment')?.focus(); break;
+      case 'cancel-reply': replyId = button.dataset.id || null; renderActivity(true); break;
       case 'reload-detail':
         if (authorizedId !== protectedId()) { await loadDetail(); break; }
         setBusy(true, 'กำลังโหลดรายละเอียดงาน…');
@@ -750,8 +832,11 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       return;
     }
     if (form.dataset.form === 'comment') {
-      const body = String(data.get('body') || '').trim();
-      if (!body && !selectedImage) { $('#td-comment')?.focus(); ctx.notify('กรุณาเขียนความคิดเห็นหรือแนบรูปก่อนส่ง'); return; }
+      if (form.querySelector('[data-comment-editor][aria-busy="true"]')) return;
+      const rich = commentEditor?.content();
+      const body = (rich?.text ?? String(data.get('body') || '')).trim();
+      const bodyHtml = rich && !rich.empty ? rich.html : undefined;
+      if (!body && !bodyHtml && !selectedImage) { $('#td-comment')?.focus(); ctx.notify('กรุณาเขียนความคิดเห็นหรือแนบรูปก่อนส่ง'); return; }
       setBusy(true, selectedImage ? 'กำลังส่งรูป…' : 'กำลังส่งความคิดเห็น…');
       try {
         if (selectedImage) {
@@ -759,13 +844,14 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
           if (error) { ctx.notify(error); return; }
           if (!current()) return;
           data.set('body', body);
+          if (bodyHtml) data.set('bodyHtml', bodyHtml);
           data.set('image', selectedImage);
           if (replyId) data.set('parentId', replyId);
           await api(`${endpoint()}/comments`, 'POST', data);
         } else {
-          await api(`${endpoint()}/comments`, 'POST', { body, parentId: replyId });
+          await api(`${endpoint()}/comments`, 'POST', { body, ...(bodyHtml ? {bodyHtml} : {}), parentId: replyId });
         }
-        commentDraft = ''; replyId = null;
+        commentDraft = ''; commentDraftHtml = ''; replyId = null;
         selectedImage = null;
         await synchronizeAfterSave(() => { ctx.notify('ส่งความคิดเห็นแล้ว'); });
         if (current()) await loadDetail();

@@ -1,0 +1,88 @@
+/* Adapted from the Attune Thermal and Tideform Outline treatments in
+ * ThreeUI Community RectangleButtons, Copyright (c) 2026 Meng To (MIT).
+ * Source: https://github.com/MengTo/threeui/blob/68802d5428071ada5c20db8094b1649e6bb770ed/src/shaders/rectangle-buttons/RectangleButtons.tsx
+ * See threeui-LICENSE.txt.
+ */
+:root {
+  --surface-highlight: light-dark(#ffffffc0, #ffffff17);
+  --surface-reflection: linear-gradient(180deg, light-dark(#ffffff70, #ffffff0a), transparent 58%);
+  --surface-elevation: 0 2px 4px #1224410a, 0 9px 24px #12244114;
+  --control-edge: inset 0 1px rgba(255, 255, 255, .26);
+  --control-glow: 0 4px 12px color-mix(in srgb, var(--accent) 23%, transparent);
+  --control-ease: .18s ease;
+}
+
+:is(.app-dialog, .td-dialog:not([data-fullscreen]), .mt-dropdown-menu, .mt-date-popup, .auth-card) {
+  background-image: var(--surface-reflection);
+  box-shadow: inset 0 1px var(--surface-highlight), 0 17px 48px #10243f33, 0 4px 12px #10243f1a;
+}
+
+:is(.shell .topbar, .shell .sidebar, .shell .project-heading, .shell .utility-list, .td-top, .td-footer, .td-rich-toolbar) {
+  background-image: var(--surface-reflection);
+}
+
+:is(.mt-view .mt-card, .shared-task-entry, .td-subtasks, .td-checklist, .td-comment, .entity-image-editor) {
+  background-image: var(--surface-reflection);
+}
+
+.mt-view .mt-card:is(.mt-list-card, .mt-board-card) {
+  border-radius: 12px;
+  box-shadow: inset 0 1px var(--surface-highlight), var(--surface-elevation);
+  transition: border-color var(--control-ease), box-shadow var(--control-ease), transform var(--control-ease);
+}
+
+.mt-view .mt-card.mt-list-card {
+  background-image: var(--surface-reflection), radial-gradient(ellipse at 100% 0%, var(--card-tint), transparent 70%);
+}
+
+.mt-view .mt-card:is(.mt-list-card, .mt-board-card):is(:hover, :focus-within) {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  box-shadow: inset 0 1px var(--surface-highlight), 0 9px 25px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.mt-view .mt-card.mt-list-card:hover { border-top-color: var(--status-color); }
+
+.mt-card-id {
+  display: inline-block;
+  padding: 2px 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent-soft) 63%, var(--surface));
+  color: var(--accent-strong);
+  width: fit-content;
+}
+
+.mt-board-reference { background: color-mix(in srgb, var(--surface-2) 50%, var(--surface)); }
+.mt-copy-task-link, .td-window-actions .td-fullscreen-btn { border-radius: 7px; }
+.td-window-actions .td-fullscreen-btn:hover { color: var(--accent-strong); }
+.td-comment-content { margin-block-start: 4px; }
+.td-comment-editor .tiptap { min-height: 100px; max-height: min(44dvh, 330px); }
+
+:is(.primary, .td-btn-primary) {
+  background-image: linear-gradient(180deg, #ffffff24, #0000000c);
+  box-shadow: var(--control-edge), var(--control-glow);
+  transition: filter var(--control-ease), transform var(--control-ease), box-shadow var(--control-ease);
+}
+
+:is(.primary, .td-btn-primary):hover:not(:disabled) { filter: brightness(1.05); }
+:is(.primary, .td-btn-primary):active:not(:disabled) { transform: translateY(1px); }
+
+:is(.secondary, .td-btn-secondary, .mt-dropdown-trigger, .mt-date-trigger, .entity-file-picker, .entity-file-button,
+    .entity-file-clear, .td-description-editor) {
+  background-image: var(--surface-reflection);
+  box-shadow: inset 0 1px var(--surface-highlight);
+  transition: border-color var(--control-ease), background-color var(--control-ease), color var(--control-ease);
+}
+
+:is(input[type="text"], input[type="email"], input[type="password"], input[type="date"], textarea, select,
+    input[type="checkbox"]) {
+  box-shadow: var(--control-edge);
+}
+
+:is(.mt-dropdown-menu, .mt-date-popup) [aria-selected="true"] button,
+.mt-dropdown-menu [role="option"][aria-selected="true"] { box-shadow: var(--control-edge); }
+
+@media (prefers-reduced-motion: reduce) {
+  .mt-view .mt-card:is(.mt-board-card, .mt-list-card),
+  :is(.primary, .td-btn-primary, .secondary, .td-btn-secondary, .mt-dropdown-trigger, .mt-date-trigger,
+      .entity-file-picker, .entity-file-button, .entity-file-clear, .td-description-editor) { transition: none; }
+  :is(.primary, .td-btn-primary):active:not(:disabled) { transform: none; }
+}

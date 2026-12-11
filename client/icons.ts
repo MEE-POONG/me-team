@@ -1,5 +1,7 @@
 // Lucide icons. See lucide-LICENSE.txt.
 export const paths = {
+  "maximize": "<path d='M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3'/>",
+  "minimize": "<path d='M8 3v3a2 2 0 0 1-2 2H3m13-5v3a2 2 0 0 0 2 2h3M3 16h3a2 2 0 0 1 2 2v3m13-5h-3a2 2 0 0 0-2 2v3'/>",
   "trash-2": "<path d='M3 6h18M9 6V4h6v2M6 6l1 14h10l1-14M10 10v6m4-6v6'/>",
   "history": "<path d='M3 12a9 9 0 1 0 2.6-6.4L3 8M3 3v5h5m4-1v5l3 2'/>",
   "activity": "<path d=\"M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2\"/>",

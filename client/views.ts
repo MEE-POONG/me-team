@@ -1,3 +1,4 @@
+import { copyTaskLink, copyTaskLinkButton, taskCardId } from './task-links';
 import { avatar, dateLabel, esc, icon, priorityLabel, projectColor, terminal, todayKey } from './ui';
 import { entityImageSrc } from './entity-image';
 import type { Person, Project, Task, Workspace } from './types';
@@ -164,7 +165,7 @@ function emptyList() {
 function taskName(task: Task, env: ViewEnv) {
   const id = esc(task.id), title = esc(task.title);
   const projectLabel = env.showProject ? projectTag(task, env) : '';
-  return `<div class="mt-name-stack"><div class="mt-title-line"><button type="button" class="mt-title-button" data-action="open" data-id="${id}" title="${title}">${title}</button>${task.blocked ? '<span class="mt-blocked" title="ติดปัญหา" aria-label="ติดปัญหา">!</span>' : ''}${task.commentCount > 0 ? `<span class="mt-comment-count">${icon('message-square', 12)} ${Number(task.commentCount)}</span>` : ''}</div>${workspaceRef(task, env)}${projectLabel ? `<span class="mt-mobile-meta">${projectLabel}</span>` : ''}</div>`;
+  return `<div class="mt-name-stack">${taskCardId(task.id)}<div class="mt-title-line"><button type="button" class="mt-title-button" data-action="open" data-id="${id}" title="${title}">${title}</button>${task.blocked ? '<span class="mt-blocked" title="ติดปัญหา" aria-label="ติดปัญหา">!</span>' : ''}${task.commentCount > 0 ? `<span class="mt-comment-count">${icon('message-square', 12)} ${Number(task.commentCount)}</span>` : ''}</div>${workspaceRef(task, env)}${projectLabel ? `<span class="mt-mobile-meta">${projectLabel}</span>` : ''}</div>`;
 }
 function listRow(task: Task, env: ViewEnv) {
   const id = esc(task.id);
@@ -175,7 +176,7 @@ function listRow(task: Task, env: ViewEnv) {
   </tr>`;
 }
 function taskActions(task: Task, env: ViewEnv) {
-  const buttons: string[] = [];
+  const buttons = [copyTaskLinkButton(task.id)];
   if (env.onMoveToProject && !task.parentId && !task.shared && task.canEdit !== false) {
     const label = esc('ย้ายงานเข้าโปรเจกต์ · '+task.title);
     buttons.push(`<button type="button" class="mt-icon-button mt-folder-action" data-action="move-to-project" data-id="${esc(task.id)}" aria-label="${label}" title="${label}">${icon('layers',15)}</button>`);
@@ -188,7 +189,7 @@ function taskActions(task: Task, env: ViewEnv) {
     const label = esc('ย้ายงานเข้าถังขยะ · '+task.title);
     buttons.push(`<button type="button" class="mt-icon-button mt-folder-action mt-delete-action" data-action="delete-task" data-id="${esc(task.id)}" aria-label="${label}" title="${label}">${icon('trash-2',15)}</button>`);
   }
-  return buttons.length ? `<div class="mt-card-actions">${buttons.join('')}</div>` : '';
+  return `<div class="mt-card-actions">${buttons.join('')}</div>`;
 }
 function checklistProgress(task:Task) {
   const progress = task.checklistProgress;
@@ -335,6 +336,7 @@ function boardCard(task: Task, env: ViewEnv) {
       ${checklistProgress(task)}
       <span class="mt-card-foot">${avatars(task, env)}${task.dueDate ? `<span>${icon('calendar', 13)}${due(task, env)}</span>` : ''}</span>
     </button>
+    <div class="mt-board-reference">${taskCardId(task.id)}${copyTaskLinkButton(task.id)}</div>
     ${canPlace && env.taskBoard && env.onMoveBoardCard && env.visibleBoardIds.length > 1 ? `<button type="button" class="mt-icon-button mt-board-move" data-action="move-board-card" data-id="${id}" aria-label="ย้ายงานไปคอลัมน์อื่น · ${title}" title="ย้ายไปคอลัมน์อื่น">${icon('arrow-left-right', 15)}</button>` : ''}
     ${canPlace && env.taskBoard ? `<span class="mt-touch-grip" data-touch-drag="${id}" title="ลากเพื่อย้ายงาน">${icon('grip-vertical',19)}</span>` : ''}
   </article>`;
@@ -449,6 +451,7 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
     event.stopPropagation();
     switch (action) {
       case 'open': ctx.onOpen(id); return;
+      case 'copy-task-link': void copyTaskLink(id, ctx.notify); return;
       case 'move-to-folder': ctx.onMoveToFolder?.(id); return;
       case 'move-to-project': ctx.onMoveToProject?.(id); return;
       case 'delete-task': ctx.onDeleteTask?.(id); return;

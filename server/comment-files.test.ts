@@ -63,10 +63,11 @@ test('private comment images follow task access, trash, and transaction outcomes
       assert.equal(response.status,status,JSON.stringify(result));
       return result;
     }
-    function upload(taskId:string, parentId?:string) {
+    function upload(taskId:string, parentId?:string, bodyHtml?:string) {
       const data = new FormData();
       data.set('image',new Blob([bytes],{type:'image/png'}),'ภาพทดสอบ.png');
       data.set('body','');
+      if (bodyHtml) data.set('bodyHtml',bodyHtml);
       if (parentId) data.set('parentId',parentId);
       return send('/api/tasks/' + taskId + '/comments','POST',data);
     }
@@ -86,13 +87,14 @@ test('private comment images follow task access, trash, and transaction outcomes
   const invitation = await owner.json('/api/workspaces/' + group.id + '/invites','POST');
   await member.json('/api/join','POST',{token:invitation.token});
 
-  const response = await member.upload(task.id);
+  const response = await member.upload(task.id, undefined, '<p><strong>คำอธิบายรูป</strong></p>');
   assert.equal(response.status,201);
   const {id:commentId} = await response.json();
   const detail = await owner.json(route);
   assert.equal(detail.comments.length,1);
   assert.deepEqual(detail.comments[0].image,{name:'ภาพทดสอบ.png',url:route + '/comments/' + commentId + '/image'});
-  assert.equal(detail.comments[0].body,'');
+  assert.equal(detail.comments[0].body,'คำอธิบายรูป');
+  assert.equal(detail.comments[0].bodyHtml,'<p><strong>คำอธิบายรูป</strong></p>');
   const image = detail.comments[0].image.url;
   const download = await owner.send(image,'GET');
   assert.equal(download.status,200);

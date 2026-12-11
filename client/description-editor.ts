@@ -23,11 +23,23 @@ const languages = [
   ['css', 'CSS'], ['bash', 'Shell'], ['java', 'Java'], ['go', 'Go'],
 ] as const;
 
-export function createDescriptionEditor(root: HTMLElement, content: string) {
+function editorContent(editor: Editor) {
+  return {html: editor.getHTML(), text: editor.getText({blockSeparator: '\n'}), empty: editor.isEmpty};
+}
+
+export function createDescriptionEditor(root: HTMLElement, content: string, {
+  field = 'description', onUpdate,
+}: {
+  field?: 'description' | 'comment';
+  onUpdate?: (content: ReturnType<typeof editorContent>) => void;
+} = {}) {
+  const isComment = field === 'comment';
+  const groupLabel = isComment ? 'จัดรูปแบบความคิดเห็น' : 'จัดรูปแบบรายละเอียด';
+  const placeholder = isComment ? 'เขียนความคิดเห็น…' : 'เพิ่มรายละเอียดของงาน';
   const tools = toolGroups.flat();
   const toolMarkup = toolGroups.map(group => `<div class="td-rich-tools">${group.map(({name,label,glyph,toggle}) =>
     `<button type="button" data-rich-format="${name}" aria-label="${label}" title="${label}"${toggle ? ' aria-pressed="false"' : ''}>${glyph}</button>`).join('')}</div>`);
-  root.innerHTML = `<div class="td-rich-toolbar" role="group" aria-label="จัดรูปแบบรายละเอียด">
+  root.innerHTML = `<div class="td-rich-toolbar" role="group" aria-label="${groupLabel}">
       ${dropdown('heading', 'รูปแบบย่อหน้า', [[0, 'ย่อหน้า'], ...headingLevels.map(level => [level, `หัวข้อ ${level}`] as const)])}
       ${toolMarkup[0]}
       <div class="td-rich-tools">
@@ -175,9 +187,9 @@ export function createDescriptionEditor(root: HTMLElement, content: string) {
     ],
     editorProps: {
       attributes: {
-        id: 'td-description', class: 'td-rich-content', role: 'textbox', 'aria-multiline': 'true',
-        'aria-labelledby': 'td-description-label', 'aria-placeholder': 'เพิ่มรายละเอียดของงาน',
-        'data-placeholder': 'เพิ่มรายละเอียดของงาน',
+        id: `td-${field}`, class: 'td-rich-content', role: 'textbox', 'aria-multiline': 'true',
+        'aria-labelledby': `td-${field}-label`, 'aria-placeholder': placeholder,
+        'data-placeholder': placeholder,
       },
       handleKeyDown(_view, event) {
         if (!slash || event.isComposing) return false;
@@ -195,6 +207,7 @@ export function createDescriptionEditor(root: HTMLElement, content: string) {
       },
     },
     onTransaction: ({editor}) => sync(editor),
+    onUpdate: ({editor}) => onUpdate?.(editorContent(editor)),
   });
 
   const initialHtml = editor.getHTML();
@@ -251,6 +264,8 @@ export function createDescriptionEditor(root: HTMLElement, content: string) {
   }
 
   return {
+    content: () => editorContent(editor),
+    focus: () => editor.commands.focus(),
     changedHtml() {
       const html = editor.getHTML();
       return html === initialHtml ? undefined : html;

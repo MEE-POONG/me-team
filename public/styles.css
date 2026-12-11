@@ -461,7 +461,26 @@ h1,h2,h3,h4,p{margin:0}
 .entity-image-editor{min-width:0;margin:12px 0;padding:11px 13px;border:1px solid var(--line);border-radius:8px}
 .entity-image-editor legend{padding-inline:4px;font-size:13px;font-weight:600}
 .entity-image-editor .field{margin:0 0 5px}
-.entity-image-editor input[type=file]{font-size:13px}
+.entity-file-field { display: flex; align-items: flex-end; gap: 6px; margin-bottom: 5px; }
+.entity-file-field .field { flex: 1; min-width: 0; margin: 0; }
+.entity-file-picker {
+  position: relative; display: flex; align-items: center; min-height: 42px;
+  padding: 4px; gap: 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface);
+}
+.entity-file-picker input[data-image-file] { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.entity-file-picker:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.entity-file-picker:has(input:invalid) { border-color: #bb4848; }
+.entity-file-picker:has(input:disabled) { opacity: .58; }
+.entity-file-picker input:disabled { cursor: default; }
+.entity-file-button {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 9px; flex: none;
+  border-radius: 6px; color: var(--accent-strong); background: var(--accent-soft); font-size: 13px; font-weight: 650;
+}
+.entity-file-picker:hover:has(input:not(:disabled)) .entity-file-button { background: color-mix(in srgb, var(--accent-soft) 80%, var(--accent)); }
+.entity-file-name { min-width: 0; padding-inline-end: 5px; color: var(--muted); font-size: 13px; font-weight: 400; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.entity-file-clear { display: grid; place-items: center; width: 40px; height: 42px; border: 1px solid var(--line); border-radius: 8px; color: var(--muted); flex: none; }
+.entity-file-clear:hover { background: var(--surface-2); color: var(--text); }
+.entity-file-clear[hidden] { display: none; }
 .entity-image-editor small{display:block;color:var(--muted);font-size:12px;line-height:1.55}
 .image-choice{margin:0 0 8px}.image-choice[hidden]{display:none}.image-choice figcaption{font-size:13px;margin-bottom:4px}
 .entity-image-preview{display:block;max-width:100%;max-height:112px;border-radius:6px;margin:0 0 8px;object-fit:contain}

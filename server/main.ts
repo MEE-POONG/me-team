@@ -247,7 +247,7 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       if (method === 'POST' && comments && /^multipart\/form-data\b/i.test(req.headers['content-type'] ?? '')) {
         return json(res, 201, await attachImage(store, req, comments[1], service));
       }
-      const body = method === 'GET' ? {} : await readJson(req);
+      const body = method === 'GET' ? {} : await readJson(req, method === 'POST' && comments ? 256 * 1024 : undefined);
       const projectMcp = projectMcpPath.exec(path);
       if (projectMcp) {
         const [, projectId, tokenId] = projectMcp;
