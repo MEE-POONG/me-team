@@ -14,6 +14,7 @@ import { projectManagementAccess } from './project-permissions.ts';
 import { setTaskFolder } from './task-folders.ts';
 import { requireJoinedProjectSlot, requireProjectSlot } from './project-quota.ts';
 import { updateProjectActivity } from './project-activity.ts';
+import { allocateTaskKeys } from './task-keys.ts';
 import { recordTaskActivity } from './notifications.ts';
 import { attachmentPath, type Attachment } from '../shared/attachments.ts';
 import { canCreateWorkspaceProject } from '../shared/workspace-permissions.ts';
@@ -433,7 +434,8 @@ export async function createTask(s:Store, actorId:string, input:Input, options:{
     throw new ApiError(400,'ไม่พบคอลัมน์ของงานแม่');
   }
   const id = randomUUID();
-  await rows(s,'tasks').insertOne({_id:id,id,seq:seq(),workspaceId,projectId,parentId:parent?.id ?? null,creatorId:actorId,...fields,
+  const [taskKey] = await allocateTaskKeys(s,project && {id:project.id,name:project.name},1);
+  await rows(s,'tasks').insertOne({_id:id,id,taskKey,seq:seq(),workspaceId,projectId,parentId:parent?.id ?? null,creatorId:actorId,...fields,
     manualStatus:fields.status,workflow:plan.workflow,requiresTest:Number(plan.requiresTest),version:1,
     deletedBatch:null,deletedRoot:null,deletedAt:null,expiresAt:null,
     ...(boardColumn === undefined ? {} : {boardPlacement:{column:boardColumn}})},opt(s));
@@ -940,7 +942,7 @@ export async function taskDetails(s:Store, actorId:string, taskId:string) {
     return {id,authorName,body,createdAt,reviewFeedback:feedback,changes:byEvent.get(id) ?? []};
   });
   return {comments,history,reviewFeedback,checklist:task.checklist ?? [],attachments:taskFiles,
-    description:task.description ?? '',descriptionHtml:task.descriptionHtml ?? null,version:task.version};
+    taskKey:task.taskKey,description:task.description ?? '',descriptionHtml:task.descriptionHtml ?? null,version:task.version};
 }
 
 export async function undoField(s:Store, actorId:string, id:string, {version,historyId,field}:Input) {

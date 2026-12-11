@@ -2,8 +2,9 @@ import { taskLinkPath } from '../shared/routes';
 import { showNotice } from './notice';
 import { esc, icon } from './ui';
 
-export function taskCardId(id: string) {
-  return `<span class="mt-card-id" title="ID ${esc(id)}">#${esc(id.slice(0, 8).toUpperCase())}</span>`;
+export function taskCardId(id: string, taskKey?: string) {
+  const label = taskKey ?? `#${id.slice(0, 8).toUpperCase()}`;
+  return `<span class="mt-card-id" title="รหัสการ์ด ${esc(label)}">${esc(label)}</span>`;
 }
 
 export function copyTaskLinkButton(id: string, action: 'data-action' | 'data-act' = 'data-action') {

@@ -1,5 +1,6 @@
 import { MongoClient, type ClientSession, type Db, type Collection, type IndexDescription } from 'mongodb';
 import { notificationRetentionSeconds } from '../shared/notifications.ts';
+import { backfillTaskKeys, initializeTaskKeys } from './task-keys.ts';
 
 export type Store = {db:Db, session?:ClientSession};
 export const rows = (store:Store,name:string):Collection<any> => store.db.collection<any>(name);
@@ -30,7 +31,9 @@ const indexes:Record<string,IndexDescription[]> = {
   project_shares:[{key:{projectId:1,email:1},unique:true},{key:{userId:1,workspaceId:1,projectId:1}},
     {key:{workspaceId:1}},{key:{tokenDigest:1},unique:true,sparse:true},{key:{targetUserId:1,expiresAt:1}}],
   task_invite_codes:[{key:{taskId:1}},{key:{tokenDigest:1},unique:true},{key:{expiresAt:1},expireAfterSeconds:0}],
+  task_key_sequences:[],
   tasks:[{key:{workspaceId:1}},{key:{parentId:1}},{key:{deletedBatch:1}},
+    {key:{taskKey:1},unique:true,partialFilterExpression:{taskKey:{$type:'string'}}},
     {key:{projectId:1,deletedBatch:1,status:1}}],
   assignments:[{key:{taskId:1,userId:1},unique:true},{key:{userId:1}}],
   task_folders:[{key:{userId:1,seq:-1}}],
@@ -103,6 +106,8 @@ export async function openMongo(uri:string) {
         await rows(store,'projects').updateOne({_id:project._id,workspaceId,memberIds:{$exists:false}},{$set:{memberIds:members}},options);
       });
     }
+    await initializeTaskKeys({db});
+    await backfillTaskKeys({db});
     return {db,client};
   } catch (error) {
     await client.close();

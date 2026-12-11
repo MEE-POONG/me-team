@@ -16,6 +16,7 @@ import { createWorkspace, createProject, createTask, deleteTask, editTask, getTa
 import { projectQuota, teamProjectQuota } from './project-quota.ts';
 import type { TaskShareMail } from './task-invitations.ts';
 import { accessibleMcpProject } from './mcp-tools.ts';
+import { backfillTaskKeys } from './task-keys.ts';
 
 async function fixture(t, getShareMail?:()=>TaskShareMail | null) {
   const store = await testStore(t);
@@ -115,6 +116,41 @@ test('project summaries respect membership, revalidate card updates and isolate 
   assert.equal((await conditional()).status,404);
   await member.call('GET',`tasks/${task}`,undefined,404);
   assert.ok(!(await member.state()).tasks.some(item => item.id === task));
+});
+
+test('card keys are stable across retries, project moves and legacy backfill', async t => {
+  const client = await fixture(t);
+  const owner = client();
+  const actor = await owner.register('card-keys@example.test');
+  const {id:workspaceId} = (await owner.state()).workspaces[0];
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'me-team'},201);
+  const {id:otherProject} = await owner.call('POST','projects',{workspaceId,name:'Me Team'},201);
+  const legacy = {id:'legacy-card',_id:'legacy-card',workspaceId,projectId,parentId:null,title:'งานเดิม',
+    creatorId:actor.id,seq:1,version:1,status:'todo',manualStatus:'todo',workflow:'normal',requiresTest:0,deletedBatch:null};
+  await rows(owner.store,'tasks').insertOne(legacy);
+  await backfillTaskKeys(owner.store);
+  await backfillTaskKeys(owner.store);
+  assert.equal((await owner.call('GET','tasks/legacy-card')).taskKey,'METEAM-1');
+
+  const [main, sibling] = await Promise.all([
+    owner.call('POST','tasks',{workspaceId,projectId,title:'งานใหม่'},201),
+    owner.call('POST','tasks',{workspaceId,projectId,title:'งานพร้อมกัน'},201),
+  ]);
+  const {id:subtask} = await owner.call('POST','tasks',{workspaceId,parentId:main.id,title:'งานย่อย'},201);
+  const {id:outside} = await owner.call('POST','tasks',{workspaceId,projectId:otherProject,title:'โปรเจกต์ชื่อซ้ำ'},201);
+  const {id:standalone} = await owner.call('POST','tasks',{workspaceId,title:'งานนอกโปรเจกต์'},201);
+  assert.equal((await owner.call('GET',`tasks/${outside}`)).taskKey,'METEAM2-1');
+  assert.equal((await owner.call('GET',`tasks/${standalone}`)).taskKey,'MT-1');
+
+  const scoped = await owner.call('GET',`state?view=summary&projectId=${projectId}`);
+  const keys = new Map(scoped.tasks.map(task => [task.id,task.taskKey]));
+  assert.deepEqual([...keys.values()].sort(),['METEAM-1','METEAM-2','METEAM-3','METEAM-4']);
+  assert.equal(keys.get(subtask),'METEAM-4');
+  assert.ok(keys.has(sibling.id));
+  const version = scoped.tasks.find(task => task.id === main.id).version;
+  await owner.call('PATCH',`tasks/${main.id}`,{projectId:otherProject,version});
+  assert.equal((await owner.call('GET',`tasks/${main.id}`)).taskKey,keys.get(main.id));
+  assert.equal((await owner.call('GET',`tasks/${subtask}`)).taskKey,'METEAM-4');
 });
 
 test('team consent, independent collaboration responsibilities, and scope are enforced through normal API routes', async t => {

@@ -396,7 +396,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     }).join('');
     return `<section class="td-section"><div class="td-section-head"><h3>งานย่อย <small>${children.length}</small></h3>
       ${task.canEdit === false || task.canManageStructure === false ? '' : action('child', 'เพิ่มงานย่อย', 'plus', 'td-btn-plain')}</div>
-      ${children.length ? `<div class="td-subtasks">${children.map(child => `<div class="td-subtask-row"><button type="button" data-act="open" data-id="${esc(child.id)}"><span>${icon('corner-down-right', 14)}${esc(child.title)} ${taskCardId(child.id)}</span>${task.parentId ? '' : statusChip(child.status)}${icon('chevron-right', 14)}</button>${copyTaskLinkButton(child.id, 'data-act')}</div>`).join('')}</div>
+      ${children.length ? `<div class="td-subtasks">${children.map(child => `<div class="td-subtask-row"><button type="button" data-act="open" data-id="${esc(child.id)}"><span>${icon('corner-down-right', 14)}${esc(child.title)} ${taskCardId(child.id,child.taskKey)}</span>${task.parentId ? '' : statusChip(child.status)}${icon('chevron-right', 14)}</button>${copyTaskLinkButton(child.id, 'data-act')}</div>`).join('')}</div>
       ${task.parentId ? '' : `<div class="td-outcomes"><span>สิ้นสุดแล้ว ${endedCount} จาก ${leaves.length} งานระดับสุดท้าย</span>${totals}</div>`}` : '<p class="td-empty-mini">ยังไม่มีงานย่อย</p>'}</section>`;
   }
 
@@ -536,7 +536,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       editable || !compact || task.blocked ? property('ป้ายติดปัญหา', taskFieldSlot('blocked', task.blocked ? `<span class="td-blocked">${icon('flag', 13)}ติดปัญหา</span>` : 'ไม่มีป้าย')) : '',
       (!task.shared && (editable || !compact || assignees.length)) || (task.shared && task.assigneeIds.includes(state.user.id)) ? `<div class="td-property td-wide"><dt>ผู้รับผิดชอบ</dt><dd>${taskFieldSlot('assigneeIds', task.shared ? 'คุณ' : assignees.length ? `<div class="td-assignee-names">${assignees.map(person => `<span>${avatar(person)}${esc(person.name)}</span>`).join('')}</div>` : 'ยังไม่ได้มอบหมาย')}</dd></div>` : '',
     ].join('');
-    return `<div class="td-intro"><div class="td-heading-row">${taskCardId(task.id)}${badges}</div>${taskFieldSlot('title', esc(task.title))}</div>
+    return `<div class="td-intro"><div class="td-heading-row">${taskCardId(task.id,task.taskKey)}${badges}</div>${taskFieldSlot('title', esc(task.title))}</div>
       ${compact ? feedbackBlock(details?.reviewFeedback) : workflowPanel()}
       ${meta ? `<dl class="td-meta">${meta}</dl>` : ''}`;
   }

@@ -396,6 +396,7 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     <button type="button" class="secondary task-board-back" data-action="back-task-board">${icon('arrow-left', 15)}${back}</button>
     <header class="project-heading task-board-heading">
       <div class="task-board-identity"><span class="task-board-symbol" aria-hidden="true">${icon('columns-3', 22)}</span><div>
+        ${taskCardId(parent.id,parent.taskKey)}
         <h1 id="task-page-title" tabindex="-1">${esc(parent.title)}</h1>
         <div class="task-board-progress"></div>
       </div></div>
@@ -472,7 +473,7 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
       if (activeTaskFolder && state.taskFolderIds?.[t.id] !== activeTaskFolder) return false;
       if (!q) return true;
       const projectName = ui.page === 'project' ? undefined : state.projects.find(p => p.id === t.projectId)?.name;
-      return [t.title, t.description, projectName, ...[...t.assigneeIds, ...(t.guestAssigneeIds ?? [])].map(id => state.people.find(p => p.id === id)?.name)].some(s => s?.toLocaleLowerCase('th').includes(q));
+      return [t.taskKey, t.title, t.description, projectName, ...[...t.assigneeIds, ...(t.guestAssigneeIds ?? [])].map(id => state.people.find(p => p.id === id)?.name)].some(s => s?.toLocaleLowerCase('th').includes(q));
     });
     const defaultPlan: Plan = (ui.page === 'project' && project()) || { workflow: 'normal', requiresTest: false };
     renderViews(target, {
@@ -504,13 +505,13 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     const shared = state.tasks.filter(task => task.shared && task.projectId === (selected?.id ?? null));
     const names = new Map(shared.map(task => [task.id, task.title]));
     const items = shared.filter(task => query
-      ? [task.title, task.description].some(text => text?.toLocaleLowerCase('th').includes(query))
+      ? [task.taskKey, task.title, task.description].some(text => text?.toLocaleLowerCase('th').includes(query))
       : selected || !task.parentId);
     return `<div class="utility-list" aria-label="รายการงานที่แชร์">${items.length ? items.map(task => {
       const parent = names.get(task.parentId);
       return `<div class="shared-task-entry"><button type="button" class="utility-row shared-task-row" data-shared-task="${esc(task.id)}">
       <span class="utility-icon upcoming">${icon(task.canEdit ? 'pencil' : 'eye', 18)}</span>
-      <span class="row-text">${taskCardId(task.id)}<b>${esc(task.title)}</b><small>${esc([parent, statusLabel[task.status], task.dueDate ? 'ครบกำหนด ' + dateLabel(task.dueDate) : ''].filter(Boolean).join(' · '))}</small></span>
+      <span class="row-text">${taskCardId(task.id,task.taskKey)}<b>${esc(task.title)}</b><small>${esc([parent, statusLabel[task.status], task.dueDate ? 'ครบกำหนด ' + dateLabel(task.dueDate) : ''].filter(Boolean).join(' · '))}</small></span>
       <span class="shared-task-role">${task.assigneeIds.includes(state.user.id) ? 'รับผิดชอบ' : task.canEdit ? 'แก้ไขได้' : 'ดูได้'}</span>${icon('chevron-right', 16)}</button>${copyTaskLinkButton(task.id)}</div>`;
     }).join('') : `<div class="empty-panel"><span>${icon(query ? 'search' : 'user-round-plus', 25)}</span>
       <h2>${query ? 'ไม่พบงานที่ค้นหา' : selected ? 'โปรเจกต์นี้ยังไม่มีงาน' : 'ยังไม่มีงานที่แชร์กับคุณ'}</h2></div>`}</div>`;

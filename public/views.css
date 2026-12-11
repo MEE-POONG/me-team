@@ -114,7 +114,7 @@
 .mt-task-row td { height: 50px; vertical-align: middle; }
 .mt-task-name { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .mt-name-stack { min-width: 0; }
-.mt-card-id { color: var(--muted); font: 600 11px/1.4 ui-monospace, monospace; white-space: nowrap; letter-spacing: .02em; }
+.mt-card-id { color: var(--muted); font: 650 12px/1.4 ui-monospace, monospace; white-space: nowrap; letter-spacing: .015em; }
 .mt-copy-task-link { flex: none; }
 .mt-board-reference { display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); padding: 2px 9px 3px 11px; }
 .shared-task-entry { display: flex; align-items: center; gap: 4px; min-width: 0; }

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { nextSeq, rows } from './mongo.ts';
 import type { Store } from './mongo.ts';
 import { addComment, createTask } from './tasks.ts';
+import { allocateTaskKeys } from './task-keys.ts';
 
 export const demoNames = ['พิมพ์ชนก', 'ณัฐวุฒิ', 'มินตรา', 'กานต์'];
 export const demoProjects = [['เว็บไซต์ใหม่','#9562bf','normal'], ['แอปมือถือ','#419c8a','hard'], ['แบรนด์และคอนเทนต์','#cc8250','normal']];
@@ -59,6 +60,10 @@ export async function createDemo(store:Store) {
     ...newRow(), workspaceId, name, color, workflow, requiresTest:Number(workflow === 'hard'),memberIds:users.map(user=>user.id),
     creatorId:owner,demoSeed:true,createdAt,lastActivityAt:createdAt,incompleteSince:createdAt,
   }));
+  const keys:string[][] = [];
+  for (const [index,project] of projects.entries()) {
+    keys.push(await allocateTaskKeys(store,project,demoTasks.filter(task => task[1] === index).length));
+  }
   const assignments = [];
   const tasks = demoTasks.map(([title,projectIndex,status,priority,start,due,indices], index) => {
     const task = newRow();
@@ -67,7 +72,7 @@ export async function createDemo(store:Store) {
       assignments.push({_id:JSON.stringify([task.id,userId]), taskId:task.id, userId, seq:nextSeq()});
     }
     return {
-      ...task, workspaceId, projectId:project.id, creatorId:owner, parentId:null, title,
+      ...task, taskKey:keys[projectIndex].shift(), workspaceId, projectId:project.id, creatorId:owner, parentId:null, title,
       description:index === 0 ? demoDescription : '', status, manualStatus:status, priority, blocked:0,
       startDate:relativeDate(start), dueDate:relativeDate(due), workflow:project.workflow, requiresTest:project.requiresTest,
       version:1, deletedBatch:null, deletedRoot:null, deletedAt:null, expiresAt:null,

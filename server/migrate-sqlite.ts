@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { resolve } from 'node:path';
 import { atomic, openMongo, rows, type Store } from './mongo.ts';
+import { backfillTaskKeys } from './task-keys.ts';
 
 const keys:Record<string,string[]> = {
   users:['id'], sessions:['digest'], workspaces:['id'], members:['workspaceId','userId'],
@@ -60,6 +61,7 @@ export async function migrateSqlite(store:Store,filename:string) {
         await rows(tx,name).insertMany(documents.slice(offset,offset+500),options);
       }
     }
+    await backfillTaskKeys(tx);
     await migrations.insertOne({_id:id,checksum,counts,importedAt:new Date()},options);
     return {imported:true,counts};
   });

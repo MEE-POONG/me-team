@@ -168,7 +168,7 @@ function emptyList(env: ViewEnv) {
 function taskName(task: Task, env: ViewEnv) {
   const id = esc(task.id), title = esc(task.title);
   const projectLabel = env.showProject ? projectTag(task, env) : '';
-  return `<div class="mt-name-stack">${taskCardId(task.id)}<div class="mt-title-line"><button type="button" class="mt-title-button" data-action="open" data-id="${id}" title="${title}">${title}</button>${task.blocked ? '<span class="mt-blocked" title="ติดปัญหา" aria-label="ติดปัญหา">!</span>' : ''}${task.commentCount > 0 ? `<span class="mt-comment-count">${icon('message-square', 12)} ${Number(task.commentCount)}</span>` : ''}</div>${workspaceRef(task, env)}${projectLabel ? `<span class="mt-mobile-meta">${projectLabel}</span>` : ''}</div>`;
+  return `<div class="mt-name-stack">${taskCardId(task.id,task.taskKey)}<div class="mt-title-line"><button type="button" class="mt-title-button" data-action="open" data-id="${id}" title="${title}">${title}</button>${task.blocked ? '<span class="mt-blocked" title="ติดปัญหา" aria-label="ติดปัญหา">!</span>' : ''}${task.commentCount > 0 ? `<span class="mt-comment-count">${icon('message-square', 12)} ${Number(task.commentCount)}</span>` : ''}</div>${workspaceRef(task, env)}${projectLabel ? `<span class="mt-mobile-meta">${projectLabel}</span>` : ''}</div>`;
 }
 function listRow(task: Task, env: ViewEnv) {
   const id = esc(task.id);
@@ -349,7 +349,7 @@ function boardCard(task: Task, env: ViewEnv) {
       ${checklistProgress(task)}
       <span class="mt-card-foot">${avatars(task, env)}${task.dueDate ? `<span>${icon('calendar', 13)}${due(task, env)}</span>` : ''}</span>
     </button>
-    <div class="mt-board-reference">${taskCardId(task.id)}${copyTaskLinkButton(task.id)}</div>
+    <div class="mt-board-reference">${taskCardId(task.id,task.taskKey)}${copyTaskLinkButton(task.id)}</div>
     ${canPlace && env.taskBoard && env.onMoveBoardCard && env.visibleBoardIds.length > 1 ? `<button type="button" class="mt-icon-button mt-board-move" data-action="move-board-card" data-id="${id}" aria-label="ย้ายงานไปคอลัมน์อื่น · ${title}" title="ย้ายไปคอลัมน์อื่น">${icon('arrow-left-right', 15)}</button>` : ''}
     ${canPlace && env.taskBoard ? `<span class="mt-touch-grip" data-touch-drag="${id}" title="ลากเพื่อย้ายงาน">${icon('grip-vertical',19)}</span>` : ''}
   </article>`;
