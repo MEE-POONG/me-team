@@ -1,7 +1,7 @@
 import { ApiError, api, avatar, esc, icon, loadingPopup, priorityLabel, projectColor, setLoadingNotice, statusLabel } from './ui';
 import { planFields, handlePlanFieldChange } from './plan-fields';
 import { bindImagePreviews, entityImageSrc, imageEditor, saveEntityImage, validateImageSelection, type ImageEntity } from './entity-image';
-import type { Project, Task, Workspace } from './types';
+import type { Person, Project, Task, Workspace } from './types';
 import { usernameHint, usernamePattern } from '../shared/account';
 import { taskBoardColumn, taskBoardColumnIds } from '../shared/task-board';
 import { billingMarkup, bindBillingPanel, type BillingReturn } from './billing';
@@ -240,10 +240,49 @@ function countDescendants(rootId: string, tasks: Task[]): number {
   }
   return count;
 }
-function findOwnedProject(projectId?: string | null): Project | undefined {
+function findWorkspaceProject(projectId?: string | null): Project | undefined {
   const ws: Workspace = context.workspace();
-  if (!ws || ws.role !== 'owner' || !projectId) return;
+  if (!ws || !projectId) return;
   return context.state().projects.find((p: Project) => p.id === projectId && p.workspaceId === ws.id);
+}
+function findOwnedProject(projectId?: string | null): Project | undefined {
+  return context.workspace()?.role === 'owner' ? findWorkspaceProject(projectId) : undefined;
+}
+
+function projectMembers(project: Project, workspace: Workspace) {
+  const state = context.state(), userId = state.user.id;
+  const people: Person[] = state.people.filter(person => workspace.memberIds.includes(person.id));
+  const managers = new Set(project.managerIds);
+  const members = people.filter(person => project.memberIds.includes(person.id));
+  const available = people.filter(person => !project.memberIds.includes(person.id) &&
+    (project.canManageManagers || (person.id !== project.creatorId && !managers.has(person.id))));
+  const candidates = people.filter(person => person.id !== project.creatorId && person.id !== userId && !managers.has(person.id));
+
+  const personOptions = (list: Person[]) => list.map(person => `<option value="${esc(person.id)}">${esc(person.name)}</option>`).join('');
+  const memberAction = (action: 'remove' | 'remove-manager', person: Person, label: string, ariaLabel: string) =>
+    `<form data-form="project-member" data-id="${esc(project.id)}"><input type="hidden" name="action" value="${action}"><input type="hidden" name="userId" value="${esc(person.id)}">
+      <button type="submit" class="text-btn${action === 'remove' ? ' danger' : ''}" aria-label="${esc(ariaLabel)}">${label}</button></form>`;
+
+  return content('สมาชิกโปรเจกต์', `${project.canManageManagers && candidates.length ? `<form class="project-member-picker" data-form="project-member" data-id="${esc(project.id)}">
+      <input type="hidden" name="action" value="appoint-manager">
+      <p class="form-help">ผู้ช่วยปรับแผนงาน สี และจัดการสมาชิกทั่วไปในโปรเจกต์นี้ได้</p>
+      <label class="field">เลือกสมาชิกทีม<select name="userId" required><option value="">เลือกสมาชิก</option>${personOptions(candidates)}</select></label>
+      <button class="primary" type="submit">เพิ่มผู้ช่วยจัดการ</button></form>` : ''}
+    <p class="form-help">เลือกผู้รับผิดชอบการ์ดได้จากสมาชิกโปรเจกต์ เมื่อนำสมาชิกออก ระบบจะนำชื่อออกจากงานที่มอบหมายในโปรเจกต์นี้ด้วย</p>
+    <div class="picker-list">${members.map(person => {
+      const creator = person.id === project.creatorId;
+      const manager = managers.has(person.id);
+      const role = creator ? 'ผู้สร้างโปรเจกต์' : manager ? 'ผู้ช่วยจัดการ' : '';
+      const canRemove = project.canManageManagers ? !(creator && person.id === userId) : !creator && !manager;
+      return `<div class="pick-row">${avatar(person)}<span class="row-text"><b>${esc(person.name)}</b>${role ? `<small>${role}</small>` : ''}</span>
+        <div class="project-member-actions">
+          ${manager && project.canManageManagers ? memberAction('remove-manager', person, 'ถอนสิทธิ์ผู้ช่วย', `ถอนสิทธิ์ผู้ช่วยจัดการของ ${person.name}`) : ''}
+          ${canRemove ? memberAction('remove', person, 'นำออก', `นำ ${person.name} ออกจากโปรเจกต์`) : ''}
+        </div></div>`;
+    }).join('') || '<p class="form-help">ยังไม่มีสมาชิกโปรเจกต์</p>'}</div>
+    ${available.length ? `<form class="project-member-picker" data-form="project-member" data-id="${esc(project.id)}"><input type="hidden" name="action" value="add">
+      <label class="field">เพิ่มสมาชิกจากพื้นที่ทำงาน<select name="userId" required><option value="">เลือกสมาชิก</option>${personOptions(available)}</select></label>
+      <button class="primary" type="submit">เพิ่มสมาชิก</button></form>` : ''}`);
 }
 function projectDelete(projectId?: string | null) {
   const project = findOwnedProject(projectId ?? context.ui.projectId);
@@ -327,26 +366,18 @@ function panel(type, returned?: BillingReturn, projectWorkspaceId?: string) {
       ${user.demo ? '' : '<div class="dialog-actions"><button type="button" class="text-btn" data-panel="billing">ดูแพ็กเกจและโควตาโปรเจกต์</button></div>'}`);
   }
   if (type === 'project-plan') {
-    const project = findOwnedProject(ui.projectId);
-    if (!project) return;
-    return content('ตั้งค่าโปรเจกต์', `<form data-form="project-plan" data-id="${esc(project.id)}">${projectColorFields(project.color)}<p class="form-help plan-note">งานใหม่ที่สร้างในโปรเจกต์ ${esc(project.name)} จะใช้ขั้นตอนนี้</p>${planFields(project.workflow, project.requiresTest)}${imageEditor('ภาพปกโปรเจกต์', entityImageSrc('projects', project.id, project.imageUrl))}${footer('บันทึกโปรเจกต์')}</form>
+    const project = findWorkspaceProject(ui.projectId);
+    if (!project?.canManage) return;
+    const owner = context.workspace()?.role === 'owner';
+    return content('ตั้งค่าโปรเจกต์', `<form data-form="project-plan" data-id="${esc(project.id)}">${projectColorFields(project.color)}<p class="form-help plan-note">งานใหม่ที่สร้างในโปรเจกต์ ${esc(project.name)} จะใช้ขั้นตอนนี้</p>${planFields(project.workflow, project.requiresTest)}${owner ? imageEditor('ภาพปกโปรเจกต์', entityImageSrc('projects', project.id, project.imageUrl)) : ''}${footer('บันทึกโปรเจกต์')}</form>
       <div class="dialog-actions"><button type="button" class="secondary" data-panel="project-members">${icon('users', 16)}สมาชิกโปรเจกต์</button>
-      ${user.demo ? '' : `<button type="button" class="secondary" data-panel="project-move">${icon('arrow-right', 16)}ย้ายโปรเจกต์</button>`}<button type="button" class="text-btn danger" data-panel="project-delete">${icon('trash-2', 16)}ลบโปรเจกต์</button></div>`);
+      ${owner && !user.demo ? `<button type="button" class="secondary" data-panel="project-move">${icon('arrow-right', 16)}ย้ายโปรเจกต์</button>` : ''}
+      ${owner ? `<button type="button" class="text-btn danger" data-panel="project-delete">${icon('trash-2', 16)}ลบโปรเจกต์</button>` : ''}</div>`);
   }
   if (type === 'project-members') {
-    const state = context.state(), ws: Workspace = context.workspace();
-    const project: Project = state.projects.find(p => p.id === ui.projectId && p.workspaceId === ws.id);
-    if (!project || ws.role !== 'owner') return;
-    const people = state.people.filter(p => ws.memberIds.includes(p.id));
-    const members = people.filter(p => project.memberIds.includes(p.id));
-    const available = people.filter(p => !project.memberIds.includes(p.id));
-    return content('สมาชิกโปรเจกต์', `<p class="form-help">เลือกผู้รับผิดชอบการ์ดได้จากสมาชิกโปรเจกต์ เมื่อนำสมาชิกออก ระบบจะนำชื่อออกจากงานที่มอบหมายในโปรเจกต์นี้ด้วย</p>
-      <div class="picker-list">${members.map(person => `<div class="pick-row">${avatar(person)}<span class="row-text">${esc(person.name)}</span>
-        <form data-form="project-member" data-id="${esc(project.id)}"><input type="hidden" name="action" value="remove"><input type="hidden" name="userId" value="${esc(person.id)}">
-          <button type="submit" class="text-btn danger" aria-label="นำ ${esc(person.name)} ออกจากโปรเจกต์">นำออก</button></form></div>`).join('') || '<p class="form-help">ยังไม่มีสมาชิกโปรเจกต์</p>'}</div>
-      ${available.length ? `<form data-form="project-member" data-id="${esc(project.id)}"><input type="hidden" name="action" value="add">
-        <label class="field">เพิ่มสมาชิกจากพื้นที่ทำงาน<select name="userId" required><option value="">เลือกสมาชิก</option>
-        ${available.map(person => `<option value="${esc(person.id)}">${esc(person.name)}</option>`).join('')}</select></label><button class="primary" type="submit">เพิ่มสมาชิก</button></form>` : ''}`);
+    const project = findWorkspaceProject(ui.projectId);
+    if (project?.canManage) return projectMembers(project, context.workspace());
+    return;
   }
   if (type === 'project-move') {
     const project = findOwnedProject(ui.projectId);
@@ -364,15 +395,15 @@ function panel(type, returned?: BillingReturn, projectWorkspaceId?: string) {
   if (type === 'filters') return content('ตัวกรองงาน', `<form data-form="filters"><label class="field">สถานะ<select name="status">${options({ '': 'ทุกสถานะ', ...statusLabel }, ui.status)}</select></label><label class="field">ความสำคัญ<select name="priority">${options({ '': 'ทุกระดับ', ...priorityLabel }, ui.priority)}</select></label><div class="form-footer"><button type="button" class="secondary" data-clear>ล้างตัวกรอง</button><button class="primary" type="submit">แสดงงาน</button></div></form>`);
 }
 export function showDialog(type, itemId?: string, returned?: BillingReturn) {
-  if (!['account', 'settings', 'billing', 'feedback', 'workspaces', 'workspace', 'team', 'team-settings', 'profile', 'project', 'project-choose-workspace', 'project-plan', 'project-delete', 'join', 'filters', 'members', 'task-folder-create', 'task-folder-move', 'task-folder-manage', 'task-project-move', 'task-delete', 'task-board-column-delete', 'task-board-card-move', 'task-board-column-move'].includes(type)) return;
+  if (!['account', 'settings', 'billing', 'feedback', 'workspaces', 'workspace', 'team', 'team-settings', 'profile', 'project', 'project-choose-workspace', 'project-plan', 'project-members', 'project-delete', 'join', 'filters', 'members', 'task-folder-create', 'task-folder-move', 'task-folder-manage', 'task-project-move', 'task-delete', 'task-board-column-delete', 'task-board-card-move', 'task-board-column-move'].includes(type)) return;
   if (type === 'project-choose-workspace' && !context.state().workspaces.some(isProjectDestination)) return;
   if (type === 'project') {
     const ws: Workspace | undefined = context.workspace();
     if (!canCreateWorkspaceProject(ws?.role, ws?.type)) return;
   }
-  const targetProject = type === 'project-delete' ? findOwnedProject(itemId ?? context.ui.projectId)
-    : type === 'project-plan' ? findOwnedProject(context.ui.projectId) : null;
-  if ((type === 'project-delete' || type === 'project-plan') && !targetProject) return;
+  const targetProject = type === 'project-delete' ? findOwnedProject(itemId ?? context.ui.projectId) : null;
+  if (type === 'project-delete' && !targetProject) return;
+  if ((type === 'project-plan' || type === 'project-members') && !findWorkspaceProject(context.ui.projectId)?.canManage) return;
   const task = ['task-folder-move', 'task-project-move', 'task-delete', 'task-board-card-move'].includes(type) ? context.state().tasks.find(item => item.id === itemId) : null;
   const folder = type === 'task-folder-manage' ? context.state().taskFolders?.find(item => item.id === itemId) : null;
   const boardParent = ['task-board-column-delete', 'task-board-card-move', 'task-board-column-move'].includes(type) ? context.boardTask() : null;
@@ -632,15 +663,20 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
           await api('/api/projects/' + encodeURIComponent(f.dataset.id) + '/members', 'PATCH', data);
           await context.refresh();
           if (el.open) {
-            panel('project-members');
-            el.querySelector<HTMLElement>('.dialog-head [data-close]')?.focus({ preventScroll: true });
+            const project = findWorkspaceProject(context.ui.projectId);
+            if (project?.canManage) {
+              projectMembers(project, context.workspace());
+              el.querySelector<HTMLElement>('.dialog-head [data-close]')?.focus({ preventScroll: true });
+            } else el.close();
           }
-          context.notify(data.action === 'add' ? 'เพิ่มสมาชิกโปรเจกต์แล้ว' : 'นำสมาชิกออกจากโปรเจกต์แล้ว');
+          context.notify({ add: 'เพิ่มสมาชิกโปรเจกต์แล้ว', remove: 'นำสมาชิกออกจากโปรเจกต์แล้ว',
+            'appoint-manager': 'เพิ่มผู้ช่วยจัดการแล้ว', 'remove-manager': 'ถอนสิทธิ์ผู้ช่วยจัดการแล้ว' }[String(data.action)]);
           break;
         case 'project-move-preview': {
           const destination: Workspace = context.state().workspaces.find(w => w.id === data.destinationId);
-          const { review, tasks, subtasks, removedAssignees, removedAssignments, revokedShares } = await api<{
-            review: string; tasks: number; subtasks: number; removedAssignees: string[]; removedAssignments: number; revokedShares: number
+          const { review, tasks, subtasks, removedAssignees, removedAssignments, revokedShares, revokedProjectManagers } = await api<{
+            review: string; tasks: number; subtasks: number; removedAssignees: string[]; removedAssignments: number; revokedShares: number;
+            revokedProjectManagers: number;
           }>('/api/projects/' + encodeURIComponent(f.dataset.id) + '/move', 'POST', data);
           if (!el.open) return;
           content('ยืนยันย้ายโปรเจกต์', `<form data-form="project-move-confirm" data-id="${esc(f.dataset.id)}">
@@ -649,6 +685,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
             <p class="form-help">สมาชิกพื้นที่ปลายทางจะเข้าถึงโปรเจกต์นี้ตามสิทธิ์ของพื้นที่</p>
             ${removedAssignments ? `<p class="form-help">นำผู้รับผิดชอบที่อยู่นอกพื้นที่ปลายทางออกจากงาน ${removedAssignments} การมอบหมาย${removedAssignees.length ? ` (${esc(removedAssignees.join(', '))})` : ''}</p>` : ''}
             ${revokedShares ? `<p class="form-help">ยกเลิกสิทธิ์แชร์และคำเชิญเดิมรวม ${revokedShares} รายการ</p>` : ''}
+            ${revokedProjectManagers ? `<p class="form-help">ถอนสิทธิ์ผู้ช่วยจัดการ ${revokedProjectManagers} คนเมื่อย้ายพื้นที่</p>` : ''}
             ${footer('ยืนยันการย้าย')}<button type="button" class="text-btn" data-panel="project-move">เลือกพื้นที่อีกครั้ง</button></form>`);
           el.setAttribute('aria-label', 'ยืนยันย้ายโปรเจกต์');
           el.querySelector<HTMLElement>('[data-close]')?.focus();

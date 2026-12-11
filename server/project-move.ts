@@ -29,6 +29,7 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
   const destinationMembers = await members.find({workspaceId:destinationId},{...options,projection:{userId:1}}).toArray();
   const eligibleMembers = new Set(destinationMembers.map(member=>member.userId));
   const projectMembers:string[] = project.memberIds ?? [];
+  const managerIds:string[] = project.managerIds ?? [];
   const memberIds = projectMembers.filter(id=>eligibleMembers.has(id));
   const assignments = rows(store,'assignments');
   const removedAssignment = {...linked,userId:{$nin:destinationMembers.map(member=>member.userId)}};
@@ -42,12 +43,12 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
   const projectShareIds = await projectShares.distinct('_id',{projectId},options);
   const review = createHash('sha256').update(JSON.stringify([
     projectId,sourceId,destinationId,moving.map(task=>task._id),destinationMembers.map(member=>member.userId).sort(),
-    projectMembers,removed.map(row=>row._id),shareIds.sort(),codeIds.sort(),projectShareIds.sort(),
+    projectMembers,managerIds,removed.map(row=>row._id),shareIds.sort(),codeIds.sort(),projectShareIds.sort(),
   ])).digest('hex');
   if (confirmation === undefined) return {
     review, tasks:moving.filter(task=>!task.parentId).length, subtasks:moving.filter(task=>task.parentId).length,
     removedAssignees:people.map(person=>person.name), removedAssignments:removed.length,
-    revokedShares:shareIds.length+codeIds.length+projectShareIds.length,
+    revokedShares:shareIds.length+codeIds.length+projectShareIds.length, revokedProjectManagers:managerIds.length,
   };
   if (confirmation!==review) throw new ApiError(409,'ข้อมูลเปลี่ยนไป กรุณาเปิดหน้าตรวจสอบการย้ายอีกครั้ง');
   const creatorId = project.creatorId ?? actorId;
@@ -57,7 +58,7 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
   await codes.deleteMany(linked,options);
   await projectShares.deleteMany({projectId},options);
   await tasks.updateMany(source,{$set:{workspaceId:destinationId},$inc:{version:1}},options);
-  await projects.updateOne({_id:projectId,workspaceId:sourceId},{$set:{workspaceId:destinationId,memberIds,creatorId},
+  await projects.updateOne({_id:projectId,workspaceId:sourceId},{$set:{workspaceId:destinationId,memberIds,managerIds:[],creatorId},
     $max:{lastActivityAt:new Date().toISOString()}},options);
   return {ok:true};
 }

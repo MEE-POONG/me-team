@@ -205,7 +205,7 @@ h1,h2,h3,h4,p{margin:0}
 .project-completion{display:flex;align-items:center;flex-wrap:wrap;gap:5px 10px;color:var(--muted);font-size:12px}
 .project-completion strong{color:var(--accent-strong);font-size:14px;font-variant-numeric:tabular-nums}
 .project-completion progress{width:min(100%,110px);height:8px;accent-color:var(--accent)}
-.project-heading .heading-actions{flex:none}
+.project-heading .heading-actions{flex:0 1 auto}
 .task-board-back{gap:6px;margin-bottom:12px}
 .task-board-heading{background:linear-gradient(115deg,var(--accent-soft),var(--surface) 72%)}
 .task-board-identity{display:flex;align-items:center;gap:14px;min-width:0}
@@ -407,6 +407,9 @@ h1,h2,h3,h4,p{margin:0}
 .dialog-body>p+.field,.dialog-body>p+.picker-list,.dialog-body>p+form{margin-top:14px}
 .dialog-actions,.form-footer,.choices{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .dialog-actions{margin:17px 0 0}.form-footer{justify-content:flex-end;margin-top:17px}
+.project-member-picker{display:grid;gap:8px;margin-block:12px;justify-items:start}
+.project-member-picker .field{width:100%;margin:0}
+.project-member-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;max-width:50%;gap:4px}
 .text-btn,.quiet-action{color:var(--accent-strong);padding:5px 0;font-size:12px;font-weight:550}.text-btn{display:inline-flex;align-items:center;gap:5px}.text-btn:hover{text-decoration:underline}.quiet-action{margin:0 13px}.danger{color:light-dark(#ae4140,#ec9893)}
 .pick-row{width:100%;min-height:51px;padding:10px 3px;text-align:left}.pick-row>svg{color:var(--accent)}
 .workspace-picker-list{display:grid;gap:7px;max-height:min(55dvh,420px);overflow:auto;padding:2px}

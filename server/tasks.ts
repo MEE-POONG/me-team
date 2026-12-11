@@ -10,6 +10,7 @@ import type { Store } from './mongo.ts';
 import type { UploadedImage } from './resource.ts';
 import { taskShareAccess } from './task-shares.ts';
 import { projectShareAccess } from './project-share-access.ts';
+import { projectManagementAccess } from './project-permissions.ts';
 import { setTaskFolder } from './task-folders.ts';
 import { requireJoinedProjectSlot, requireProjectSlot } from './project-quota.ts';
 import { updateProjectActivity } from './project-activity.ts';
@@ -88,7 +89,8 @@ export async function createProject(s:Store, actorId:string, input:Input) {
 export async function editProject(s:Store, actorId:string, id:string, input:Input) {
   const project = await rows(s,'projects').findOne({_id:id},opt(s));
   if (!project) throw noAccess();
-  if (await workspaceRole(s,actorId,project.workspaceId,true) !== 'owner') throw new ApiError(403,'เฉพาะเจ้าของพื้นที่เท่านั้นที่แก้ไขกระบวนการของโปรเจกต์ได้');
+  const role = await workspaceRole(s,actorId,project.workspaceId,true);
+  if (!projectManagementAccess(project,actorId,role).canManage) throw new ApiError(403,'คุณไม่มีสิทธิ์ตั้งค่าโปรเจกต์นี้');
   const plan = resolvePlan(input,{workflow:project.workflow,requiresTest:project.requiresTest});
   const changes = {workflow:plan.workflow,requiresTest:Number(plan.requiresTest),
     ...(input.color === undefined ? {} : {color:projectColor(input.color)})};
@@ -139,19 +141,41 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
   const projects = rows(s,'projects');
   const project = await projects.findOne({_id:projectId},opt(s));
   if (!project) throw noAccess();
-  if (await workspaceRole(s,actorId,project.workspaceId,true)!=='owner') throw new ApiError(403,'เฉพาะเจ้าของพื้นที่เท่านั้นที่จัดการสมาชิกโปรเจกต์ได้');
+  const role = await workspaceRole(s,actorId,project.workspaceId,true);
+  const {canManage,canManageManagers} = projectManagementAccess(project,actorId,role);
+  if (!canManage) throw new ApiError(403,'คุณไม่มีสิทธิ์จัดการสมาชิกโปรเจกต์นี้');
   const userId = idField(input.userId);
-  const action = choice(input.action,['add','remove'] as const);
-  await checkedAssignees(s,project.workspaceId,[userId]);
+  const action = choice(input.action,['add','remove','appoint-manager','remove-manager'] as const);
   const memberIds:string[] = project.memberIds ?? [];
-  if (action==='add') {
-    if (memberIds.includes(userId)) return {ok:true};
-    await requireJoinedProjectSlot(s,userId,{_id:projectId,creatorId:project.creatorId,workspaceId:project.workspaceId});
-    const change = await projects.updateOne({_id:projectId},{$set:{memberIds:[...memberIds,userId]}},opt(s));
+  const managerIds:string[] = project.managerIds ?? [];
+  const appoint = action === 'appoint-manager';
+  const isPrivilegedTarget = userId === project.creatorId || managerIds.includes(userId);
+  if (!canManageManagers && (appoint || action === 'remove-manager' || isPrivilegedTarget)) {
+    throw new ApiError(403,'เฉพาะเจ้าของพื้นที่หรือผู้สร้างโปรเจกต์ที่เปลี่ยนสมาชิกที่มีสิทธิ์จัดการได้');
+  }
+  if (appoint && userId === project.creatorId) throw new ApiError(400,'ผู้สร้างโปรเจกต์มีสิทธิ์จัดการโปรเจกต์อยู่แล้ว');
+  if (!await memberRole(s,userId,project.workspaceId)) throw new ApiError(400,'เลือกผู้ใช้จากสมาชิกในพื้นที่นี้');
+  if (action === 'remove-manager') {
+    if (!managerIds.includes(userId)) return {ok:true};
+    await projects.updateOne({_id:projectId},{$set:{managerIds:managerIds.filter(id=>id!==userId)}},opt(s));
+    await updateProjectActivity(s,projectId);
+    return {ok:true};
+  }
+  if (action === 'add' || appoint) {
+    const isMember = memberIds.includes(userId);
+    if (isMember && (!appoint || managerIds.includes(userId))) return {ok:true};
+    if (!isMember) await requireJoinedProjectSlot(s,userId,{_id:projectId,creatorId:project.creatorId,workspaceId:project.workspaceId});
+    const change = await projects.updateOne({_id:projectId},{$set:{
+      memberIds:isMember ? memberIds : [...memberIds,userId],
+      ...(appoint ? {managerIds:[...new Set([...managerIds,userId])]} : {}),
+    }},opt(s));
     if (change.modifiedCount) await updateProjectActivity(s,projectId);
     return {ok:true};
   }
-  await projects.updateOne({_id:projectId},{$set:{memberIds:memberIds.filter(id=>id!==userId)}},opt(s));
+  const wasManager = managerIds.includes(userId);
+  await projects.updateOne({_id:projectId},{$set:{memberIds:memberIds.filter(id=>id!==userId),
+    ...(wasManager ? {managerIds:managerIds.filter(id=>id!==userId)} : {}),
+  }},opt(s));
   const tasks = rows(s,'tasks');
   const projectTasks = await tasks.find({workspaceId:project.workspaceId,projectId},{...opt(s),projection:{_id:1}}).toArray();
   const assignments = rows(s,'assignments');
@@ -160,7 +184,7 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
   await assignments.deleteMany(assigned,opt(s));
   await tasks.updateMany({_id:{$in:affected}},{$inc:{version:1}},opt(s));
   for (const taskId of affected) await recordEvent(s,taskId,actorId,'นำผู้รับผิดชอบออกจากงานเมื่อถอดออกจากสมาชิกโปรเจกต์');
-  if (memberIds.includes(userId) || affected.length) await updateProjectActivity(s,projectId);
+  if (memberIds.includes(userId) || wasManager || affected.length) await updateProjectActivity(s,projectId);
   return {ok:true};
 }
 

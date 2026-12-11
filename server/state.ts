@@ -5,6 +5,7 @@ import { shareWorkspaceTypes, taskShareRoles } from './task-shares.ts';
 import { listAccountTaskInvites } from './task-invitations.ts';
 import { listAccountProjectInvites } from './project-invitations.ts';
 import { projectShareScopes } from './project-share-access.ts';
+import { projectManagementAccess } from './project-permissions.ts';
 import { protectedWorkspaceId, workspaceOrder } from './workspace-deletion.ts';
 
 function groupUsers(links: Document[], key: 'taskId' | 'workspaceId') {
@@ -45,10 +46,17 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   const workspaces = available.map(row => ({ ...row, canDelete: !user.demo && row.role === 'owner' && row.id !== protectedId }));
   const shareWorkspaces = new Set(workspaces.filter(row => shareWorkspaceTypes.includes(row.type)).map(row => row.id));
   const projects = (await rows(store, 'projects').find(inWorkspace, {
-    ...options, projection: { _id: 0, id: 1, workspaceId: 1, name: 1, color: 1, workflow: 1, requiresTest: 1, memberIds:1, imageUrl:imageUrlFor('projects') },
-  }).sort(byCreation).toArray()).map(row => ({ ...row, requiresTest: Boolean(row.requiresTest),memberIds:row.memberIds ?? [],
-    canShare:!user.demo && shareWorkspaces.has(row.workspaceId) && ['owner','manager'].includes(roles.get(row.workspaceId)),
-  }));
+    ...options, projection: { _id: 0, id: 1, workspaceId: 1, name: 1, color: 1, workflow: 1, requiresTest: 1,
+      creatorId:1, memberIds:1, managerIds:1, imageUrl:imageUrlFor('projects') },
+  }).sort(byCreation).toArray()).map(row => {
+    const role = roles.get(row.workspaceId);
+    const memberIds:string[] = row.memberIds ?? [];
+    const managers = new Set<string>(row.managerIds ?? []);
+    return { ...row, requiresTest:Boolean(row.requiresTest), memberIds, managerIds:memberIds.filter(id=>managers.has(id)),
+      ...projectManagementAccess(row,user.id,role),
+      canShare:!user.demo && shareWorkspaces.has(row.workspaceId) && ['owner','manager'].includes(role),
+    };
+  });
   const personIds = [...new Set(members.map(member => member.userId))];
   const people = await rows(store, 'users').find({ _id: { $in: personIds } }, {
     ...options, projection: { _id: 0, id: 1, name: 1, bio:1, imageUrl:imageUrlFor('users') },

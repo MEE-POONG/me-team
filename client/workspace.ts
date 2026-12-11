@@ -285,8 +285,11 @@ export function mountWorkspace(app: HTMLElement): () => void {
       const cover = entityImageSrc('projects', p.id, p.imageUrl);
       const done = tasks.filter(task => task.status === 'done').length;
       const percent = tasks.length ? Math.floor(100 * done / tasks.length) : 0;
-      const planControl = ws.role === 'owner'
-        ? `<button class="secondary project-plan-button" data-action="project-plan" aria-label="ตั้งค่าโปรเจกต์และแผน ${workflowNames[p.workflow] || 'Normal'}">${icon('settings', 15)}ตั้งค่าโปรเจกต์</button><button class="secondary danger project-delete-button" data-action="project-delete" data-project-id="${esc(p.id)}" aria-label="ลบโปรเจกต์ ${esc(p.name)}">${icon('trash-2', 15)}ลบโปรเจกต์</button>` : '';
+      const managementControls = p.canManage
+        ? `<button type="button" class="secondary" data-action="project-members" aria-haspopup="dialog">${icon('users', 15)}สมาชิกโปรเจกต์</button>
+          <button type="button" class="secondary project-plan-button" data-action="project-plan" aria-label="ตั้งค่าโปรเจกต์และแผน ${workflowNames[p.workflow] || 'Normal'}">${icon('settings', 15)}ตั้งค่าโปรเจกต์</button>` : '';
+      const deleteControl = ws.role === 'owner'
+        ? `<button class="secondary danger project-delete-button" data-action="project-delete" data-project-id="${esc(p.id)}" aria-label="ลบโปรเจกต์ ${esc(p.name)}">${icon('trash-2', 15)}ลบโปรเจกต์</button>` : '';
       const mcpControl = canConnectMcp(state, p)
         ? `<button type="button" class="secondary" data-action="project-mcp">${icon('sparkles', 16)}เชื่อม AI</button>` : '';
       header = `<header class="project-heading"><div class="project-identity">
@@ -295,7 +298,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
       <div class="project-completion"><span>เสร็จ ${done} จาก ${tasks.length} งาน</span><strong>${percent}%</strong>
         ${tasks.length ? `<progress aria-label="งานในโปรเจกต์ที่เสร็จแล้ว" value="${done}" max="${tasks.length}"></progress>` : ''}
       </div></div></div>
-      <div class="heading-actions">${p.canShare ? `<button type="button" class="secondary" data-action="project-share">${icon('user-round-plus', 16)}แชร์โปรเจกต์</button>` : ''}${mcpControl}${planControl}${createButton}</div></header>`;
+      <div class="heading-actions">${p.canShare ? `<button type="button" class="secondary" data-action="project-share">${icon('user-round-plus', 16)}แชร์โปรเจกต์</button>` : ''}${mcpControl}${managementControls}${deleteControl}${createButton}</div></header>`;
     } else if (ui.page === 'mine') {
       const day = new Intl.DateTimeFormat('th-TH', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Bangkok' }).format(new Date());
       const createProject = state.workspaces.some(isProjectDestination)

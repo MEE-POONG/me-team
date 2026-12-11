@@ -13,7 +13,8 @@ export interface Workspace {
 }
 export interface Project extends Plan {
   id: string; workspaceId: string; name: string; color: string; imageUrl?: string;
-  memberIds: string[]; canShare?: boolean;
+  creatorId?: string; memberIds: string[]; managerIds?: string[];
+  canShare?: boolean; canManage?: boolean; canManageManagers?: boolean;
 }
 export type SharedProject = Pick<Project, 'id' | 'name' | 'color' | 'imageUrl'>;
 export interface Task extends Plan {

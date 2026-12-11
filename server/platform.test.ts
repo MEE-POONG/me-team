@@ -108,6 +108,7 @@ test('free creation and membership have separate account-wide limits, including 
   const enrolled = (await free.state()).projects.filter(project => sharedIds.includes(project.id));
   assert.equal(enrolled.filter(project => project.memberIds.includes(freeId)).length,3);
   const blockedProject = enrolled.find(project => !project.memberIds.includes(freeId)).id;
+  await paid.call('PATCH',`projects/${blockedProject}/members`,{action:'appoint-manager',userId:freeId},409);
   await add(sharedIds[0]);
   await paid.call('PATCH',`projects/${sharedIds[0]}/members`,{action:'remove',userId:freeId});
   await add(blockedProject);
@@ -163,9 +164,9 @@ test('team members can create projects with their own quota and lose access when
   assert.deepEqual(created.memberIds,[memberId]);
   assert.ok((await member.state()).projects.some(project => project.id === id));
   assert.ok((await owner.state()).projects.some(project => project.id === id));
-  await member.call('PATCH',`projects/${id}`,{workflow:'easy'},403);
+  await member.call('PATCH',`projects/${id}`,{workflow:'easy'});
   await member.call('DELETE',`projects/${id}`,undefined,403);
-  await owner.call('PATCH',`projects/${id}`,{workflow:'easy'});
+  await owner.call('PATCH',`projects/${id}`,{workflow:'normal'});
   await create('โปรเจกต์ที่สอง');
   await create('โปรเจกต์ที่สาม');
   await create('โควตาบัญชีเต็ม',409);
@@ -173,6 +174,71 @@ test('team members can create projects with their own quota and lose access when
   await owner.call('POST',`workspaces/${team}/remove-member`,{userId:memberId});
   await create('หลังถูกนำออก',404);
   assert.ok((await owner.state()).projects.some(project => project.id === id));
+});
+
+test('project creators can appoint assistants with management limited to their project', async t => {
+  const createClient = await fixture(t);
+  const owner = createClient(), creator = createClient(), assistant = createClient(), peer = createClient();
+  await owner.register('assistant-owner@example.test');
+  const {id:creatorId} = await creator.register('assistant-creator@example.test');
+  const {id:assistantId} = await assistant.register('assistant-member@example.test');
+  const {id:peerId} = await peer.register('assistant-peer@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{name:'ทีม',type:'group'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  for (const client of [creator,assistant]) await client.call('POST','join',{token});
+  const {id} = await creator.call('POST','projects',{workspaceId,name:'โปรเจกต์ทีม'},201);
+  const {id:otherId} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์อื่น'},201);
+  const path = `projects/${id}`;
+  const membership = (client:typeof creator, action:string, userId:string, expected = 200) =>
+    client.call('PATCH',`${path}/members`,{action,userId},expected);
+  const project = async (client:typeof creator) => (await client.state()).projects.find(project => project.id === id);
+
+  assert.equal((await project(creator)).creatorId,creatorId);
+  assert.equal((await project(creator)).canManageManagers,true);
+  await membership(assistant,'appoint-manager',assistantId,403);
+  await membership(creator,'appoint-manager',peerId,400);
+  await peer.call('POST','join',{token});
+  await membership(creator,'appoint-manager',assistantId);
+  await membership(creator,'appoint-manager',assistantId);
+  const appointed = await project(assistant);
+  assert.deepEqual(appointed.managerIds,[assistantId]);
+  assert.deepEqual(appointed.memberIds,[creatorId,assistantId]);
+  assert.equal(appointed.canManage,true);
+  assert.equal(appointed.canManageManagers,false);
+  assert.equal((await projectQuota(assistant.store,assistantId)).joinedProjects,1);
+
+  await assistant.call('PATCH',path,{workflow:'easy',color:'#3a7d50'});
+  assert.equal((await project(owner)).color,'#3a7d50');
+  await membership(assistant,'add',peerId);
+  await membership(assistant,'remove',peerId);
+  assert.ok(!(await project(owner)).memberIds.includes(peerId));
+  await membership(assistant,'appoint-manager',peerId,403);
+  await membership(assistant,'remove-manager',assistantId,403);
+  await membership(assistant,'remove',creatorId,403);
+  await membership(owner,'appoint-manager',peerId);
+  await membership(assistant,'remove',peerId,403);
+  await assistant.call('PATCH',`projects/${otherId}`,{workflow:'easy'},403);
+  await assistant.call('PATCH',`workspaces/${workspaceId}`,{name:'เปลี่ยนชื่อทีม'},403);
+  await assistant.call('DELETE',path,undefined,403);
+
+  await membership(creator,'remove-manager',assistantId);
+  const demoted = await project(assistant);
+  assert.deepEqual(demoted.managerIds,[peerId]);
+  assert.ok(demoted.memberIds.includes(assistantId));
+  assert.equal(demoted.canManage,false);
+  await assistant.call('PATCH',path,{workflow:'normal'},403);
+  await membership(creator,'appoint-manager',assistantId);
+  await membership(creator,'remove',assistantId);
+  assert.ok(!(await project(assistant)).memberIds.includes(assistantId));
+  assert.deepEqual((await project(owner)).managerIds,[peerId]);
+  await owner.call('POST',`workspaces/${workspaceId}/remove-member`,{userId:peerId});
+  assert.deepEqual((await project(owner)).managerIds,[]);
+  await peer.call('PATCH',path,{workflow:'normal'},404);
+  await membership(owner,'appoint-manager',assistantId);
+  await membership(owner,'remove',creatorId);
+  assert.equal((await project(creator)).canManageManagers,false);
+  await membership(assistant,'add',creatorId,403);
+  await membership(creator,'appoint-manager',assistantId,403);
 });
 
 test('individual creation frees a slot only at 100% and respects reopened projects', async t => {
@@ -605,7 +671,7 @@ test('project moves into and out of an organization preserve nested work and che
   const {token} = await owner.call('POST','workspaces/'+group+'/invites');
   await member.call('POST','join',{token});
   const {id:projectId} = await owner.call('POST','projects',{workspaceId:group,name:'โปรเจกต์'},201);
-  await owner.call('PATCH','projects/'+projectId+'/members',{action:'add',userId:memberId});
+  await owner.call('PATCH','projects/'+projectId+'/members',{action:'appoint-manager',userId:memberId});
   const {id:root} = await owner.call('POST','tasks',{workspaceId:group,projectId,title:'งานหลัก',assigneeIds:[ownerId,memberId]},201);
   const {id:child} = await owner.call('POST','tasks',{workspaceId:group,parentId:root,title:'งานย่อย'},201);
   const {id:grandchild} = await owner.call('POST','tasks',{workspaceId:group,parentId:child,title:'งานย่อยชั้นสอง'},201);
@@ -621,10 +687,13 @@ test('project moves into and out of an organization preserve nested work and che
   assert.equal(preview.subtasks,2);
   assert.equal(preview.removedAssignments,1);
   assert.equal(preview.revokedShares,1);
+  assert.equal(preview.revokedProjectManagers,1);
   await owner.call('POST',move,{destinationId:company,review:preview.review});
   const verify = async destination => {
     const state = await owner.state();
-    assert.equal(state.projects.find(project=>project.id===projectId).workspaceId,destination);
+    const project = state.projects.find(project=>project.id===projectId);
+    assert.equal(project.workspaceId,destination);
+    assert.deepEqual(project.managerIds,[]);
     const moved = [root,child,grandchild].map(id=>state.tasks.find(task=>task.id===id));
     assert.ok(moved.every(task=>task.workspaceId===destination && task.projectId===projectId));
     assert.deepEqual(moved.map(task=>task.parentId),[null,root,child]);
