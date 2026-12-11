@@ -30,36 +30,39 @@ function editorContent(editor: Editor) {
 }
 
 export function createDescriptionEditor(root: HTMLElement, content: string, {
-  field = 'description', onUpdate, mentionPeople,
+  field = 'description', onUpdate, mentionPeople, onEscape,
 }: {
   field?: 'description' | 'comment';
   onUpdate?: (content: ReturnType<typeof editorContent>) => void;
   mentionPeople?: () => Person[];
+  onEscape?: () => void;
 } = {}) {
   const isComment = field === 'comment';
   const groupLabel = isComment ? 'จัดรูปแบบความคิดเห็น' : 'จัดรูปแบบรายละเอียด';
   const placeholder = isComment ? 'เขียนความคิดเห็น…' : 'เพิ่มรายละเอียดของงาน';
+  const dropdownName = (name: string) => `${field}-${name}`;
+  const renderDropdown: typeof dropdown = (name, ...options) => dropdown(dropdownName(name), ...options);
   const tools = toolGroups.flat();
   const toolMarkup = toolGroups.map(group => `<div class="td-rich-tools">${group.map(({name,label,glyph,toggle}) =>
     `<button type="button" data-rich-format="${name}" aria-label="${label}" title="${label}"${toggle ? ' aria-pressed="false"' : ''}>${glyph}</button>`).join('')}</div>`);
   root.innerHTML = `<div class="td-rich-toolbar" role="group" aria-label="${groupLabel}">
-      ${dropdown('heading', 'รูปแบบย่อหน้า', [[0, 'ย่อหน้า'], ...headingLevels.map(level => [level, `หัวข้อ ${level}`] as const)])}
+      ${renderDropdown('heading', 'รูปแบบย่อหน้า', [[0, 'ย่อหน้า'], ...headingLevels.map(level => [level, `หัวข้อ ${level}`] as const)])}
       ${toolMarkup[0]}
       <div class="td-rich-tools">
-        ${dropdown('color', 'สีข้อความ', colors, 'สีข้อความ')}
-        ${dropdown('highlight', 'สีไฮไลต์', highlights, 'ไฮไลต์')}
-        ${dropdown('align', 'การจัดแนว', alignments, 'จัดแนว')}
+        ${renderDropdown('color', 'สีข้อความ', colors, 'สีข้อความ')}
+        ${renderDropdown('highlight', 'สีไฮไลต์', highlights, 'ไฮไลต์')}
+        ${renderDropdown('align', 'การจัดแนว', alignments, 'จัดแนว')}
       </div>
       ${toolMarkup[1]}
       <div class="td-rich-tools">
         ${mentionPeople ? `<button type="button" data-rich-mention aria-label="แท็กสมาชิก" title="แท็กสมาชิก (@)">${icon('at-sign', 17)}</button>` : ''}
         <button type="button" data-rich-link aria-label="จัดการลิงก์" title="จัดการลิงก์" aria-pressed="false" aria-haspopup="dialog">${icon('link', 17)}</button>
-        ${dropdown('insert', 'แทรกเนื้อหา', [['link', 'แทรกลิงก์'], ...insertTools.map(({name, label}) => [name, label] as const)], '＋ แทรก')}
+        ${renderDropdown('insert', 'แทรกเนื้อหา', [['link', 'แทรกลิงก์'], ...insertTools.map(({name, label}) => [name, label] as const)], '＋ แทรก')}
       </div>
       ${toolMarkup[2]}
       <div class="td-rich-tools" data-rich-context hidden>
-        ${dropdown('table', 'จัดการตาราง', tableTools, 'จัดการตาราง')}
-        ${dropdown('language', 'ภาษาของบล็อกโค้ด', languages)}
+        ${renderDropdown('table', 'จัดการตาราง', tableTools, 'จัดการตาราง')}
+        ${renderDropdown('language', 'ภาษาของบล็อกโค้ด', languages)}
       </div>
     </div><div data-rich-text></div>
     <div class="td-rich-slash" role="listbox" aria-label="แทรกเนื้อหา" hidden></div>
@@ -68,7 +71,7 @@ export function createDescriptionEditor(root: HTMLElement, content: string, {
   const toolbar = root.querySelector('.td-rich-toolbar');
   const menus = bindDropdowns();
   const bind = (name: string, change: (value: string) => void, actions = false) =>
-    menus.bind(toolbar.querySelector<HTMLElement>(`[data-dropdown="${name}"]`), change, {actions});
+    menus.bind(toolbar.querySelector<HTMLElement>(`[data-dropdown="${dropdownName(name)}"]`), change, {actions});
   const heading = bind('heading', value => {
     const level = headingLevels.find(level => String(level) === value);
     if (level) editor.chain().focus().setHeading({level}).run();
@@ -204,7 +207,12 @@ export function createDescriptionEditor(root: HTMLElement, content: string, {
       },
       handleKeyDown(_view, event) {
         if (mentions?.handleKey(event)) return true;
-        if (!slash || event.isComposing) return false;
+        if (event.isComposing) return false;
+        if (!slash) {
+          if (event.key !== 'Escape' || !onEscape) return false;
+          queueMicrotask(onEscape);
+          return true;
+        }
         if (event.key === 'Enter' && !event.shiftKey) return runSlash(activeOption);
         if (event.key === 'Escape') {
           dismissed = `${slash.from}:${slash.query}`;

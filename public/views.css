@@ -231,24 +231,25 @@
 .mt-board-card.mt-place-before { box-shadow: 0 -3px var(--accent); }
 .mt-board-card.mt-place-after { box-shadow: 0 3px var(--accent); }
 .mt-column-editor { position: relative; }
-.mt-editable-column { position: relative; }
-.mt-editable-column .mt-column-head { padding-inline-end: 31px; }
-.mt-editable-column > .mt-column-editor { position: static; }
-.mt-editable-column > .mt-column-editor > summary { position: absolute; inset-block-start: 11px; inset-inline-end: 11px; justify-content: center; width: 26px; border-radius: 6px; }
-.mt-editable-column > .mt-column-editor > summary:hover,
-.mt-editable-column > .mt-column-editor[open] > summary { background: var(--accent-soft); }
 .mt-column-editor summary { display: flex; align-items: center; gap: 6px; min-height: 26px; padding-inline: 4px; cursor: pointer; color: var(--accent-strong); }
 .mt-column-editor summary::-webkit-details-marker { display: none; }
 .mt-column-editor form { display: grid; gap: 6px; }
-.mt-editable-column > .mt-column-editor form { margin-bottom: 10px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 .mt-column-editor input { min-width: 0; padding: 5px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); }
 .mt-column-editor-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
 .mt-view :is(.mt-column-editor, .mt-board-add) .primary { color: #fff; }
 .mt-column-editor .primary { justify-content: center; min-height: 30px; padding: 3px 8px; }
-.mt-column-editor .danger { display: flex; align-items: center; justify-content: center; gap: 5px; padding: 3px; }
 .mt-column-head .mt-status { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .mt-column-head { gap: 8px; font-weight: 600; margin-bottom: 10px; min-height: 26px; }
-.mt-column-head .mt-icon-button { margin-left: auto; }
+.mt-view .mt-column-menu-trigger { flex: none; margin-inline-start: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+.mt-view .mt-column-head:has(.mt-column-menu:popover-open) .mt-column-menu-trigger { color: var(--accent-strong); background: var(--accent-soft); }
+.mt-column-menu { position: fixed; inset: auto; margin: 0; width: max-content; max-width: calc(100vw - 16px); padding: 4px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
+.mt-column-menu:popover-open { display: grid; }
+@supports (position-area: block-end span-inline-start) {
+  .mt-column-menu { position-area: block-end span-inline-start; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; justify-self: end; margin-block: 4px; }
+}
+.mt-column-menu button { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 5px 9px; border: 0; border-radius: 5px; background: transparent; color: inherit; text-align: start; font-weight: 550; }
+.mt-column-menu button:is(:hover, :focus-visible) { background: var(--surface-2); }
+.mt-column-menu button.danger { margin-top: 4px; border-top: 1px solid var(--line); border-radius: 0 0 5px 5px; color: light-dark(#ae4140, #ec9893); }
 .mt-card-list { display: grid; gap: 8px; }
 .mt-task-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 14px; }
 .mt-view .mt-card.mt-list-card {
@@ -320,8 +321,8 @@
 .mt-board-move { position: absolute; inset: 8px 8px auto auto; z-index: 1; width: 28px; height: 28px; }
 .mt-touch-grip { display:none; }
 @media (pointer:coarse), (max-width:620px) {
-  .mt-editable-column .mt-column-head {padding-inline-end:42px}
-  .mt-editable-column > .mt-column-editor > summary {width:36px;min-height:36px;inset-block-start:7px;inset-inline-end:7px}
+  .mt-view .mt-column-menu-trigger {width:40px;height:40px}
+  .mt-column-menu button {min-height:40px}
   .mt-board-card:has(.mt-touch-grip) .mt-board-open {padding-inline-end:50px}
   .mt-board-card:has(.mt-board-move):has(.mt-touch-grip) .mt-board-open {padding-inline-end:102px}
   .mt-board-move {inset:6px 52px auto auto;width:44px;height:44px;border:1px solid var(--line);border-radius:8px;background:var(--surface-2);color:var(--accent-strong)}

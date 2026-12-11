@@ -71,7 +71,8 @@ test('team consent, independent collaboration responsibilities, and scope are en
   const owner = client(), lead = client(), peer = client(), helper = client(), guest = client();
   const ownerAccount = await owner.register('collaboration-owner@example.test');
   const leadAccount = await lead.register('collaboration-lead@example.test');
-  const peerAccount = await peer.register('collaboration-peer@example.test');
+  const peerEmail = 'collaboration-peer@example.test';
+  const peerAccount = await peer.register(peerEmail);
   const helperEmail = 'collaboration-helper@example.test';
   const guestEmail = 'collaboration-guest@example.test';
   const helperAccount = await helper.register(helperEmail);
@@ -84,7 +85,7 @@ test('team consent, independent collaboration responsibilities, and scope are en
     actor.call('PATCH',`${invitations}/${id}`,{action,reason},status);
   const projects = rows(owner.store,'projects');
   const leadEmail = 'collaboration-lead@example.test';
-  for (const [email,recipient] of [[leadEmail,lead],['collaboration-peer@example.test',peer]] as const) {
+  for (const [email,recipient] of [[leadEmail,lead],[peerEmail,peer]] as const) {
     const named = await invite(owner,'team',team,'member',email);
     assert.equal(named.status,'pending_acceptance');
     assert.ok(!(await recipient.state()).workspaces.some(space=>space.id === team));
@@ -120,6 +121,14 @@ test('team consent, independent collaboration responsibilities, and scope are en
   const sibling = await card('การ์ดอีกใบ');
   await peer.call('GET',taskPath(target));
   await peer.call('PATCH',taskPath(target),{title:'ไม่อยู่ในความรับผิดชอบ',version:1},403);
+  const internalHelp = await invite(lead,'task',target,'helper',peerEmail);
+  await act(peer,internalHelp.id,'accept');
+  const editableTask = (await peer.state()).tasks.find(task=>task.id===target);
+  assert.equal(editableTask.canEdit,true);
+  assert.equal(editableTask.canManageStructure,false);
+  await peer.call('PATCH',taskPath(target),{assigneeIds:[peerAccount.id],version:editableTask.version},403);
+  assert.equal(await rows(owner.store,'assignments').countDocuments({taskId:target,userId:peerAccount.id}),0);
+  await act(lead,internalHelp.id,'revoke');
   const help = await invite(lead,'task',target,'helper',guestEmail);
   assert.equal(help.status,'pending_review');
   await guest.call('GET',taskPath(target),undefined,404);

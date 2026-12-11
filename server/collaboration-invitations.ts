@@ -65,8 +65,8 @@ type Scope = {
   scopeType:CollaborationScopeType; scopeId:string; workspaceId:string; title:string;
   project:Project|null; task:Task|null;
 };
-type Input = { scopeType?:unknown; scopeId?:unknown; identifier?:unknown; role?:unknown; includeDescendants?:unknown; sourceProjectId?:unknown; delivery?:unknown };
-type Target = { id?:string; email:string; emailAddressSelected?:boolean };
+type Input = { scopeType?:unknown; scopeId?:unknown; identifier?:unknown; recipientId?:unknown; role?:unknown; includeDescendants?:unknown; sourceProjectId?:unknown; delivery?:unknown };
+type Target = { id?:string; email:string; emailAddressSelected?:boolean; requireTeamMember?:boolean };
 const opt = (store:Store) => ({session:store.session});
 const invitations = (store:Store) => store.db.collection<CollaborationInvitation>(collaborationCollection);
 const blocked = () => new ApiError(403, 'คุณไม่มีสิทธิ์ดำเนินการกับคำเชิญนี้');
@@ -209,6 +209,8 @@ async function queue(
   if (!current || current.workspaceId !== scope.workspaceId) throw noAccess();
   const targetMember = Boolean(target.id && await memberRole(store,current.workspaceId,target.id));
   if (!await canStartInvitation(store,current,actor.id,role,targetMember,sourceProjectId)) throw blocked();
+  if (current.scopeType === 'team' && targetMember) return {id:'',status:'accepted'};
+  if (target.requireTeamMember && !targetMember) throw new ApiError(400,'เลือกผู้รับคำเชิญจากสมาชิกในทีม');
   if (current.scopeType === 'project' && (role === 'manager' || role === 'member') && !targetMember) {
     throw new ApiError(400,'เลือกบัญชีจากสมาชิกในทีมสำหรับบทบาทนี้');
   }
@@ -542,6 +544,8 @@ export async function createCollaborationInvitation(store:Store, req:IncomingMes
   const role = choice(input.role,collaborationRoles);
   const delivery = choice(input.delivery ?? 'account',['account','link','email'] as const);
   const sourceProjectId = input.sourceProjectId === undefined ? undefined : idField(input.sourceProjectId);
+  const recipientId = input.recipientId === undefined ? undefined : idField(input.recipientId);
+  if (recipientId && (scopeType !== 'project' || input.identifier !== undefined)) throw new ApiError(400,'ผู้รับที่เลือกใช้กับคำเชิญโปรเจกต์เท่านั้น');
   if (input.includeDescendants !== undefined && typeof input.includeDescendants !== 'boolean') {
     throw new ApiError(400,'กรุณาระบุขอบเขตงานย่อย');
   }
@@ -552,7 +556,13 @@ export async function createCollaborationInvitation(store:Store, req:IncomingMes
     requireRealAccount(actor);
     const scope = await loadScope(tx,scopeType,scopeId);
     if (!scope || !await memberRole(tx,scope.workspaceId,actor.id)) throw noAccess();
-    const target = await lookupRecipient(tx,input.identifier);
+    let target: Target;
+    if (recipientId) {
+      const person = await rows(tx,'users').findOne<Person>({_id:recipientId,demo:{$nin:[1,true]}},opt(tx));
+      const email = emailAddress(person?.email);
+      if (!email) throw new ApiError(400,'เลือกผู้รับคำเชิญจากสมาชิกในทีม');
+      target = {id:recipientId,email,requireTeamMember:true};
+    } else target = await lookupRecipient(tx,input.identifier);
     if (delivery === 'email' && !getMail()) throw new ApiError(503,'ระบบส่งอีเมลยังไม่พร้อม กรุณาใช้คำเชิญในแอปหรือลิงก์');
     const includeDescendants = scopeType === 'project' || (scopeType === 'task' && input.includeDescendants === true);
     return queue(tx,actor,scope,role,target,includeDescendants,delivery,sourceProjectId);

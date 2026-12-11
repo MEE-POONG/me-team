@@ -182,9 +182,14 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     else trash.push({ ...memberTask, expiresAt, deletedCount: deletedCounts.get(deletedBatch) });
   }
   const personIds = new Set(members.map(member => member.userId));
-  const people = await rows(store, 'users').find({ _id: { $in: [...personIds] } }, {
-    ...options, projection: { _id: 0, id: 1, name: 1, bio:1, imageUrl:imageUrlFor('users') },
-  }).sort(byCreation).toArray();
+  const people = (await rows(store, 'users').find({ _id: { $in: [...personIds] } }, {
+    ...options, projection: { _id: 0, id: 1, name: 1, bio:1, imageUrl:imageUrlFor('users'), profileDisplay:1, profileDetails:1 },
+  }).sort(byCreation).toArray()).map(({bio,profileDisplay,profileDetails,...person}) => ({
+    ...person,
+    ...(bio && profileDisplay?.showBio !== false ? {bio} : {}),
+    ...(profileDisplay?.showPhoto === false ? {hideProfilePhoto:true} : {}),
+    ...(profileDetails?.length ? {profileDetails:profileDetails.filter(detail => detail.visible)} : {}),
+  }));
   const guestPersonIds = [...guestIds].filter(id=>!personIds.has(id));
   if (guestPersonIds.length) people.push(...await rows(store,'users').find({_id:{$in:guestPersonIds}}, {
     ...options,projection:{_id:0,id:1,name:1},

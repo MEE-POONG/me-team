@@ -46,17 +46,23 @@ export function dialogPreviewUrl(dialog: HTMLDialogElement) {
   return select;
 }
 
-export function bindImagePreviews(dialog: HTMLDialogElement) {
-  const select = dialogPreviewUrl(dialog);
-  dialog.addEventListener('click', event => {
+export function bindImagePreviews(container: HTMLElement, signal?: AbortSignal) {
+  let pageUrl = '';
+  const select = container instanceof HTMLDialogElement ? dialogPreviewUrl(container) : (file?: File) => {
+    if (pageUrl) URL.revokeObjectURL(pageUrl);
+    pageUrl = file ? URL.createObjectURL(file) : '';
+    return pageUrl;
+  };
+  signal?.addEventListener('abort', () => select(), {once: true});
+  container.addEventListener('click', event => {
     const button = (event.target as Element).closest<HTMLButtonElement>('[data-clear-image-file]');
     if (!button || button.disabled) return;
     const picker = button.closest('fieldset').querySelector<HTMLInputElement>('[data-image-file]');
     picker.value = '';
     picker.dispatchEvent(new Event('change', {bubbles: true}));
     picker.focus({preventScroll: true});
-  });
-  dialog.addEventListener('change', event => {
+  }, {signal});
+  container.addEventListener('change', event => {
     const input = event.target;
     if (!(input instanceof HTMLInputElement) || !input.matches('[data-image-file], [data-image-remove]')) return;
     const editor = input.closest('fieldset')!;
@@ -78,7 +84,7 @@ export function bindImagePreviews(dialog: HTMLDialogElement) {
     if (url) image.src = url;
     else image.removeAttribute('src');
     if (problem) showNotice(problem);
-  });
+  }, {signal});
 }
 
 export async function validateImageSelection(container: ParentNode) {

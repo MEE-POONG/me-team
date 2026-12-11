@@ -1,7 +1,7 @@
 export const workspacePath = '/workspace';
 export const googleTaskLinkKey = 'meteam-google-task-link';
 
-export type WorkspacePage = 'overview' | 'tasks' | 'mine' | 'shared' | 'inbox' | 'trash' | 'project';
+export type WorkspacePage = 'overview' | 'tasks' | 'mine' | 'shared' | 'inbox' | 'trash' | 'profile' | 'project';
 export type WorkspaceRoute = { page: WorkspacePage; projectId: string | null };
 
 const pagePaths: Record<Exclude<WorkspacePage, 'project'>, string> = {
@@ -11,6 +11,7 @@ const pagePaths: Record<Exclude<WorkspacePage, 'project'>, string> = {
   shared: `${workspacePath}/shared`,
   inbox: `${workspacePath}/inbox`,
   trash: `${workspacePath}/trash`,
+  profile: `${workspacePath}/profile`,
 };
 
 export function workspaceRoutePath(page: WorkspacePage, projectId: string | null = null): string {
@@ -39,6 +40,7 @@ export function parseWorkspaceRoute(pathname: string): WorkspaceRoute | null {
   if (sharedProject) return { page: 'shared', projectId: sharedProject[1] };
   if (trimmed === pagePaths.inbox) return { page: 'inbox', projectId: null };
   if (trimmed === pagePaths.trash) return { page: 'trash', projectId: null };
+  if (trimmed === pagePaths.profile) return { page: 'profile', projectId: null };
   const project = /^\/workspace\/projects\/([\w-]+)$/.exec(trimmed);
   if (project) return { page: 'project', projectId: project[1] };
   return null;

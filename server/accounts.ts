@@ -6,6 +6,7 @@ import { rows, nextSeq, type Store } from './mongo.ts';
 import { ApiError, createWorkspace, stringField } from './tasks.ts';
 import { imageUrlFor } from './image-url.ts';
 import { normalizeUsername, usernameHint } from '../shared/account.ts';
+import { profileDetailLimit, type ProfileDetail, type ProfileDisplay } from '../shared/profile.ts';
 import { defaultTheme, normalizeThemeAccent, themeChoice, type Theme } from '../shared/theme.ts';
 import { revokeAccountMcpConnections } from './mcp-project-tokens.ts';
 import { closeCollaborationGrants } from './collaboration-invitations.ts';
@@ -112,7 +113,7 @@ export async function currentUser(store:Store, req:IncomingMessage) {
   if (!session) return null;
   const user = await rows(store,'users').findOne({_id:session.userId}, {session:store.session, projection:{
     _id:0, id:1, name:1, email:1, username:1, demo:1, accent:1, mode:1, bio:1, emailVerifiedAt:1, imageUrl:imageUrlFor('users'),
-    theme:1, themeRevision:1, themeImageRevision:1,
+    theme:1, themeRevision:1, themeImageRevision:1, profileDisplay:1, profileDetails:1,
     hasPassword:{$eq:[{$type:'$passwordHash'},'string']},
   }});
   if (!user) return null;
@@ -130,7 +131,9 @@ export async function currentUser(store:Store, req:IncomingMessage) {
     ...(user.themeImageRevision ? {themeImageUrl:'/api/theme/image/' + user.themeImageRevision} : {}),
     emailVerified:Boolean(user.emailVerifiedAt), hasPassword:user.hasPassword,
     ...(user.username ? {username:user.username} : {}),
-    ...(user.bio ? {bio:user.bio} : {}), ...(user.imageUrl ? {imageUrl:user.imageUrl} : {})};
+    ...(user.bio ? {bio:user.bio} : {}), ...(user.imageUrl ? {imageUrl:user.imageUrl} : {}),
+    ...(user.profileDisplay ? {profileDisplay:user.profileDisplay} : {}),
+    ...(user.profileDetails?.length ? {profileDetails:user.profileDetails} : {})};
 }
 
 export async function register(store:Store, input) {
@@ -165,12 +168,28 @@ export async function authenticate(store:Store, input) {
   return user.id;
 }
 
-export async function editProfile(store:Store,user:Actor,input:{name?:unknown,bio?:unknown,username?:unknown}) {
+export async function editProfile(store:Store,user:Actor,input:{name?:unknown,bio?:unknown,username?:unknown,profileDisplay?:unknown,profileDetails?:unknown}) {
   if (user.demo) throw new ApiError(403,'กรุณาเข้าสู่ระบบด้วยบัญชีจริง');
-  const updates:Record<string,string> = {};
+  const updates:Record<string,unknown> = {};
   if (input.name !== undefined) updates.name = stringField(input.name,'ชื่อที่แสดง',100,true);
   if (input.bio !== undefined) updates.bio = stringField(input.bio,'ประวัติย่อ',500);
   if (input.username !== undefined) updates.username = requireUsername(input.username);
+  if (input.profileDisplay !== undefined) {
+    const display = input.profileDisplay as Partial<ProfileDisplay>;
+    if (typeof display?.showBio !== 'boolean' || typeof display?.showPhoto !== 'boolean') {
+      throw new ApiError(400,'การตั้งค่าการแสดงโปรไฟล์ไม่ถูกต้อง');
+    }
+    updates.profileDisplay = {showBio:display.showBio,showPhoto:display.showPhoto};
+  }
+  if (input.profileDetails !== undefined) {
+    if (!Array.isArray(input.profileDetails) || input.profileDetails.length > profileDetailLimit) {
+      throw new ApiError(400,`เพิ่มรายละเอียดโปรไฟล์ได้สูงสุด ${profileDetailLimit} รายการ`);
+    }
+    updates.profileDetails = input.profileDetails.map((detail:Partial<ProfileDetail> | null):ProfileDetail => {
+      if (!detail || typeof detail.visible !== 'boolean') throw new ApiError(400,'รายละเอียดโปรไฟล์ไม่ถูกต้อง');
+      return {label:stringField(detail.label,'หัวข้อ',40,true),value:stringField(detail.value,'รายละเอียด',200,true),visible:detail.visible};
+    });
+  }
   if (!Object.keys(updates).length) throw new ApiError(400,'กรุณาระบุข้อมูลโปรไฟล์');
   try {
     await rows(store,'users').updateOne({_id:user.id},{$set:updates},{session:store.session});

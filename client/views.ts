@@ -1,6 +1,7 @@
 import { copyTaskLink, copyTaskLinkButton, taskCardId } from './task-links';
 import { avatar, dateLabel, esc, icon, priorityLabel, projectColor, terminal, todayKey } from './ui';
 import { entityImageSrc } from './entity-image';
+import { positionFieldPopover } from './dropdown';
 import type { Person, Project, Task, Workspace } from './types';
 import { taskBoardColumn, taskBoardColumnIds, type BoardColumn, type TaskBoard } from '../shared/task-board';
 import { isDecisionStage, statusLabel, statusOrder, workflowSteps, type Plan, type Status } from '../shared/workflow';
@@ -27,6 +28,7 @@ export interface ViewContext {
   onOpen: (id: string) => void;
   canCreate?: boolean;
   taskBoard?: TaskBoard;
+  onRenameBoardColumn?: (id: string) => void;
   onDeleteBoardColumn?: (id: string) => void;
   onMoveBoardCard?: (id: string) => void;
   onMoveBoardColumnCards?: (columnId: string) => void;
@@ -296,9 +298,11 @@ function board(env: ViewEnv) {
     const tasks = env.tasks.filter(task => cardColumn(task, env) === id)
       .sort((a,b) => (env.taskBoard ? a.boardPlacement?.rank ?? Infinity : 0) - (env.taskBoard ? b.boardPlacement?.rank ?? Infinity : 0));
     const isCustom = !Object.hasOwn(statusLabel,id);
-    return `<section class="mt-column mt-s-${isCustom ? 'todo' : id}${env.onBoardChange ? ' mt-editable-column' : ''}" data-lane="${id}">
-      <div class="mt-column-head"><span class="mt-status"><i></i>${esc(title)}</span><span class="mt-group-count">${tasks.length}</span></div>
-      ${env.onBoardChange ? columnEditor(column,visible.length>1,Boolean(env.onMoveBoardColumnCards && tasks.length && visible.length>1)) : ''}
+    return `<section class="mt-column mt-s-${isCustom ? 'todo' : id}" data-lane="${id}">
+      <header class="mt-column-head"><span class="mt-status"><i></i>${esc(title)}</span><span class="mt-group-count">${tasks.length}</span>
+        ${env.onRenameBoardColumn ? columnMenu(column, visible.length > 1 && Boolean(env.onDeleteBoardColumn),
+          visible.length > 1 && tasks.length > 0 && Boolean(env.onMoveBoardColumnCards)) : ''}
+      </header>
       <div class="mt-card-list">${tasks.map(task => boardCard(task, env)).join('')}</div>
       ${(id === 'todo' || isCustom) && env.canCreate !== false ? `<details class="mt-board-add"><summary>${icon('plus', 15)} ${env.taskBoard ? 'เพิ่มงานย่อย' : 'เพิ่มงาน'}</summary>
         <form data-board-create${isCustom ? ` data-column-id="${id}"` : ''}><input name="title" aria-label="ชื่องาน" placeholder="ชื่องาน" maxlength="200" required>
@@ -308,19 +312,27 @@ function board(env: ViewEnv) {
   }).join('')}</div>`;
 }
 
-function columnEditor(column?: BoardColumn, canDelete = false, canMoveCards = false) {
-  const label = column ? 'เปลี่ยนชื่อคอลัมน์' : 'เพิ่มคอลัมน์';
+function columnEditor() {
   return `<details class="mt-column-editor">
-    <summary aria-label="${label}${column ? ' '+esc(column.title) : ''}" title="${label}">${icon(column ? 'pencil' : 'plus',15)}${column ? '' : label}</summary>
-    <form data-board-create data-column-action="${column ? 'rename' : 'add'}"${column ? ` data-column-id="${column.id}"` : ''}>
-      <input name="title" aria-label="ชื่อคอลัมน์" placeholder="ชื่อคอลัมน์" maxlength="80" value="${esc(column?.title ?? '')}" required>
+    <summary data-add-board-column>${icon('plus',15)}เพิ่มคอลัมน์</summary>
+    <form data-board-create data-column-action="add">
+      <input name="title" aria-label="ชื่อคอลัมน์" placeholder="ชื่อคอลัมน์" maxlength="80" required>
       <div class="mt-column-editor-actions">
-        ${canMoveCards && column ? `<button type="button" class="text-btn" data-action="move-board-column-cards" data-id="${column.id}">${icon('arrow-left-right',14)}ย้ายงาน</button>` : ''}
-        ${canDelete && column ? `<button type="button" class="text-btn danger" data-action="delete-board-column" data-id="${column.id}">${icon('trash-2',14)}ลบคอลัมน์</button>` : ''}
-        <button type="submit" class="primary">${column ? 'บันทึก' : 'เพิ่ม'}</button>
+        <button type="submit" class="primary">เพิ่ม</button>
       </div>
     </form>
   </details>`;
+}
+
+function columnMenu(column: BoardColumn, canDelete: boolean, canMoveCards: boolean) {
+  const id = esc(column.id), title = esc(column.title), menuId = `mt-column-menu-${id}`;
+  return `<button type="button" class="mt-icon-button mt-column-menu-trigger" data-column-menu-trigger="${id}"
+      popovertarget="${menuId}" aria-label="ตัวเลือกคอลัมน์ ${title}" title="ตัวเลือกคอลัมน์">${icon('ellipsis',18)}</button>
+    <div class="mt-column-menu" id="${menuId}" popover="auto" role="group" aria-label="ตัวเลือกคอลัมน์ ${title}">
+      <button type="button" data-action="rename-board-column" data-id="${id}">${icon('pencil',15)}เปลี่ยนชื่อคอลัมน์</button>
+      ${canMoveCards ? `<button type="button" data-action="move-board-column-cards" data-id="${id}">${icon('arrow-left-right',15)}ย้ายงานจากคอลัมน์</button>` : ''}
+      ${canDelete ? `<button type="button" class="danger" data-action="delete-board-column" data-id="${id}">${icon('trash-2',15)}ลบคอลัมน์</button>` : ''}
+    </div>`;
 }
 
 function cardColumn(task: Task, env: ViewEnv) {
@@ -434,6 +446,14 @@ function closest(target: EventTarget | null, selector: string): HTMLElement | nu
 export function renderViews(container: HTMLElement, ctx: ViewContext) {
   const env = scope(ctx);
   container.innerHTML = `<div class="mt-view">${(views[ctx.view] || list)(env)}</div>`;
+  if (!CSS.supports('position-area', 'block-end span-inline-start')) {
+    for (const menu of container.querySelectorAll<HTMLElement>('.mt-column-menu')) {
+      const trigger = menu.previousElementSibling as HTMLButtonElement;
+      menu.ontoggle = () => {
+        if (menu.matches(':popover-open')) positionFieldPopover(trigger, menu, 170, 240);
+      };
+    }
+  }
   function refresh(button: HTMLElement) {
     renderViews(container, ctx);
     const target = Array.from(container.querySelectorAll<HTMLElement>('[data-action]')).find(el =>
@@ -450,12 +470,18 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
     }
     const { action, id, key, status, date } = button.dataset;
     event.stopPropagation();
+    const columnMenu = button.closest<HTMLElement>('.mt-column-menu');
+    if (columnMenu) {
+      columnMenu.hidePopover();
+      (columnMenu.previousElementSibling as HTMLButtonElement).focus({ preventScroll: true });
+    }
     switch (action) {
       case 'open': ctx.onOpen(id); return;
       case 'copy-task-link': void copyTaskLink(id, ctx.notify); return;
       case 'move-to-folder': ctx.onMoveToFolder?.(id); return;
       case 'move-to-project': ctx.onMoveToProject?.(id); return;
       case 'delete-task': ctx.onDeleteTask?.(id); return;
+      case 'rename-board-column': ctx.onRenameBoardColumn?.(id); return;
       case 'delete-board-column': ctx.onDeleteBoardColumn?.(id); return;
       case 'move-board-card': ctx.onMoveBoardCard?.(id); return;
       case 'move-board-column-cards': ctx.onMoveBoardColumnCards?.(id); return;

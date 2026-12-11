@@ -1,6 +1,7 @@
 import { workspaceRoutePath } from '../shared/routes';
 import { api, contentSkeleton, esc, icon, setButtonLoading } from './ui';
-import type { AppState, Task } from './types';
+import type { AppState, Person, Task } from './types';
+import { bindPersonPicker, personPicker } from './person-picker';
 import type { CollaborationAction as InvitationAction, CollaborationDelivery as Delivery, CollaborationEntry,
   CollaborationInbox as CollaborationQueue, CollaborationRole as Role, CollaborationScopeType as Scope, CollaborationStatus as Status } from '../shared/collaboration';
 export type { CollaborationEntry, CollaborationInbox as CollaborationQueue, CollaborationAction as InvitationAction } from '../shared/collaboration';
@@ -15,6 +16,7 @@ type DeliveryResult = { id: string; status: Status; link?: string; deliveryFaile
 type Target = {
   scopeType: Scope; scopeId: string; title: string; roles: Role[];
   sourceProjectId?: string; canShareRead?: boolean; openRead?: () => void; onChange?: () => void;
+  teamCandidates?: Person[]; emailAvailable?: () => Promise<boolean>;
 };
 
 const scopeLabel = { team: 'ทีม', project: 'โปรเจกต์', task: 'งานหรือการ์ด' } satisfies Record<Scope, string>;
@@ -116,12 +118,12 @@ function dialogFor(title: string) {
   return { dialog, close, body: dialog.querySelector<HTMLElement>('.dialog-body') };
 }
 
-export function openCollaborationInvite(target: Target) {
+export function mountCollaborationForm(body: HTMLElement, target: Target) {
   const { scopeType, scopeId, sourceProjectId, roles } = target;
-  const { dialog, close, body } = dialogFor(scopeType === 'team' ? (sourceProjectId ? 'ขอเชิญเข้าทีม' : 'เชิญเข้าทีม') : 'เชิญร่วมงาน');
   body.innerHTML = `<p class="share-task-title collaboration-trail">${esc(target.title)}</p>
     <form class="project-share-invite-form share-invite-form" data-collaboration-form>
-      <label class="field">อีเมลหรือชื่อผู้ใช้<input name="identifier" required maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false" autofocus></label>
+      ${target.teamCandidates?.length ? personPicker('ค้นหาสมาชิกทีม หรือพิมพ์อีเมลหรือชื่อผู้ใช้', true) :
+        '<label class="field">อีเมลหรือชื่อผู้ใช้<input name="identifier" required maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false"></label>'}
       ${roles.length === 1 ? `<input type="hidden" name="role" value="${roles[0]}"><p class="form-help">บทบาท · ${roleLabel(roles[0], scopeType)}</p>` :
         `<label class="field">บทบาท<select name="role">${roles.map(role => `<option value="${role}">${roleLabel(role, scopeType)}</option>`).join('')}</select></label>`}
       ${scopeType === 'task' ? '<label class="collaboration-checkbox"><input type="checkbox" name="includeDescendants">รวมงานย่อยในขอบเขตคำเชิญ</label>' : ''}
@@ -137,12 +139,15 @@ export function openCollaborationInvite(target: Target) {
   const result = body.querySelector<HTMLElement>('[data-invite-result]');
   const error = body.querySelector<HTMLElement>('[data-invite-error]');
   const linkHost = body.querySelector<HTMLElement>('[data-invite-link]');
+  const picker = form.querySelector<HTMLElement>('[data-person-picker]');
+  const search = picker ? bindPersonPicker(picker, target.teamCandidates, true) : undefined;
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (submit.disabled) return;
     const data = new FormData(form);
     const delivery = data.get('delivery') as Delivery;
     const identifier = String(data.get('identifier') ?? '').trim();
+    const recipientId = String(data.get('recipientId') ?? '');
     if (!identifier) return form.querySelector('input').focus();
     const role = data.get('role') as Role;
     result.textContent = '';
@@ -151,11 +156,16 @@ export function openCollaborationInvite(target: Target) {
     setButtonLoading(submit, true);
     try {
       const saved = await api<DeliveryResult>(collaborationEndpoint, 'POST', {
-        scopeType, scopeId, sourceProjectId, role, identifier, delivery, includeDescendants: data.has('includeDescendants'),
+        scopeType, scopeId, sourceProjectId, role, ...(recipientId ? {recipientId} : {identifier}), delivery,
+        includeDescendants: data.has('includeDescendants'),
       });
       target.onChange?.();
-      if (!dialog.open) return;
-      result.textContent = saved.id ? statusLabel[saved.status] : 'ผู้รับมีสิทธิ์นี้อยู่แล้ว';
+      if (!body.isConnected) return;
+      result.textContent = saved.id ? statusLabel[saved.status] : scopeType === 'team' ? 'ผู้รับเป็นสมาชิกทีมอยู่แล้ว' : 'ผู้รับมีสิทธิ์นี้อยู่แล้ว';
+      if (saved.id) {
+        if (search) search.reset();
+        else form.querySelector<HTMLInputElement>('[name="identifier"]').value = '';
+      }
       if (saved.deliveryFailed) error.textContent = 'บันทึกคำเชิญแล้ว ส่งอีเมลอีกครั้งได้จากรายการคำเชิญที่ส่ง';
       if (saved.link) {
         const url = collaborationLink(saved.link);
@@ -175,12 +185,20 @@ export function openCollaborationInvite(target: Target) {
       error.textContent = failure.message;
     } finally { setButtonLoading(submit, false); }
   });
-  body.querySelector('[data-open-view-share]')?.addEventListener('click', () => { close(); target.openRead?.(); });
+  body.querySelector('[data-open-view-share]')?.addEventListener('click', () => target.openRead?.());
+  const availability = target.emailAvailable ?? (() => api<CollaborationQueue>(collaborationEndpoint).then(queue => queue.emailAvailable));
+  void availability().then(enabled => {
+    form.querySelector<HTMLOptionElement>('option[value="email"]').disabled = !enabled;
+  }).catch(() => {});
+}
+
+export function openCollaborationInvite(target: Target) {
+  const { scopeType, sourceProjectId } = target;
+  const { dialog, close, body } = dialogFor(scopeType === 'team' ? (sourceProjectId ? 'ขอเชิญเข้าทีม' : 'เชิญเข้าทีม') : 'เชิญร่วมงาน');
+  mountCollaborationForm(body, { ...target, openRead: target.openRead && (() => { close(); target.openRead?.(); }) });
+  body.querySelector<HTMLElement>('[name="identifier"]')?.setAttribute('autofocus', '');
   document.body.append(dialog);
   dialog.showModal();
-  void api<CollaborationQueue>(collaborationEndpoint).then(queue => {
-    if (dialog.open) form.querySelector<HTMLOptionElement>('option[value="email"]').disabled = !queue.emailAvailable;
-  }).catch(() => {});
   return close;
 }
 

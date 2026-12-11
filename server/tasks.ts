@@ -531,6 +531,7 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
   } else if (('parentId' in input && input.parentId !== task.parentId) || ('workspaceId' in input && input.workspaceId !== task.workspaceId)) {
     throw new ApiError(400,'ยังไม่รองรับการเปลี่ยนงานแม่หรือย้ายพื้นที่');
   }
+  if (!task.shared && input.assigneeIds !== undefined) requireTaskStructure(task);
   const { descriptionHtml, ...fields } = validateFields(input);
   validateRange({...task,...fields});
   const plan = await planChange(s,actorId,task,input);

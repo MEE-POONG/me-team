@@ -20,7 +20,9 @@ const formLoadingLabels: Record<string, string> = {
   'task-folder-create': 'กำลังสร้างโฟลเดอร์…', 'workspace-delete': 'กำลังลบพื้นที่ทำงาน…',
   'project-delete': 'กำลังลบโปรเจกต์…', 'task-delete': 'กำลังย้ายงานเข้าถังขยะ…',
   'project-assignees': 'กำลังบันทึกผู้รับผิดชอบ…',
+  profile: 'กำลังบันทึกโปรไฟล์…',
   'task-folder-delete': 'กำลังลบโฟลเดอร์…', 'task-board-column-delete': 'กำลังลบคอลัมน์…',
+  'task-board-column-rename': 'กำลังเปลี่ยนชื่อคอลัมน์…',
   'task-board-card-move': 'กำลังย้ายงาน…', 'task-board-column-move': 'กำลังย้ายงาน…',
   feedback: 'กำลังส่งข้อเสนอแนะ…',
 };
@@ -156,7 +158,7 @@ function account() {
     ${u.bio ? `<p class="team-description">${esc(u.bio)}</p>` : ''}
     <div class="account-menu">
       <button type="button" class="pick-row" data-panel="billing">${icon('layers', 18)}<span class="row-text">แพ็กเกจและโควตาโปรเจกต์</span>${icon('chevron-right', 16)}</button>
-      <button class="pick-row" data-panel="profile">${icon('user-round', 18)}<span class="row-text">แก้ไขโปรไฟล์</span>${icon('chevron-right', 16)}</button>
+      <button type="button" class="pick-row" data-panel="profile">${icon('user-round', 18)}<span class="row-text">แก้ไขโปรไฟล์</span>${icon('chevron-right', 16)}</button>
       ${u.hasPassword ? `<button class="pick-row" data-panel="password">${icon('lock-keyhole', 18)}<span class="row-text">เปลี่ยนรหัสผ่าน</span>${icon('chevron-right', 16)}</button>
       <button class="pick-row" data-panel="recovery">${icon('key-round', 18)}<span class="row-text">สร้างรหัสกู้บัญชีชุดใหม่</span>${icon('chevron-right', 16)}</button>` : ''}
     </div><div class="dialog-actions"><button class="secondary" data-logout>ออกจากระบบ</button></div>`}`);
@@ -437,7 +439,8 @@ function panel(type, returned?: BillingReturn, projectWorkspaceId?: string) {
   if (type === 'filters') return content('ตัวกรองงาน', `<form data-form="filters"><label class="field">สถานะ<select name="status">${options({ '': 'ทุกสถานะ', ...statusLabel }, ui.status)}</select></label><label class="field">ความสำคัญ<select name="priority">${options({ '': 'ทุกระดับ', ...priorityLabel }, ui.priority)}</select></label><div class="form-footer"><button type="button" class="secondary" data-clear>ล้างตัวกรอง</button><button class="primary" type="submit">แสดงงาน</button></div></form>`);
 }
 export function showDialog(type, itemId?: string, returned?: BillingReturn) {
-  if (!['account', 'settings', 'billing', 'feedback', 'workspaces', 'workspace', 'team', 'team-settings', 'profile', 'project', 'project-choose-workspace', 'project-plan', 'project-members', 'project-assignees', 'project-delete', 'join', 'filters', 'members', 'task-folder-create', 'task-folder-move', 'task-folder-manage', 'task-project-move', 'task-delete', 'task-board-column-delete', 'task-board-card-move', 'task-board-column-move'].includes(type)) return;
+  const columnAction = ['task-board-column-rename', 'task-board-column-delete', 'task-board-column-move'].includes(type);
+  if (!columnAction && !['account', 'settings', 'billing', 'feedback', 'workspaces', 'workspace', 'team', 'team-settings', 'profile', 'project', 'project-choose-workspace', 'project-plan', 'project-members', 'project-assignees', 'project-delete', 'join', 'filters', 'members', 'task-folder-create', 'task-folder-move', 'task-folder-manage', 'task-project-move', 'task-delete', 'task-board-card-move'].includes(type)) return;
   if (type === 'project-choose-workspace' && !context.state().workspaces.some(isProjectDestination)) return;
   if (type === 'project') {
     const ws: Workspace | undefined = context.workspace();
@@ -449,21 +452,30 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
   if (type === 'project-assignees' && !findWorkspaceProject(context.ui.projectId)?.canManageManagers) return;
   const task = ['task-folder-move', 'task-project-move', 'task-delete', 'task-board-card-move'].includes(type) ? context.state().tasks.find(item => item.id === itemId) : null;
   const folder = type === 'task-folder-manage' ? context.state().taskFolders?.find(item => item.id === itemId) : null;
-  const boardParent = ['task-board-column-delete', 'task-board-card-move', 'task-board-column-move'].includes(type) ? context.boardTask() : null;
+  const boardParent = columnAction || type === 'task-board-card-move' ? context.boardTask() : null;
   const boardColumnName = (columnId?: string) => boardParent && columnId ? boardParent.board?.names?.[columnId] ?? boardParent.board?.columns?.find(column => column.id === columnId)?.title ?? statusLabel[columnId] : null;
-  const columnName = ['task-board-column-delete', 'task-board-column-move'].includes(type) ? boardColumnName(itemId) : null;
+  const columnName = columnAction ? boardColumnName(itemId) : null;
+  function focusColumn(columnId = itemId) {
+    if (!boardParent || context.boardTask()?.id !== boardParent.id) return;
+    const trigger = columnId ? document.querySelector<HTMLElement>(`[data-column-menu-trigger="${CSS.escape(columnId)}"]`) : null;
+    (trigger ?? document.querySelector<HTMLElement>('[data-add-board-column]'))?.focus();
+  }
   if (type === 'task-folder-move' && !task) return;
   if (type === 'task-project-move' && (!task || task.parentId || task.shared || task.canEdit === false || task.canManageStructure === false)) return;
   if (type === 'task-delete' && (!task || !task.canDelete)) return;
   if (type === 'task-folder-manage' && !folder) return;
-  if ((type === 'task-board-column-delete' || type === 'task-board-column-move') && (!columnName || boardParent?.canManageStructure === false)) return;
+  if (columnAction && (!columnName || !boardParent?.canEdit || boardParent.canManageStructure === false)) return;
   if (type === 'task-board-card-move' && (!boardParent || !(boardParent.canChangeStatus ?? boardParent.canEdit) || !task || task.parentId !== boardParent.id || !(task.canChangeStatus ?? task.canEdit))) return;
   closeDialog();
   const el = document.createElement('dialog');
   modal = el;
   el.className = 'app-dialog';
   document.body.append(el);
-  if (type === 'task-board-card-move' && boardParent && task) {
+  if (type === 'task-board-column-rename' && boardParent && columnName) {
+    content('เปลี่ยนชื่อคอลัมน์', `<form data-form="task-board-column-rename" data-id="${esc(boardParent.id)}" data-column-id="${esc(itemId)}">
+      ${input('ชื่อคอลัมน์', 'title', `value="${esc(columnName)}" required maxlength="80" autofocus`)}${footer('บันทึก')}
+    </form>`);
+  } else if (type === 'task-board-card-move' && boardParent && task) {
     const board = boardParent.board ?? {};
     const ids = taskBoardColumnIds(board);
     const sourceColumnId = taskBoardColumn(task, ids);
@@ -564,6 +576,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
     returned?.clear();
     if (modal !== el) return;
     modal = null;
+    if (columnAction && document.activeElement === document.body) focusColumn();
     if (type === 'feedback' && document.activeElement === document.body) {
       document.querySelector<HTMLElement>('[data-action="feedback"]')?.focus({ preventScroll: true });
     }
@@ -665,7 +678,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
     el.dataset.saving = '1'; f.inert = true; f.setAttribute('aria-busy', 'true');
     const button = f.querySelector<HTMLButtonElement>('[type="submit"]'); button.disabled = true;
     const closeButton = el.querySelector<HTMLButtonElement>('.dialog-head [data-close]'); closeButton.disabled = true;
-    if (!waitingForConfirmation) setLoadingNotice(el, f.dataset.deleted || f.dataset.imageSaved ? 'กำลังโหลดข้อมูลล่าสุด…' : f.dataset.createdId ? 'กำลังบันทึกรูป…' : formLoadingLabels[f.dataset.form] ?? 'กำลังบันทึกข้อมูล…');
+    if (!waitingForConfirmation) setLoadingNotice(el, f.dataset.deleted || f.dataset.imageSaved || f.dataset.columnSaved ? 'กำลังโหลดข้อมูลล่าสุด…' : f.dataset.createdId ? 'กำลังบันทึกรูป…' : formLoadingLabels[f.dataset.form] ?? 'กำลังบันทึกข้อมูล…');
     try {
       await validateImageSelection(f);
       switch (f.dataset.form) {
@@ -844,6 +857,18 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
           context.notify('ย้ายงานแล้ว');
           break;
         }
+        case 'task-board-column-rename': {
+          if (!f.dataset.columnSaved) {
+            const title = String(data.title ?? '').trim();
+            if (!title) throw new Error('กรุณากรอกชื่อคอลัมน์');
+            await api('/api/tasks/' + encodeURIComponent(f.dataset.id) + '/board', 'PATCH', { action: 'rename', columnId: f.dataset.columnId, title });
+            f.dataset.columnSaved = '1';
+            f.querySelector<HTMLInputElement>('[name="title"]').readOnly = true;
+            button.textContent = 'โหลดข้อมูลล่าสุด';
+          }
+          await context.refresh();
+          el.close(); focusColumn(); context.notify('เปลี่ยนชื่อคอลัมน์แล้ว'); break;
+        }
         case 'task-board-column-move': {
           const taskIds = new FormData(f).getAll('taskId').map(String).filter(Boolean);
           if (!taskIds.length) throw new Error('กรุณาเลือกงานที่ต้องการย้ายอย่างน้อย 1 งาน');
@@ -858,6 +883,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
           });
           await context.refresh();
           if (el.open) el.close();
+          focusColumn();
           context.notify(taskIds.length === 1 ? 'ย้ายงานแล้ว' : `ย้ายงานแล้ว ${taskIds.length} งาน`);
           break;
         }
@@ -866,7 +892,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
             await api('/api/tasks/' + encodeURIComponent(f.dataset.id) + '/board', 'PATCH', { action: 'delete', columnId: f.dataset.columnId, destinationId: data.destinationId });
             f.dataset.deleted = '1';
           }
-          await context.refresh(); el.close(); context.notify('ลบคอลัมน์แล้ว'); break;
+          await context.refresh(); el.close(); focusColumn(data.destinationId?.toString()); context.notify('ลบคอลัมน์แล้ว'); break;
         case 'filters':
           Object.assign(context.ui, { status: data.status, priority: data.priority, metric: '' }); el.close(); context.render(); break;
         case 'join': {
@@ -893,9 +919,27 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
         case 'leave':
           await api('/api/workspaces/' + f.dataset.id + '/leave', 'POST', {});
           await context.refresh(); el.close(); context.notify('ออกจากทีมแล้ว'); break;
-        case 'profile':
-          await updateWithImage(f, 'users', context.state().user.id, '/api/profile', 'ข้อมูลโปรไฟล์');
-          await context.refresh(); if (el.open) account(); context.notify('บันทึกโปรไฟล์แล้ว'); break;
+        case 'profile': {
+          if (!f.dataset.profileSaved) {
+            await updateWithImage(f, 'users', context.state().user.id, '/api/profile', 'ข้อมูลโปรไฟล์');
+            f.dataset.profileSaved = '1';
+          }
+          setLoadingNotice(el, 'กำลังโหลดโปรไฟล์ล่าสุด…');
+          try { await context.refreshProfile(); }
+          catch {
+            for (const field of f.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>('input[name], textarea')) field.readOnly = true;
+            const imageField = f.querySelector<HTMLFieldSetElement>('.entity-image-editor');
+            if (imageField) imageField.disabled = true;
+            button.textContent = 'โหลดโปรไฟล์อีกครั้ง';
+            throw new Error('บันทึกโปรไฟล์แล้ว แต่โหลดข้อมูลล่าสุดไม่ได้ กรุณากดโหลดโปรไฟล์อีกครั้ง');
+          }
+          if (el.open) {
+            account();
+            el.querySelector<HTMLElement>('[data-panel="profile"]')?.focus({ preventScroll: true });
+          }
+          context.notify('บันทึกโปรไฟล์แล้ว');
+          break;
+        }
         case 'password': {
           if (data.password !== data.confirmation) throw new Error('รหัสผ่านใหม่ทั้งสองช่องไม่ตรงกัน');
           const result = await api('/api/profile/password', 'POST', { currentPassword: data.currentPassword, password: data.password });

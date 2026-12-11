@@ -437,6 +437,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
         view: subtaskView, listMode: ui.listMode, tasks, allTasks: [...tasks, ...grandchildren], projects: state.projects,
         people: state.people, workspaces: state.workspaces, showProject: false, showWorkspace: false, defaultPlan: parent,
         canCreate: canManageStructure, taskBoard: board,
+        onRenameBoardColumn: canManageStructure ? id => showDialog('task-board-column-rename', id) : undefined,
         onDeleteBoardColumn: canManageStructure ? id => showDialog('task-board-column-delete', id) : undefined,
         onMoveBoardCard: canMoveCards ? id => showDialog('task-board-card-move', id) : undefined,
         onMoveBoardColumnCards: canManageStructure ? columnId => showDialog('task-board-column-move', columnId) : undefined,
@@ -685,10 +686,9 @@ export function mountWorkspace(app: HTMLElement): () => void {
         await refresh();
         if (boardTask()?.id !== parentId) return;
         if (change.action === 'add') {
-          app.querySelector<HTMLElement>('.mt-subtask-board .mt-column:last-child .mt-column-editor summary')?.focus();
+          app.querySelector<HTMLElement>('.mt-subtask-board .mt-column:last-child [data-column-menu-trigger]')?.focus();
           notify('เพิ่มคอลัมน์แล้ว');
         }
-        if (change.action === 'rename') notify('เปลี่ยนชื่อคอลัมน์แล้ว');
       } catch {
         notify('บันทึกบอร์ดแล้ว แต่โหลดข้อมูลล่าสุดไม่สำเร็จ');
       }
@@ -888,12 +888,14 @@ export function mountWorkspace(app: HTMLElement): () => void {
       throw new ApiError('กรุณาเข้าสู่ระบบ', 401);
     }
   }
-  async function refresh(requireAccount = false) {
+  async function refresh(requireAccount = false, { loadNotifications = true } = {}) {
     const ticket = ++generation;
     const savedMoves = boardMoves.filter(move => move.saved);
     loading = true;
     try {
-      const [{ next, tag }, alerts] = await Promise.all([readWorkspaceState(), api<NotificationFeed>('/api/notifications')]);
+      const [{ next, tag }, alerts] = await Promise.all([
+        readWorkspaceState(), loadNotifications ? api<NotificationFeed>('/api/notifications') : notifications,
+      ]);
       if (ticket === generation && next) {
         requireWorkspaceAccess(next, requireAccount);
         savedMoves.forEach(discardBoardMove);
@@ -992,6 +994,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
   }
   setupDialogs({
     state: () => state, workspace, ui, notifications: () => notifications, refresh, notify, navigate, switchWorkspace,
+    refreshProfile: () => refresh(false, { loadNotifications: false }),
     boardTask, openSharedBoard, confirmBoardMove, editTheme,
     onCollaborationChange: taskContext.onCollaborationChange,
     selectTaskFolder: (id: string) => { activeTaskFolder = id; render(); },

@@ -1,0 +1,88 @@
+import type { Person } from './types';
+import { esc } from './ui';
+
+let sequence = 0;
+
+export function personPicker(label: string, allowIdentifier = false) {
+  const listId = `person-options-${++sequence}`;
+  return `<div class="person-picker" data-person-picker>
+    <label class="field">${label}<input type="text" ${allowIdentifier ? 'name="identifier" maxlength="254"' : ''} data-person-search required
+      role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="${listId}"
+      autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+    <input type="hidden" name="${allowIdentifier ? 'recipientId' : 'userId'}">
+    <ul class="person-picker-options" id="${listId}" role="listbox" aria-label="${esc(label)}" hidden></ul>
+    <p class="form-help person-picker-empty" role="status"></p>
+  </div>`;
+}
+
+export function bindPersonPicker(root: HTMLElement, people: Person[], allowIdentifier = false) {
+  const input = root.querySelector<HTMLInputElement>('[data-person-search]');
+  const selected = root.querySelector<HTMLInputElement>('input[type="hidden"]');
+  const list = root.querySelector<HTMLUListElement>('ul');
+  const status = root.querySelector('[role="status"]');
+  let candidates = people;
+  let matches: Person[] = [];
+  let active = -1;
+
+  function close() {
+    active = -1;
+    list.hidden = true;
+    input.setAttribute('aria-expanded', 'false');
+    input.removeAttribute('aria-activedescendant');
+    status.textContent = '';
+  }
+  function validate() {
+    input.setCustomValidity(input.value && !selected.value && !allowIdentifier ? 'เลือกสมาชิกจากรายการ' : '');
+  }
+  function open() {
+    const query = selected.value ? '' : input.value.trim().toLocaleLowerCase('th');
+    matches = candidates.filter(person => person.name.toLocaleLowerCase('th').includes(query));
+    close();
+    list.innerHTML = matches.map((person, index) => `<li id="${list.id}-${index}" role="option" aria-selected="false" data-person-index="${index}">${esc(person.name)}</li>`).join('');
+    if (!matches.length) {
+      status.textContent = allowIdentifier ? 'พิมพ์อีเมลหรือชื่อผู้ใช้เพื่อเชิญ' : 'ไม่พบสมาชิกที่เลือกได้';
+      return;
+    }
+    list.hidden = false;
+    input.setAttribute('aria-expanded', 'true');
+  }
+  function select(index: number) {
+    const person = matches[index];
+    if (!person) return;
+    input.value = person.name;
+    selected.value = person.id;
+    validate();
+    input.focus();
+    close();
+  }
+  input.addEventListener('focus', open);
+  input.addEventListener('click', () => { if (list.hidden) open(); });
+  input.addEventListener('blur', close);
+  input.addEventListener('input', () => { selected.value = ''; validate(); open(); });
+  input.addEventListener('keydown', event => {
+    if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
+      event.preventDefault();
+      if (list.hidden) open();
+      if (!matches.length) return;
+      list.children[active]?.setAttribute('aria-selected', 'false');
+      active = event.key === 'ArrowDown' ? (active + 1) % matches.length : (active <= 0 ? matches.length - 1 : active - 1);
+      const option = list.children[active];
+      option.setAttribute('aria-selected', 'true');
+      input.setAttribute('aria-activedescendant', option.id);
+      option.scrollIntoView({ block: 'nearest' });
+    } else if (event.key === 'Enter' && !list.hidden && active >= 0) {
+      event.preventDefault();
+      select(active);
+    } else if (event.key === 'Escape' && !list.hidden) {
+      event.preventDefault();
+      close();
+    }
+  });
+  list.addEventListener('mousedown', event => event.preventDefault());
+  list.addEventListener('click', event => {
+    const option = (event.target as Element).closest<HTMLElement>('[data-person-index]');
+    if (option) select(Number(option.dataset.personIndex));
+  });
+  function reset() { selected.value = ''; input.value = ''; validate(); close(); }
+  return { setPeople(next: Person[]) { candidates = next; reset(); }, reset };
+}
