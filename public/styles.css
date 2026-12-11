@@ -119,6 +119,24 @@ svg.icon{display:inline-block;flex:none;vertical-align:middle}
 h1,h2,h3,h4,p{margin:0}
 .shell{min-height:100dvh;overflow-x:clip}
 .shell ::selection{background:var(--accent-soft);color:var(--accent-strong)}
+
+:where(.shell,.app-dialog,.td-dialog) :where(
+  button, summary, label, legend, [role="option"],
+  h1, h2, h3, h4, .heading p, .project-heading, .section-title,
+  .sidebar, .topbar, .empty-panel, .mt-empty, .mt-column-head, .mt-group-row,
+  .td-top, .td-empty-mini, .shared-invitations .form-help
+):not(:where(.td-rich-content *)) {
+  -webkit-user-select:none;
+  user-select:none;
+}
+
+:where(.shell,.app-dialog,.td-dialog) :where(
+  input, textarea, [contenteditable]:not([contenteditable="false"]), .profile-page .heading p
+) {
+  -webkit-user-select:text;
+  user-select:text;
+}
+
 .sidebar{position:fixed;inset:0 auto 0 0;width:var(--rail-width);background:var(--rail);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:0 16px;z-index:4}
 .brand{color:var(--text);display:flex;gap:10px;align-items:center;font-family:"Noto Thai",sans-serif;font-weight:760;font-size:27px;line-height:1.1;letter-spacing:-1.35px}
 .brand img{flex:none;object-fit:contain}
