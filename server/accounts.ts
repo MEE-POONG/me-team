@@ -6,6 +6,7 @@ import { rows, nextSeq, type Store } from './mongo.ts';
 import { ApiError, createWorkspace, stringField } from './tasks.ts';
 import { imageUrlFor } from './image-url.ts';
 import { normalizeUsername, usernameHint } from '../shared/account.ts';
+import { defaultTheme, normalizeThemeAccent, themeChoice, type Theme } from '../shared/theme.ts';
 import { revokeAccountMcpConnections } from './mcp-project-tokens.ts';
 
 const deriveKey = promisify(scrypt) as (password:string, salt:string, size:number) => Promise<Buffer>;
@@ -110,12 +111,25 @@ export async function currentUser(store:Store, req:IncomingMessage) {
   if (!session) return null;
   const user = await rows(store,'users').findOne({_id:session.userId}, {session:store.session, projection:{
     _id:0, id:1, name:1, email:1, username:1, demo:1, accent:1, mode:1, bio:1, emailVerifiedAt:1, imageUrl:imageUrlFor('users'),
+    theme:1, themeRevision:1, themeImageRevision:1,
     hasPassword:{$eq:[{$type:'$passwordHash'},'string']},
   }});
-  return user ? {id:user.id, name:user.name, email:user.email ?? '', demo:Boolean(user.demo), accent:user.accent, mode:user.mode,
+  if (!user) return null;
+  const appearance = user.theme;
+  const theme: Theme = {
+    accent: normalizeThemeAccent(appearance?.accent) ?? normalizeThemeAccent(user.accent) ?? defaultTheme.accent,
+    mode: themeChoice('mode', user.mode) ?? defaultTheme.mode,
+    backdrop: themeChoice('backdrop', appearance?.backdrop) ?? defaultTheme.backdrop,
+    font: themeChoice('font', appearance?.font) ?? defaultTheme.font,
+    cards: themeChoice('cards', appearance?.cards) ?? defaultTheme.cards,
+    fit: themeChoice('fit', appearance?.fit) ?? defaultTheme.fit,
+  };
+  return {id:user.id, name:user.name, email:user.email ?? '', demo:Boolean(user.demo), accent:user.accent, mode:user.mode,
+    theme, themeVersion:user.themeRevision ?? null,
+    ...(user.themeImageRevision ? {themeImageUrl:'/api/theme/image/' + user.themeImageRevision} : {}),
     emailVerified:Boolean(user.emailVerifiedAt), hasPassword:user.hasPassword,
     ...(user.username ? {username:user.username} : {}),
-    ...(user.bio ? {bio:user.bio} : {}), ...(user.imageUrl ? {imageUrl:user.imageUrl} : {})} : null;
+    ...(user.bio ? {bio:user.bio} : {}), ...(user.imageUrl ? {imageUrl:user.imageUrl} : {})};
 }
 
 export async function register(store:Store, input) {

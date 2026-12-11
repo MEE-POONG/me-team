@@ -8,6 +8,7 @@ import { billingMarkup, bindBillingPanel, type BillingReturn } from './billing';
 import { confirmAction } from './notice';
 import { notificationCategories } from './notifications';
 import { notificationPreferences } from '../shared/notifications';
+import { themeName } from './theme-editor';
 
 let context;
 let modal: HTMLDialogElement | null;
@@ -179,14 +180,13 @@ async function updateWithImage(form: HTMLFormElement, kind: ImageEntity, id: str
 function settings() {
   const u = context.state().user;
   const alerts = context.notifications().preferences;
-  const choices = (key: string, values: Record<string, [string, string?]>) => Object.entries(values).map(([val, [label, glyph]]) => `<button type="button" class="choice ${u[key] === val ? 'selected' : ''}" aria-pressed="${u[key] === val}" data-setting="${key}" data-value="${val}">${glyph ? icon(glyph, 15) : `<i class="color-sample ${val}"></i>`}${label}${u[key] === val ? icon('check', 13) : ''}</button>`).join('');
   const alertSettings = notificationPreferences.map(key => {
     const { label, help } = notificationCategories[key];
     return `<div class="reminder-setting"><span><b id="notification-setting-${key}">${label}</b><small id="notification-help-${key}">${help}</small></span>
       <button type="button" class="switch" role="switch" aria-labelledby="notification-setting-${key}" aria-describedby="notification-help-${key}" aria-checked="${alerts[key]}" data-alert-setting="${key}"><i></i></button></div>`;
   }).join('');
-  content('ตั้งค่า', `<h3>รูปลักษณ์</h3><p class="form-help">บันทึกตัวเลือกไว้กับบัญชีของคุณ</p><div class="setting-row"><h4>สีหลัก</h4><div class="choices">${choices('accent', { green: ['เขียว'], blue: ['น้ำเงิน'] })}</div></div>
-    <div class="setting-row"><h4>โหมดหน้าจอ</h4><div class="choices">${choices('mode', { system: ['ตามอุปกรณ์', 'monitor'], light: ['สว่าง', 'sun'], dark: ['มืด', 'moon'] })}</div></div>
+  content('ตั้งค่า', `<h3>รูปลักษณ์</h3><div class="theme-entry"><div><b>${themeName(u.theme)}</b><p>ธีมที่ใช้กับบัญชีของคุณ</p></div>
+    <button type="button" class="secondary" data-open-theme>${icon('palette', 17)}ปรับแต่งธีม</button></div>
     <section class="setting-row notification-settings"><h3>การแจ้งเตือนในเว็บ</h3>${alertSettings}</section>
     ${u.demo ? '' : '<div class="dialog-actions"><button type="button" class="secondary" data-panel="billing">แพ็กเกจและโควตาโปรเจกต์</button></div>'}`);
 }
@@ -459,6 +459,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
         return;
       }
       if ('close' in d) { el.close(); return; }
+      if ('openTheme' in d) { el.close(); context.editTheme(); return; }
       if ('confirmFolderDelete' in d && folder) {
         content('ลบโฟลเดอร์', `<p>ลบโฟลเดอร์ <strong>${esc(folder.name)}</strong> หรือไม่? งานในโฟลเดอร์จะกลับไปอยู่ในรายการรวม</p>
           <form data-form="task-folder-delete" data-id="${esc(folder.id)}">${footer('ลบโฟลเดอร์')}</form>`);
@@ -491,20 +492,17 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
       if ('clear' in d) { Object.assign(context.ui, { status: '', priority: '', metric: '' }); el.close(); context.render(); return; }
       if (d.auth || 'logout' in d) { await context.signedOut({ goHome: 'logout' in d }); return; }
       const preference = notificationPreferences.find(key => key === d.alertSetting);
-      if (d.setting || preference) {
+      if (preference) {
         if (el.dataset.saving) return;
         el.dataset.saving = '1';
         setLoadingNotice(el, 'กำลังบันทึกการตั้งค่า…');
         try {
-          if (d.setting) await api('/api/settings', 'PATCH', { [d.setting]: d.value });
-          else await api('/api/notifications', 'PATCH', { preference, enabled: b.getAttribute('aria-checked') !== 'true' });
+          await api('/api/notifications', 'PATCH', { preference, enabled: b.getAttribute('aria-checked') !== 'true' });
           await context.refresh();
           if (el.open) {
             settings();
-            const target = d.setting ? `[data-setting="${d.setting}"][data-value="${d.value}"]` : `[data-alert-setting="${preference}"]`;
-            el.querySelector<HTMLElement>(target)?.focus({ preventScroll: true });
+            el.querySelector<HTMLElement>(`[data-alert-setting="${preference}"]`)?.focus({ preventScroll: true });
           }
-          if (d.setting) context.notify('บันทึกการตั้งค่าแล้ว');
         } finally { delete el.dataset.saving; setLoadingNotice(el); }
         return;
       }

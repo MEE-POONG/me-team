@@ -13,7 +13,7 @@ export function checkImage(file: File): string {
 }
 
 export function imageEditor(label: string, currentUrl = '') {
-  const existing = /^\/api\/(users|workspaces|projects|tasks)\/[\w-]+\/image(?:\?v=[\w-]+)?$/.test(currentUrl);
+  const existing = /^\/api\/(?:(?:users|workspaces|projects|tasks)\/[\w-]+\/image(?:\?v=[\w-]+)?|theme\/image\/[\da-f-]{36})$/.test(currentUrl);
   return `<fieldset class="entity-image-editor"><legend>${esc(label)}</legend>
     ${existing ? `<figure class="image-choice"><figcaption>รูปปัจจุบัน</figcaption><img class="entity-image-preview" src="${esc(currentUrl)}" alt="${esc(label)}ปัจจุบัน"></figure>` : ''}
     <figure class="image-choice" data-image-preview hidden><figcaption>ตัวอย่างรูปที่เลือก</figcaption><img class="entity-image-preview" alt="ตัวอย่าง${esc(label)}"></figure>

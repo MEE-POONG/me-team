@@ -6,6 +6,7 @@ import '../public/login.css';
 import '../public/views.css';
 import '../public/task.css';
 import '../public/threeui-theme.css';
+import '../public/theme.css';
 
 export const metadata: Metadata = {title:'MeTeam · พื้นที่ทำงาน', icons:{icon:'/api/branding/logo'}};
 export const viewport: Viewport = {width:'device-width', initialScale:1, themeColor:'#2155d6'};

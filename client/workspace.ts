@@ -10,6 +10,8 @@ import { showDialog, closeDialog, setupDialogs } from './dialogs';
 import { googleContinuation, showAuth, startGoogleAuth } from './auth';
 import { clearNotices, confirmAction, showNotice } from './notice';
 import { initialInboxFilters, notificationItems, notificationsPage } from './notifications';
+import { paintTheme } from './theme';
+import { openThemeEditor } from './theme-editor';
 import { defaultNotificationPreferences, notificationPreferences, type NotificationFeed } from '../shared/notifications';
 import { statusLabel, statusOrder, workflowNames, type Status, type Plan } from '../shared/workflow';
 import { taskBoardColumn, taskBoardColumnIds } from '../shared/task-board';
@@ -81,6 +83,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
   let acceptingInvite = false;
   let shareDialog: { close: () => void; projectId?: string; taskId?: string } | undefined;
   let mcpDialog: { close: () => void; projectId: string } | undefined;
+  let closeThemeEditor: (() => void) | undefined;
   const narrowScreen = matchMedia('(max-width: 900px)');
   let lastFocus;
   const taskContext: TaskContext = { getState: () => state, getWorkspaceId: () => ui.workspaceId, refresh, notify };
@@ -108,8 +111,21 @@ export function mountWorkspace(app: HTMLElement): () => void {
     }
   }
   function setTheme() {
-    document.documentElement.dataset.accent = state.user.accent;
-    document.documentElement.dataset.mode = state.user.mode;
+    paintTheme(document.documentElement, state?.user.theme, state?.user.themeImageUrl);
+  }
+  function editTheme() {
+    if (closeThemeEditor || !state) return;
+    const accountId = state.user.id;
+    closeThemeEditor = openThemeEditor(state.user, async result => {
+      if (state?.user.id !== accountId) return;
+      state.user = { ...state.user, theme: result.theme, mode: result.theme.mode, themeVersion: result.version, themeImageUrl: result.themeImageUrl };
+      setTheme();
+      try { await refresh(); }
+      catch { notify('บันทึกธีมแล้ว แต่โหลดข้อมูลล่าสุดไม่ได้ กรุณาลองรีเฟรช'); }
+    }, () => {
+      closeThemeEditor = undefined;
+      app.querySelector<HTMLElement>('[data-action="theme-editor"]')?.focus({ preventScroll: true });
+    });
   }
   function syncRouteUrl(mode: 'push' | 'replace' = 'push') {
     const nextPath = workspaceRoutePath(ui.page, ui.projectId);
@@ -180,6 +196,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     return `<header class="topbar"><button class="mobile-menu icon-btn" data-action="menu" aria-label="เปิดเมนู" aria-expanded="${ui.menu}">${icon('menu')}</button>
     <div class="breadcrumbs">${navigation}</div>
     <div class="top-actions">${boardTask() || ['overview', 'mine', 'tasks', 'project'].includes(ui.page) ? '' : taskSearch()}
+    <button type="button" class="icon-btn" data-action="theme-editor" aria-label="ปรับแต่งธีม" aria-haspopup="dialog" title="ปรับแต่งธีม">${icon('palette', 19)}</button>
     <button type="button" class="notify icon-btn" data-page="inbox" aria-label="การแจ้งเตือน ${count} รายการที่ยังไม่อ่าน"${ui.page === 'inbox' ? ' aria-current="page"' : ''}>${icon('bell', 19)}${count ? `<span class="notify-count" aria-hidden="true">${count > 99 ? '99+' : count}</span>` : ''}</button>
     ${state.user.demo ? '' : `<button type="button" class="icon-btn" data-action="feedback" aria-label="ส่งข้อเสนอแนะ" aria-haspopup="dialog" title="ส่งข้อเสนอแนะ">${icon('message-square', 19)}</button>`}</div></header>`;
   }
@@ -652,6 +669,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
       selectedDueDate = '';
       ui.page = 'overview'; ui.projectId = null; ui.workspaceId = null; ui.query = ''; ui.menu = false; clearFilters();
       if (differentUser) {
+        closeThemeEditor?.();
         Object.assign(inboxFilters, initialInboxFilters);
         boardMoves.length = 0;
         syncTaskAccess(null);
@@ -772,6 +790,8 @@ export function mountWorkspace(app: HTMLElement): () => void {
   async function loginPage(resetToken: string | null = null, message = '', googleSetup = false, forgotPassword = false) {
     ++generation;
     state = null;
+    closeThemeEditor?.();
+    setTheme();
     notifications = { preferences: defaultNotificationPreferences, items: [] };
     Object.assign(inboxFilters, initialInboxFilters);
     loading = false;
@@ -793,7 +813,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
   }
   setupDialogs({
     state: () => state, workspace, ui, notifications: () => notifications, refresh, notify, navigate, switchWorkspace,
-    boardTask, openSharedBoard, confirmBoardMove,
+    boardTask, openSharedBoard, confirmBoardMove, editTheme,
     selectTaskFolder: (id: string) => { activeTaskFolder = id; render(); },
     signedOut, loginPage, enter, render, focusReturn: () => lastFocus
   });
@@ -805,6 +825,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     lastFocus = b;
     const d = b.dataset;
     try {
+      if (d.action === 'theme-editor') { editTheme(); return; }
       if (d.action === 'copy-task-link' && state.tasks.some(task => task.id === d.id)) {
         await copyTaskLink(d.id, notify);
         return;
@@ -1127,5 +1148,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     closeShareDialog();
     closeMcpDialog();
     closeDialog();
+    closeThemeEditor?.();
+    paintTheme(document.documentElement);
   };
 }

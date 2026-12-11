@@ -1,9 +1,11 @@
 import type { Plan, Status } from '../shared/workflow';
+import type { Theme } from '../shared/theme';
 
 export interface Person { id: string; name: string; imageUrl?: string; bio?: string }
 export interface User extends Person {
   email: string; demo: boolean; accent: 'green' | 'blue'; mode: 'system' | 'light' | 'dark';
   emailVerified: boolean; hasPassword: boolean; username?: string;
+  theme: Theme; themeVersion: string | null; themeImageUrl?: string;
 }
 export interface Workspace {
   id: string; name: string; type: 'personal' | 'group' | 'organization';

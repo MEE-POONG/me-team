@@ -10,6 +10,7 @@ import { getState } from './state.ts';
 import { createDemo } from './seed.ts';
 import { getReminders, updateReminders } from './reminders.ts';
 import { getNotifications, updateNotifications } from './notifications.ts';
+import { loadThemeImage, saveTheme } from './theme.ts';
 import { checkOrigin, readJson } from './request.ts';
 import { attachImage, loadCommentImage, type ImageService } from './comment-files.ts';
 import { ImageStorageError, redirectImage } from './image-resource.ts';
@@ -83,7 +84,9 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, pa
   if (method === 'PATCH' && path === '/api/settings') {
     const accent = choice(body.accent ?? user.accent, ['green', 'blue']);
     const mode = choice(body.mode ?? user.mode, ['light', 'dark', 'system']);
-    await rows(store, 'users').updateOne({ _id: user.id }, { $set: { accent, mode } }, { session: store.session });
+    await rows(store, 'users').updateOne({ _id: user.id }, {
+      $set: { accent, mode, themeRevision: randomUUID(), ...(body.accent == null ? {} : { 'theme.accent': accent }) },
+    }, { session: store.session });
     return { ok: true };
   }
   if (method === 'POST' && path === '/api/workspaces') {
@@ -206,6 +209,9 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
         return json(res, 200, { received: true });
       }
       if (method !== 'GET') checkOrigin(req);
+      if (method === 'PUT' && path === '/api/theme') return json(res, 200, await saveTheme(store, req, service));
+      const themeImage = /^\/api\/theme\/image\/([\da-f-]{36})$/.exec(path);
+      if (method === 'GET' && themeImage) return await loadThemeImage(store, req, res, themeImage[1], service);
       if (method === 'POST' && path === '/api/feedback') {
         const user = await currentUser(store, req);
         if (!user) throw new ApiError(401, 'กรุณาเข้าสู่ระบบ');

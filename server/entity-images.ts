@@ -48,7 +48,7 @@ async function imageState(store:Store, target:Target, userId:string, edit:boolea
   return {image:document.image,imageRevision:document.imageRevision};
 }
 
-async function queueCleanup(store:Store, resourceId:string) {
+export async function queueCleanup(store:Store, resourceId:string) {
   await rows(store,'image_cleanup').updateOne({_id:resourceId},{$set:{queuedAt:new Date()}},{
     upsert:true,session:store.session,
   });
@@ -103,7 +103,7 @@ async function persistChange(store:Store, req:IncomingMessage, target:Target, us
   });
 }
 
-async function sendImage(res:ServerResponse, service:ImageService, image?:UploadedImage, authorize?:()=>Promise<void>) {
+export async function sendImage(res:ServerResponse, service:ImageService, image?:UploadedImage, authorize?:()=>Promise<void>) {
   if (!image) throw new ApiError(404,'ยังไม่มีรูปภาพ');
   if (image.publicUrl) {
     await authorize?.();

@@ -2,9 +2,9 @@ import { ApiError } from './tasks.ts';
 import { configuration, MAX_IMAGE_BYTES, extensions, providerId, request, unavailable, uploadImage as uploadPublic, type UploadedImage } from './image-resource.ts';
 export { MAX_IMAGE_BYTES, deleteImage, type UploadedImage } from './image-resource.ts';
 
-export type ImageModel = 'TaskComment' | 'User' | 'Workspace' | 'Project' | 'Task';
-export async function uploadImage(file: File, recordId: string, model: ImageModel = 'TaskComment'): Promise<UploadedImage> {
-  return uploadPublic(file, recordId, model);
+export type ImageModel = 'TaskComment' | 'User' | 'Workspace' | 'Project' | 'Task' | 'UserTheme';
+export async function uploadImage(file: File, recordId: string, model: ImageModel = 'TaskComment', fieldName = 'image'): Promise<UploadedImage> {
+  return uploadPublic(file, recordId, model, fieldName);
 }
 
 // Older private records have no CDN URL and still use the authenticated content endpoint.
