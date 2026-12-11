@@ -20,8 +20,9 @@ type Target = {
 };
 
 const scopeLabel = { team: 'ทีม', project: 'โปรเจกต์', task: 'งานหรือการ์ด' } satisfies Record<Scope, string>;
-const roleLabel = (role: Role, scope: Scope) => ({
-  member: `เข้าร่วม${scope === 'team' ? 'ทีม' : 'โปรเจกต์'}`, responsible: 'ร่วมรับผิดชอบ', helper: 'ช่วยแก้ไข', manager: 'ช่วยจัดการโปรเจกต์',
+export const roleLabel = (role: Role, scope: Scope) => ({
+  member: `เข้าร่วม${scope === 'team' ? 'ทีม' : 'โปรเจกต์'}`, responsible: 'ร่วมรับผิดชอบ',
+  helper: scope === 'project' ? 'ผู้ช่วย' : 'ช่วยแก้ไข', manager: 'ผู้ช่วยจัดการโปรเจกต์', advisor: 'ที่ปรึกษา',
 })[role];
 const statusLabel: Record<Status, string> = {
   pending_review: 'รอหัวหน้าโปรเจกต์ทบทวน', pending_approval: 'รอหัวหน้าทีมอนุมัติ', objected: 'หัวหน้าโปรเจกต์คัดค้าน',

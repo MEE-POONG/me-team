@@ -3,9 +3,10 @@ import type { Filter } from 'mongodb';
 import type { IncomingMessage } from 'node:http';
 import { normalizeUsername } from '../shared/account.ts';
 import {
-  collaborationActions, collaborationRoles, collaborationScopeTypes,
+  collaborationActions, collaborationRoles, collaborationScopeTypes, projectGuestRoles,
   type CollaborationAction, type CollaborationDelivery, type CollaborationEntry,
   type CollaborationInbox, type CollaborationRole, type CollaborationScopeType, type CollaborationStatus,
+  type ProjectGuest, type ProjectGuestRole,
 } from '../shared/collaboration.ts';
 import { workspaceRoutePath } from '../shared/routes.ts';
 import { currentUser, detachMember, emailAddress } from './accounts.ts';
@@ -26,7 +27,7 @@ const openStatuses:CollaborationStatus[] = ['pending_review', 'pending_approval'
 type Actor = { id:string; email:string; name:string; demo:boolean; emailVerified?:boolean };
 type Person = { _id:string; email:string; emailVerifiedAt?:number };
 type Project = { _id:string; workspaceId:string; name:string; creatorId?:string; memberIds?:string[]; managerIds?:string[]; assigneeIds?:string[] };
-type Task = { _id:string; id:string; workspaceId:string; projectId?:string|null; parentId?:string|null; title:string; creatorId?:string };
+type Task = { _id:string; id:string; workspaceId:string; projectId?:string|null; parentId?:string|null; title:string; creatorId?:string; advisorCreated?:boolean };
 type AppliedRole = { teamMember?:boolean; projectMember?:boolean; projectResponsible?:boolean; projectManager?:boolean; taskAssigned?:boolean };
 type AuditEntry = { actorId:string; at:string; action:string; reason?:string };
 
@@ -111,7 +112,7 @@ function roleFitsScope(scopeType:CollaborationScopeType, role:CollaborationRole)
 }
 
 function restoresProjectCreator(scope:Scope, role:CollaborationRole, targetId:string|undefined) {
-  return scope.scopeType === 'project' && Boolean(targetId && role !== 'helper' && scope.project?.creatorId === targetId
+  return scope.scopeType === 'project' && Boolean(targetId && role !== 'helper' && role !== 'advisor' && scope.project?.creatorId === targetId
     && !scope.project.memberIds?.includes(targetId));
 }
 
@@ -140,7 +141,7 @@ async function canStartInvitation(
     if (role === 'member') return Boolean(managed?.canManage);
     return (role === 'responsible' && targetIsMember) || Boolean(managed?.canManage || scope.project?.assigneeIds?.includes(userId));
   }
-  return Boolean(managed?.canManage || scope.task?.creatorId === userId
+  return Boolean(managed?.canManage || (scope.task?.creatorId === userId && !scope.task?.advisorCreated)
     || (scope.task && await assigned(store,scope.task._id,userId)));
 }
 
@@ -175,17 +176,18 @@ async function targetHasRole(store:Store, scope:Scope, targetId:string, role:Col
     if (role === 'member') return Boolean(project.memberIds?.includes(targetId));
     if (role === 'manager') return project.creatorId === targetId || Boolean(project.managerIds?.includes(targetId));
     if (role === 'responsible') return Boolean(project.assigneeIds?.includes(targetId));
+    if (role === 'advisor') return hasCollaborationProjectGrant(store,targetId,scope.workspaceId,scope.scopeId,member,['advisor']);
     const membershipRole = member ? await memberRole(store,scope.workspaceId,targetId) : undefined;
     return teamLeader(membershipRole) || projectManagementAccess(project,targetId,membershipRole).canManage
       || Boolean(project.assigneeIds?.includes(targetId))
-      || await hasCollaborationProjectGrant(store,targetId,scope.workspaceId,scope.scopeId,member);
+      || await hasCollaborationProjectGrant(store,targetId,scope.workspaceId,scope.scopeId,member,['helper','responsible']);
   }
   if (!scope.task) return false;
   if (role === 'responsible') return !descendants && await assigned(store,scope.scopeId,targetId);
   const workspaceRole = member ? await memberRole(store,scope.workspaceId,targetId) : undefined;
   if (teamLeader(workspaceRole) || (project && (projectManagementAccess(project,targetId,workspaceRole).canManage
       || (member && project.assigneeIds?.includes(targetId))))) return true;
-  if (!descendants && member && (scope.task.creatorId === targetId || await assigned(store,scope.scopeId,targetId))) return true;
+  if (!descendants && member && ((scope.task.creatorId === targetId && !scope.task.advisorCreated) || await assigned(store,scope.scopeId,targetId))) return true;
   return (!member && await taskShareAccess(store,targetId,scope.task) === 'edit') ||
     await hasCollaborationTaskGrant(store,targetId,scope.task,member,descendants);
 }
@@ -207,9 +209,12 @@ async function queue(
   // Read current membership and scope again after taking the same workspace lock as role changes.
   const current = await loadScope(store,scope.scopeType,scope.scopeId);
   if (!current || current.workspaceId !== scope.workspaceId) throw noAccess();
-  const targetMember = Boolean(target.id && await memberRole(store,current.workspaceId,target.id));
+  const targetRole = target.id ? await memberRole(store,current.workspaceId,target.id) : undefined;
+  const targetMember = Boolean(targetRole);
   if (!await canStartInvitation(store,current,actor.id,role,targetMember,sourceProjectId)) throw blocked();
   if (current.scopeType === 'team' && targetMember) return {id:'',status:'accepted'};
+  if (current.scopeType === 'project' && role === 'responsible' && targetMember &&
+      (targetRole === 'owner' || target.id === current.project?.creatorId)) return {id:'',status:'accepted'};
   if (target.requireTeamMember && !targetMember) throw new ApiError(400,'เลือกผู้รับคำเชิญจากสมาชิกในทีม');
   if (current.scopeType === 'project' && (role === 'manager' || role === 'member') && !targetMember) {
     throw new ApiError(400,'เลือกบัญชีจากสมาชิกในทีมสำหรับบทบาทนี้');
@@ -374,7 +379,7 @@ async function applyInvitation(store:Store, invite:CollaborationInvitation, scop
   if (scope.scopeType === 'project' && project && !project.memberIds?.includes(actor.id)) {
     await requireJoinedProjectSlot(store,actor.id,project);
   }
-  if (scope.scopeType === 'project' && project && invite.requiresMembership && invite.role !== 'helper') {
+  if (scope.scopeType === 'project' && project && invite.requiresMembership && invite.role !== 'helper' && invite.role !== 'advisor') {
     const additions:Record<string,string> = {memberIds:actor.id};
     if (invite.role === 'manager') additions.managerIds = actor.id;
     const responsibilities = invite.role === 'responsible'
@@ -441,6 +446,60 @@ type CloseFilter = {
   workspaceId:string; scopeType?:CollaborationScopeType; scopeId?:string; scopeIds?:string[];
   projectId?:string; recipientId?:string; roles?:CollaborationRole[]; excludeId?:string; pendingOnly?:boolean;
 };
+
+async function projectGuestScope(store:Store, actorId:string, scopeId:string) {
+  const scope = await loadScope(store,'project',scopeId);
+  if (!scope?.project) throw noAccess();
+  const role = await memberRole(store,scope.workspaceId,actorId);
+  const leadership = teamLeader(role);
+  const access = projectManagementAccess(scope.project,actorId,role);
+  if (!leadership && !access.canManage) throw noAccess();
+  return {scope,leadership,canRemove:leadership || access.canManageManagers};
+}
+
+export async function listProjectGuests(store:Store, actorId:string, projectId:string):Promise<ProjectGuest[]> {
+  const {scope,leadership,canRemove} = await projectGuestScope(store,actorId,projectId);
+  const grants = await invitations(store).find({workspaceId:scope.workspaceId,scopeType:'project',scopeId:projectId,
+    status:'accepted',recipientId:{$exists:true},role:{$in:[...projectGuestRoles]},
+    $or:[{requiresMembership:false},{role:{$in:['helper','advisor']}}]},opt(store)).sort({createdAt:1}).toArray();
+  if (!grants.length) return [];
+  const people = await rows(store,'users').find<{_id:string;name:string}>({_id:{$in:grants.map(grant=>grant.recipientId)}},
+    {...opt(store),projection:{name:1}}).toArray();
+  const names = new Map(people.map(person=>[person._id,person.name]));
+  return grants.filter(grant=>names.has(grant.recipientId)).map(grant=>({
+    id:grant._id,name:names.get(grant.recipientId)!,role:grant.role as ProjectGuestRole,
+    canManage:leadership || canRemove && grant.requiresMembership,canRemove,teamMember:grant.requiresMembership,
+  }));
+}
+
+export async function editProjectGuest(store:Store, actorId:string, projectId:string, input:{id?:unknown;action?:unknown;role?:unknown}) {
+  const {scope,leadership,canRemove} = await projectGuestScope(store,actorId,projectId);
+  if (!canRemove) throw blocked();
+  const id = idField(input.id);
+  const action = choice(input.action,['remove','set-role'] as const);
+  await lockScope(store,scope.workspaceId);
+  const collection = invitations(store);
+  const invite = await collection.findOne({_id:id,workspaceId:scope.workspaceId,scopeType:'project',scopeId:projectId,
+    role:{$in:[...projectGuestRoles]},$or:[{requiresMembership:false},{role:{$in:['helper','advisor']}}]},opt(store));
+  if (!invite || !matchesScope(invite,scope) || !invite.recipientId) throw noAccess();
+  if (action === 'remove') {
+    await closeCollaborationGrants(store,{workspaceId:scope.workspaceId,scopeType:'project',scopeId:projectId,
+      recipientId:invite.recipientId,roles:[invite.role]},actorId);
+    await updateProjectActivity(store,projectId,true);
+    return {ok:true};
+  }
+  if (invite.status !== 'accepted' || !leadership && !invite.requiresMembership) throw blocked();
+  const role = choice(input.role,invite.requiresMembership ? ['advisor','helper'] as const : projectGuestRoles);
+  if (role === invite.role) return {ok:true};
+  const key = JSON.stringify([scope.workspaceId,'project',projectId,invite.recipientEmail,role,true]);
+  const conflict = await collection.findOne({activeKey:key},opt(store));
+  if (conflict && effectiveStatus(conflict) !== 'expired') throw new ApiError(409,'ผู้รับมีบทบาทนี้หรือมีคำเชิญอยู่แล้ว');
+  if (conflict) await collection.updateOne({_id:conflict._id},{$set:{status:'expired'},$unset:{activeKey:''}},opt(store));
+  await collection.updateOne({_id:id,status:'accepted'},{$set:{role,activeKey:key,approvedBy:actorId},
+    $push:{audit:audit(actorId,'change-role',invite.role + ' → ' + role)}},opt(store));
+  await updateProjectActivity(store,projectId,true);
+  return {ok:true};
+}
 
 // Called alongside legacy removals and moves, where the original domain rows are already adjusted.
 export async function closeCollaborationGrants(store:Store, target:CloseFilter, actorId:string) {

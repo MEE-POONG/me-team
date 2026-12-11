@@ -18,7 +18,7 @@ import { allocateTaskKeys } from './task-keys.ts';
 import { recordTaskActivity } from './notifications.ts';
 import { attachmentPath, type Attachment } from '../shared/attachments.ts';
 import { canCreateWorkspaceProject } from '../shared/workspace-permissions.ts';
-import { canCreateProjectTask, collaborationTaskGrant, taskCollaborationPermissions } from './collaboration-access.ts';
+import { canCreateProjectTask, collaborationTaskGrant, hasCollaborationProjectGrant, taskCollaborationPermissions } from './collaboration-access.ts';
 import { closeCollaborationGrants, queueCollaborationForMember } from './collaboration-invitations.ts';
 
 export { ApiError, choice, stringField } from './task-validation.ts';
@@ -68,7 +68,7 @@ function projectColor(value:unknown) {
   return value;
 }
 
-type ProjectAssigneeMembership = {_id:string; workspaceId:string; creatorId?:string; memberIds?:string[]; assigneeIds?:string[]};
+type ProjectAssigneeMembership = {_id:string; workspaceId:string; creatorId?:string; memberIds?:string[]; assigneeIds?:string[]; creatorResponsibilityWithdrawn?:boolean};
 
 async function teamWorkspace(s:Store, workspaceId:string) {
   return Boolean(await rows(s,'workspaces').findOne({_id:workspaceId,type:'group'},{...opt(s),projection:{_id:1}}));
@@ -126,16 +126,39 @@ export async function editProject(s:Store, actorId:string, id:string, input:Inpu
 }
 
 export async function editProjectAssignees(s:Store, actorId:string, projectId:string, input:Input) {
-  const projects = rows(s,'projects');
-  const project = await projects.findOne<ProjectAssigneeMembership>({_id:projectId},opt(s));
+  const projects = s.db.collection<ProjectAssigneeMembership>('projects');
+  const project = await projects.findOne({_id:projectId},opt(s));
   if (!project) throw noAccess();
+  if (input.action === 'withdraw') {
+    await rows(s,'workspaces').updateOne({_id:project.workspaceId},{$inc:{mutationVersion:1}},opt(s));
+    const actorRole = await memberRole(s,actorId,project.workspaceId);
+    const creator = Boolean(actorRole && project.creatorId === actorId && project.memberIds?.includes(actorId));
+    const responsible = Boolean(actorRole && project.assigneeIds?.includes(actorId));
+    const guest = await hasCollaborationProjectGrant(s,actorId,project.workspaceId,projectId,Boolean(actorRole),['responsible']);
+    if ((!creator && actorRole === 'owner') || (!creator && !responsible && !guest)) throw noAccess();
+    await closeCollaborationGrants(s,{workspaceId:project.workspaceId,scopeType:'project',scopeId:projectId,
+      recipientId:actorId,roles:['responsible']},actorId);
+    await projects.updateOne({_id:projectId},{$pull:{assigneeIds:actorId},...(creator ? {$set:{creatorResponsibilityWithdrawn:true}} : {})},opt(s));
+    await updateProjectActivity(s,projectId,true);
+    return {ok:true};
+  }
   const role = await workspaceRole(s,actorId,project.workspaceId,true);
   if (!projectManagementAccess(project,actorId,role).canManageManagers) {
     throw new ApiError(403,'เฉพาะเจ้าของพื้นที่หรือผู้สร้างโปรเจกต์ที่จัดการผู้รับผิดชอบได้');
   }
-  const selected = await checkedAssignees(s,project.workspaceId,input.assigneeIds);
+  const requested = await checkedAssignees(s,project.workspaceId,input.action === 'invite'
+    ? [...(project.assigneeIds ?? []),idField(input.userId)] : input.assigneeIds);
+  const team = await teamWorkspace(s,project.workspaceId);
+  const protectedIds = new Set<string>();
+  if (team) {
+    const owners = await rows(s,'members').distinct('userId',{workspaceId:project.workspaceId,role:'owner'},opt(s));
+    for (const id of owners) protectedIds.add(id);
+    if (project.creatorId) protectedIds.add(project.creatorId);
+  }
+  const selected = [...requested.filter(id=>!protectedIds.has(id)),
+    ...(project.assigneeIds ?? []).filter(id=>protectedIds.has(id))].sort();
   let assigneeIds = selected;
-  if (await teamWorkspace(s,project.workspaceId)) {
+  if (team) {
     const current = new Set(project.assigneeIds ?? []);
     for (const userId of current) {
       if (!selected.includes(userId)) {
@@ -204,7 +227,7 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
   const {canManage,canManageManagers} = projectManagementAccess(project,actorId,role);
   if (!canManage) throw new ApiError(403,'คุณไม่มีสิทธิ์จัดการสมาชิกโปรเจกต์นี้');
   const userId = idField(input.userId);
-  const action = choice(input.action,['add','remove','appoint-manager','remove-manager'] as const);
+  const action = choice(input.action,['add','remove','appoint-manager','remove-manager','set-role'] as const);
   const memberIds:string[] = project.memberIds ?? [];
   const managerIds:string[] = project.managerIds ?? [];
   const appoint = action === 'appoint-manager';
@@ -213,7 +236,23 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
     throw new ApiError(403,'เฉพาะเจ้าของพื้นที่หรือผู้สร้างโปรเจกต์ที่เปลี่ยนสมาชิกที่มีสิทธิ์จัดการได้');
   }
   if (appoint && userId === project.creatorId) throw new ApiError(400,'ผู้สร้างโปรเจกต์มีสิทธิ์จัดการโปรเจกต์อยู่แล้ว');
-  if (!await memberRole(s,userId,project.workspaceId)) throw new ApiError(400,'เลือกผู้ใช้จากสมาชิกในพื้นที่นี้');
+  const targetRole = await memberRole(s,userId,project.workspaceId);
+  if (!targetRole) throw new ApiError(400,'เลือกผู้ใช้จากสมาชิกในพื้นที่นี้');
+  if (action === 'set-role') {
+    if (!canManageManagers || targetRole === 'owner' || userId === project.creatorId || !memberIds.includes(userId)) {
+      throw new ApiError(403,'เปลี่ยนบทบาทของสมาชิกคนนี้ไม่ได้');
+    }
+    const nextRole = choice(input.role,['member','responsible','manager'] as const);
+    await closeCollaborationGrants(s,{workspaceId:project.workspaceId,scopeType:'project',scopeId:projectId,recipientId:userId,
+      roles:['responsible','manager']},actorId);
+    const nextManagers = managerIds.filter(id=>id !== userId);
+    const nextAssignees = (project.assigneeIds ?? []).filter(id=>id !== userId);
+    if (nextRole === 'manager') nextManagers.push(userId);
+    if (nextRole === 'responsible') nextAssignees.push(userId);
+    await projects.updateOne({_id:projectId},{$set:{managerIds:nextManagers,assigneeIds:nextAssignees}},opt(s));
+    await updateProjectActivity(s,projectId,true);
+    return {ok:true};
+  }
   if (action === 'remove-manager') {
     await closeCollaborationGrants(s,{workspaceId:project.workspaceId,scopeType:'project',scopeId:projectId,recipientId:userId,roles:['manager']},actorId);
     if (!managerIds.includes(userId)) return {ok:true};
@@ -302,16 +341,16 @@ async function confirmBoardResponsibility(s:Store, actorId:string, task:{id:stri
   return true;
 }
 
-type TaskAccess = 'read' | 'edit' | 'write' | 'board';
+type TaskAccess = 'read' | 'edit' | 'write' | 'board' | 'advisor-details';
 
 export async function getTask(s:Store, actorId:string, id:unknown, deleted = false, access:TaskAccess = 'read') {
   const task = await rows(s,'tasks').findOne({_id:idField(id),deletedBatch:deleted ? {$ne:null} : null},opt(s));
   if (!task) throw noAccess();
-  const write = access === 'write' || access === 'board';
+  const write = access === 'write' || access === 'board' || access === 'advisor-details';
   const member = await memberRole(s,actorId,task.workspaceId,write);
   const workspace = await rows(s,'workspaces').findOne({_id:task.workspaceId},{...opt(s),projection:{type:1}});
   if (!workspace) throw noAccess();
-  const scope = {id:task.id,workspaceId:task.workspaceId,projectId:task.projectId,parentId:task.parentId,creatorId:task.creatorId};
+  const scope = {id:task.id,workspaceId:task.workspaceId,projectId:task.projectId,parentId:task.parentId,creatorId:task.creatorId,advisorCreated:task.advisorCreated};
   const team = workspace.type === 'group';
   const project = team && task.projectId ? await rows(s,'projects').findOne({_id:task.projectId,workspaceId:task.workspaceId},opt(s)) : null;
   const assigned = team && member ? Boolean(await rows(s,'assignments').findOne({taskId:task.id,userId:actorId},opt(s))) : false;
@@ -325,8 +364,13 @@ export async function getTask(s:Store, actorId:string, id:unknown, deleted = fal
   const canEdit = permissions.canEdit || legacy === 'edit';
   const canManageStructure = permissions.canManageStructure || legacy === 'edit';
   const canClaim = Boolean(member && project?.memberIds?.includes(actorId) && grant !== 'edit');
-  if (!canEdit && access !== 'read' && !(access === 'board' && canClaim)) throw new ApiError(403,'คุณมีสิทธิ์ดูงานนี้เท่านั้น');
-  if (!member && grant === 'edit' && write && legacy !== 'edit') {
+  if (access === 'advisor-details') {
+    if (!project || !task.advisorCreated || task.creatorId !== actorId ||
+        !await hasCollaborationProjectGrant(s,actorId,task.workspaceId,project.id,Boolean(member),['advisor'])) {
+      throw new ApiError(403,'ที่ปรึกษาแก้ไขรายละเอียดได้เฉพาะงานที่ตนสร้าง');
+    }
+  } else if (!canEdit && access !== 'read' && !(access === 'board' && canClaim)) throw new ApiError(403,'คุณมีสิทธิ์ดูงานนี้เท่านั้น');
+  if (!member && write && (access === 'advisor-details' || grant === 'edit' && legacy !== 'edit')) {
     await rows(s,'workspaces').updateOne({_id:task.workspaceId,type:'group'},{$inc:{mutationVersion:1}},opt(s));
   }
   return {...task,...permissions,role:member ?? 'guest',shared:!member,canEdit,canManageStructure,canClaim,team} as Record<string,any> & {
@@ -406,17 +450,34 @@ async function recalculateAncestors(s:Store, workspaceId:string, id:string | nul
   }
 }
 
-export async function createTask(s:Store, actorId:string, input:Input, options:{demoSeed?:boolean} = {}) {
+function requireAdvisorFields(input:Input, edit = false) {
+  const fields = ['title','description','descriptionHtml',...(edit ? ['version'] : [])];
+  if (Object.keys(input).some(key=>!fields.includes(key))) {
+    throw new ApiError(403,'ที่ปรึกษาระบุได้เฉพาะชื่องานและรายละเอียด');
+  }
+}
+
+export async function createTask(s:Store, actorId:string, input:Input, options:{demoSeed?:boolean; advisorProjectId?:string} = {}) {
+  const advisor = options.advisorProjectId !== undefined;
+  if (advisor) {
+    requireAdvisorFields(input);
+    const project = await rows(s,'projects').findOne({_id:idField(options.advisorProjectId)},opt(s));
+    if (!project) throw noAccess();
+    const workspace = await rows(s,'workspaces').updateOne({_id:project.workspaceId,type:'group'},{$inc:{mutationVersion:1}},opt(s));
+    if (!workspace.matchedCount || !await hasCollaborationProjectGrant(s,actorId,project.workspaceId,project.id,
+      Boolean(await memberRole(s,actorId,project.workspaceId)),['advisor'])) throw noAccess();
+    input = {...input,projectId:project.id,workspaceId:project.workspaceId};
+  }
   const parent = input.parentId ? await getTask(s,actorId,input.parentId,false,'write') : null;
   if (parent) requireTaskStructure(parent);
   if (parent?.shared) checkGuestFields(input);
   const workspaceId = parent?.shared ? parent.workspaceId : idField(input.workspaceId ?? parent?.workspaceId);
-  const role = parent?.role ?? await workspaceRole(s,actorId,workspaceId,true);
+  const role = advisor ? undefined : parent?.role ?? await workspaceRole(s,actorId,workspaceId,true);
   if (parent && workspaceId !== parent.workspaceId) throw noAccess();
   const project = await checkedProject(s,workspaceId,input.projectId || parent?.projectId);
   const projectId = project?.id ?? null;
   if (parent && projectId !== parent.projectId) throw new ApiError(400,'งานย่อยต้องอยู่ในโปรเจกต์เดียวกับงานแม่');
-  const consentRequired = !options.demoSeed && !parent?.shared && await teamWorkspace(s,workspaceId);
+  const consentRequired = !advisor && !options.demoSeed && !parent?.shared && await teamWorkspace(s,workspaceId);
   if (!parent && project && consentRequired && !canCreateProjectTask(project,actorId,role)) {
     throw new ApiError(403,'คุณไม่มีสิทธิ์สร้างงานในโปรเจกต์นี้');
   }
@@ -438,6 +499,7 @@ export async function createTask(s:Store, actorId:string, input:Input, options:{
   await rows(s,'tasks').insertOne({_id:id,id,taskKey,seq:seq(),workspaceId,projectId,parentId:parent?.id ?? null,creatorId:actorId,...fields,
     manualStatus:fields.status,workflow:plan.workflow,requiresTest:Number(plan.requiresTest),version:1,
     deletedBatch:null,deletedRoot:null,deletedAt:null,expiresAt:null,
+    ...(advisor ? {advisorCreated:true} : {}),
     ...(boardColumn === undefined ? {} : {boardPlacement:{column:boardColumn}})},opt(s));
   await setAssignees(s,id,ids);
   for (const userId of consentRequired ? selected.filter(userId=>userId !== actorId) : []) {
@@ -521,8 +583,9 @@ async function propagate(s:Store, task:Task, actorId:string, fields:Input, messa
   await rows(s,'history').insertMany(ids.map(id => eventDocument(id,actorId,message)),opt(s));
 }
 
-export async function editTask(s:Store, actorId:string, id:string, input:Input, undoOf:string | null = null, fromMainBoard = false) {
-  const task = await getTask(s,actorId,id,false,fromMainBoard ? 'board' : 'write');
+export async function editTask(s:Store, actorId:string, id:string, input:Input, undoOf:string | null = null, fromMainBoard = false, advisorDetails = false) {
+  if (advisorDetails) requireAdvisorFields(input,true);
+  const task = await getTask(s,actorId,id,false,advisorDetails ? 'advisor-details' : fromMainBoard ? 'board' : 'write');
   checkVersion(task,input.version);
   if (fromMainBoard && (task.parentId || task.shared)) throw noAccess();
   if (fromMainBoard && !task.canManageStructure && !task.canClaim) requireTaskStructure(task);

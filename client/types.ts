@@ -14,14 +14,15 @@ export interface User extends Person {
 }
 export interface Workspace {
   id: string; name: string; type: 'personal' | 'group' | 'organization';
-  role: 'owner' | 'manager' | 'member'; canDelete: boolean; memberIds: string[]; description?: string; imageUrl?: string;
+  role: 'owner' | 'manager' | 'member'; canDelete: boolean; memberIds: string[]; ownerIds?: string[]; description?: string; imageUrl?: string;
 }
 export interface Project extends Plan {
   id: string; workspaceId: string; name: string; color: string; imageUrl?: string;
   creatorId?: string; memberIds: string[]; managerIds?: string[]; assigneeIds: string[]; guestAssigneeIds?: string[];
   canShare?: boolean; canManage?: boolean; canManageManagers?: boolean; canInvite?: boolean; canCreateTask?: boolean;
+  creatorResponsibilityWithdrawn?: boolean; canWithdrawResponsibility?: boolean; canCreateAsAdvisor?: boolean;
 }
-export type SharedProject = Pick<Project, 'id' | 'name' | 'color' | 'imageUrl'> & { responsible?: boolean };
+export type SharedProject = Pick<Project, 'id' | 'name' | 'color' | 'imageUrl'> & { responsible?: boolean; advisor?: boolean };
 export interface Task extends Plan {
   id: string; workspaceId: string; projectId: string | null; parentId: string | null;
   creatorId?: string; taskKey?: string;
@@ -29,6 +30,7 @@ export interface Task extends Plan {
   priority: 'low' | 'normal' | 'high'; startDate: string; dueDate: string; version: number;
   assigneeIds: string[]; guestAssigneeIds?: string[]; canEdit: boolean; canDelete: boolean; canApprove: boolean;
   canShare: boolean; shared?: boolean;
+  canEditAsAdvisor?: boolean;
   canInvite?: boolean; canManageStructure?: boolean; canChangeStatus?: boolean;
   canEditWorkflow: boolean; commentCount: number; imageUrl?: string;
   board?: import('../shared/task-board').TaskBoard;

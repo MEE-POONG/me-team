@@ -9,6 +9,7 @@ import { renderViews, type BoardCardMove, type ViewContext } from './views';
 import { matchesOverviewMetric, overviewMetrics, renderOverview } from './workspace-summary';
 import { showDialog, closeDialog, setupDialogs, isProjectDestination } from './dialogs';
 import { createProfilePage } from './profile';
+import { openAdvisorTask } from './advisor-task';
 import { openProjectPeople, projectPeopleTabs } from './project-people';
 import { googleContinuation, showAuth, startGoogleAuth } from './auth';
 import { clearNotices, confirmAction, showNotice } from './notice';
@@ -343,7 +344,9 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     const count = ui.metric && ui.page !== 'mine' ? tasks.filter(task => matchesOverviewMetric(task, ui.metric)).length
       : tasks.length;
     const p = ui.page === 'project' ? project() : null;
-    const createButton = p?.canCreateTask === false ? '' : `<button class="primary" data-action="create">${icon('plus', 18)}สร้างงาน</button>`;
+    const createButton = p?.canCreateTask === false ? (p.canCreateAsAdvisor
+      ? `<button type="button" class="primary" data-action="advisor-task">${icon('plus', 18)}สร้างงาน</button>` : '')
+      : `<button class="primary" data-action="create">${icon('plus', 18)}สร้างงาน</button>`;
     let header: string;
     let sectionTitle = '';
     if (p) {
@@ -521,10 +524,14 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     const cover = selected && entityImageSrc('projects', selected.id, selected.imageUrl);
     if (selected) return `<button type="button" class="secondary task-board-back" data-page="shared">${icon('arrow-left', 15)}${sharedPage}</button>
     <header class="project-heading"><div class="project-identity"><span class="project-symbol" style="--project:${projectColor(selected.color)}" aria-hidden="true">${cover ? `<img src="${esc(cover)}" alt="">` : icon('folder', 22)}</span>
-    <div><h1 id="task-page-title" tabindex="-1">${esc(selected.name)}</h1></div></div></header>
+    <div><h1 id="task-page-title" tabindex="-1">${esc(selected.name)}</h1></div></div>
+    <div class="heading-actions">
+      ${selected.advisor ? `<button type="button" class="primary" data-action="advisor-task">${icon('plus', 18)}สร้างงาน</button>` : ''}
+      ${selected.responsible ? '<button type="button" class="secondary danger" data-action="withdraw-project-responsibility">ถอนตัวจากผู้รับผิดชอบ</button>' : ''}
+    </div></header>
     <div data-shared-list>${sharedTasks()}</div>`;
     const projects = (state.sharedProjects ?? []).map(p => `<a class="utility-row shared-project-row" href="${workspaceRoutePath('shared', p.id)}" data-shared-project="${esc(p.id)}">
-      <span class="project-symbol" style="--project:${projectColor(p.color)}" aria-hidden="true">${icon('folder', 18)}</span><span class="row-text"><b>${esc(p.name)}</b><small>${p.responsible ? 'รับผิดชอบ' : state.tasks.some(task => task.projectId === p.id && task.canEdit) ? 'ร่วมงานได้' : 'ดูได้'}</small></span>${icon('chevron-right', 16)}</a>`).join('');
+      <span class="project-symbol" style="--project:${projectColor(p.color)}" aria-hidden="true">${icon('folder', 18)}</span><span class="row-text"><b>${esc(p.name)}</b><small>${p.responsible ? 'รับผิดชอบ' : p.advisor ? 'ที่ปรึกษา' : state.tasks.some(task => task.projectId === p.id && task.canEdit) ? 'ร่วมงานได้' : 'ดูได้'}</small></span>${icon('chevron-right', 16)}</a>`).join('');
     return `<div class="heading basic"><div><h1>${sharedPage}</h1><p>เปิดโปรเจกต์และงานที่ได้รับสิทธิ์</p></div></div>
     <div data-invite-prompt>${invitePrompt()}</div>
     <div data-collaboration-queue>${renderCollaborationQueue(collaborationQueue, collaborationError, linkedCollaboration)}</div>
@@ -1298,7 +1305,7 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
         if (!selected) return;
         closeShareDialog();
         const close = openProjectPeople(selected, workspace(), {
-          state: () => state, refresh, onInvitation: taskContext.onCollaborationChange,
+          state: () => state, refresh, notify, onInvitation: taskContext.onCollaborationChange,
           restoreFocus: () => {
             if (ui.projectId === selected.id) app.querySelector<HTMLElement>('[data-action="project-people"]')?.focus({ preventScroll: true });
           },
@@ -1308,6 +1315,30 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
           },
         });
         if (close) shareDialog = { projectId: selected.id, people: true, close };
+        return;
+      }
+      if (d.action === 'advisor-task') {
+        const selected = sharedProject() ?? project();
+        if (!selected || !('advisor' in selected ? selected.advisor : 'canCreateAsAdvisor' in selected && selected.canCreateAsAdvisor)) return;
+        closeShareDialog();
+        const close = openAdvisorTask(selected, async id => {
+          await refresh();
+          if (ui.projectId === selected.id && state.tasks.some(task => task.id === id)) {
+            closeShareDialog();
+            openTask(taskContext,id);
+          }
+        });
+        shareDialog = {close};
+        return;
+      }
+      if (d.action === 'withdraw-project-responsibility') {
+        const selected = sharedProject();
+        if (!selected?.responsible || !await confirmAction('ชื่อของคุณจะถูกนำออกจากผู้รับผิดชอบโปรเจกต์', {
+          title:'ถอนตัวจากผู้รับผิดชอบ?',confirmLabel:'ถอนตัว',destructive:true,
+        })) return;
+        await api('/api/projects/' + encodeURIComponent(selected.id) + '/assignees','PATCH',{action:'withdraw'});
+        await refresh();
+        notify('ถอนตัวจากผู้รับผิดชอบแล้ว');
         return;
       }
       if (d.action === 'project-mcp') {

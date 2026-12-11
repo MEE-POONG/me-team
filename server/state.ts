@@ -7,7 +7,7 @@ import { listAccountProjectInvites } from './project-invitations.ts';
 import { projectShareScopes } from './project-share-access.ts';
 import { projectManagementAccess } from './project-permissions.ts';
 import { protectedWorkspaceId, workspaceOrder } from './workspace-deletion.ts';
-import { canCreateProjectTask, collaborationGrantScopes, taskCollaborationPermissions, type CollaborationAccess } from './collaboration-access.ts';
+import { canCreateProjectTask, collaborationGrantScopes, taskCollaborationPermissions, type CollaborationAccess, type ProjectCollaborationGrant } from './collaboration-access.ts';
 
 import { noAccess } from './task-validation.ts';
 
@@ -32,7 +32,7 @@ async function readCards(store:Store, userId:string, taskScope:Document, summary
     { $match:taskScope },
     { $sort:workspaceOrder },
     { $project:{
-      _id: 0, id: 1, taskKey: 1, workspaceId: 1, projectId: 1, parentId: 1, creatorId: 1, title: 1,
+      _id: 0, id: 1, taskKey: 1, workspaceId: 1, projectId: 1, parentId: 1, creatorId: 1, title: 1, advisorCreated:1,
       description: 1, ...(!summary && {descriptionHtml: 1}), status: 1, blocked: 1, priority: 1, startDate: 1, dueDate: 1, version: 1,
       expiresAt: 1, deletedRoot: 1, deletedBatch: 1, workflow: 1, requiresTest: 1, imageUrl:imageUrlFor('tasks'),
       board: 1, boardPlacement: 1,
@@ -83,16 +83,18 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     { $sort:{'workspace.seq':1,'workspace._id':1} },
     { $lookup:{
       from:'members',localField:'workspaceId',foreignField:'workspaceId',as:'members',
-      pipeline:[{ $sort:byCreation },{ $project:{_id:0,userId:1} }],
+      pipeline:[{ $sort:byCreation },{ $project:{_id:0,userId:1,role:1} }],
     } },
-    { $project:{_id:0,workspaceId:1,role:1,workspace:1,memberIds:'$members.userId'} },
+    { $project:{_id:0,workspaceId:1,role:1,workspace:1,memberIds:'$members.userId',
+      ownerIds:{$map:{input:{$filter:{input:'$members',as:'member',cond:{$eq:['$$member.role','owner']}}},
+        as:'owner',in:'$$owner.userId'}}} },
   ],options).toArray();
   const workspaceIds = memberships.map(link => link.workspaceId);
   const roles = new Map(memberships.map(link => [link.workspaceId, link.role]));
   const inWorkspace = { workspaceId: { $in: workspaceIds } };
   const projectRows = await rows(store, 'projects').find(inWorkspace, {
     ...options, projection: { _id: 0, id: 1, workspaceId: 1, name: 1, color: 1, workflow: 1, requiresTest: 1,
-      creatorId:1, memberIds:1, managerIds:1, assigneeIds:1, imageUrl:imageUrlFor('projects'),
+      creatorId:1, memberIds:1, managerIds:1, assigneeIds:1, creatorResponsibilityWithdrawn:1, imageUrl:imageUrlFor('projects'),
       ...(projectId && {boardRevision:1,lastActivityAt:1}),
     },
   }).sort(byCreation).toArray();
@@ -125,7 +127,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   const shareRoles = user.demo || board ? new Map<string, 'view' | 'edit'>() : await taskShareRoles(store, user.id, workspaceIds);
   const projectScopes = user.demo || board ? [] : await projectShareScopes(store,user.id,workspaceIds);
   const { projectGrants, taskGrants } = user.demo ? {
-    projectGrants: new Map<string, {workspaceId:string;access:CollaborationAccess}>(),
+    projectGrants: new Map<string, ProjectCollaborationGrant>(),
     taskGrants: new Map<string,CollaborationAccess>(),
   } : await collaborationGrantScopes(store,user.id,workspaceIds,boardScope);
   const externalProjectScopes = [
@@ -139,16 +141,17 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   const externalProjectWorkspaces = new Map(externalProjects.map(project=>[project._id,project.workspaceId]));
   const sharedProjects = externalProjects.map(project=>({id:project._id,name:project.name,color:project.color,imageUrl:project.imageUrl,
     ...(responsibleGuests('project',project._id,project.workspaceId,project._id,null).includes(user.id) ? {responsible:true} : {}),
+    ...(projectGrants.get(project._id)?.advisor ? {advisor:true} : {}),
   }));
   const externalTaskScopes:Document[] = externalProjects.map(project=>({workspaceId:project.workspaceId,projectId:project._id,deletedBatch:null}));
   if (shareRoles.size || taskGrants.size) {
     externalTaskScopes.push({_id:{$in:[...new Set([...shareRoles.keys(),...taskGrants.keys()])]},deletedBatch:null});
   }
   const taskScope = boardScope ?? (externalTaskScopes.length ? {$or:[inWorkspace,...externalTaskScopes]} : inWorkspace);
-  const available = memberships.flatMap(({ workspace, memberIds }) => {
+  const available = memberships.flatMap(({ workspace, memberIds, ownerIds }) => {
     if (!workspace) return [];
     const { _id, seq, ...profile } = workspace;
-    return [{ ...profile, role: roles.get(profile.id), memberIds }];
+    return [{ ...profile, role: roles.get(profile.id), memberIds, ownerIds }];
   });
   const protectedId = protectedWorkspaceId(available.map(row => ({ id: row.id, type: row.type, role: row.role })));
   const workspaces = available.map(row => ({ ...row, canDelete: !user.demo && row.role === 'owner' && row.id !== protectedId }));
@@ -160,12 +163,17 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     const managers = new Set<string>(row.managerIds ?? []);
     const assigneeIds:string[] = row.assigneeIds ?? [];
     const group = workspaceTypes.get(row.workspaceId) === 'group';
+    const creator = row.creatorId === user.id && memberIds.includes(user.id);
+    const guestAssigneeIds = responsibleGuests('project',row.id,row.workspaceId,row.id,null);
     return { ...row, requiresTest:Boolean(row.requiresTest), memberIds, assigneeIds, managerIds:memberIds.filter(id=>managers.has(id)),
       ...projectManagementAccess(row,user.id,role),
       canInvite:!user.demo && group,
       canCreateTask:!group || canCreateProjectTask(row,user.id,role),
+      canCreateAsAdvisor:Boolean(projectGrants.get(row.id)?.advisor),
+      canWithdrawResponsibility:creator ? !row.creatorResponsibilityWithdrawn :
+        role !== 'owner' && (assigneeIds.includes(user.id) || guestAssigneeIds.includes(user.id)),
       canShare:!user.demo && shareWorkspaces.has(row.workspaceId) && ['owner','manager'].includes(role),
-      ...attachGuestAssignees(responsibleGuests('project',row.id,row.workspaceId,row.id,null)),
+      ...attachGuestAssignees(guestAssigneeIds),
     };
   });
   const projectsById = new Map(projects.map(project => [project.id,project]));
@@ -188,7 +196,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
 
   const tasks = [], trash = [];
   const folderEntries: [string,string][] = [];
-  for (const { deletedRoot, deletedBatch, expiresAt, folderId, assigneeIds, creatorId, ...row } of data) {
+  for (const { deletedRoot, deletedBatch, expiresAt, folderId, assigneeIds, creatorId, advisorCreated, ...row } of data) {
     const item = {
       ...row, blocked: Boolean(row.blocked),
       requiresTest: Boolean(row.requiresTest),
@@ -198,20 +206,21 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     const taskGrant = taskGrants.get(row.id);
     const projectGrant = projectGrants.get(row.projectId);
     const collaborationEdit = taskGrant === 'edit' || (projectGrant?.workspaceId === row.workspaceId && projectGrant?.access === 'edit');
+    const canEditAsAdvisor = Boolean(advisorCreated && projectGrant?.workspaceId === row.workspaceId && projectGrant.advisor && creatorId === user.id);
     const role = roles.get(row.workspaceId);
     const responsible = responsibleGuests('task',row.id,row.workspaceId,row.projectId ?? null,row.parentId ?? null);
     if (!role && (share || taskGrant || projectShare)) {
       if (folderId) folderEntries.push([row.id,folderId]);
       tasks.push({ ...item, shared: true, workspaceId: '', projectId: projectShare ? row.projectId : null,
         parentId: (projectShare ? projectIds.get(row.parentId) === row.projectId : shareRoles.has(row.parentId) || taskGrants.has(row.parentId)) ? row.parentId : null,
-        canEdit: share === 'edit' || collaborationEdit, canManageStructure: share === 'edit', canChangeStatus: share === 'edit', canInvite:false,
+        canEdit: share === 'edit' || collaborationEdit, canEditAsAdvisor, canManageStructure: share === 'edit', canChangeStatus: share === 'edit', canInvite:false,
         canDelete: false, canApprove: false, canEditWorkflow: false, canShare: false, assigneeIds: responsible.includes(user.id) ? [user.id] : [] });
       continue;
     }
     if (!role) continue;
     const project = projectsById.get(row.projectId);
     const workspaceType = workspaceTypes.get(row.workspaceId);
-    const permissions = taskCollaborationPermissions({id:row.id,workspaceId:row.workspaceId,projectId:row.projectId,creatorId},user.id,{
+    const permissions = taskCollaborationPermissions({id:row.id,workspaceId:row.workspaceId,projectId:row.projectId,creatorId,advisorCreated},user.id,{
       workspaceType,memberRole:role,project,
       assigned:assigneeIds.includes(user.id),grantRole:collaborationEdit ? 'edit' : null,
     });
@@ -219,9 +228,9 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     const canClaim = workspaceType === 'group' && project?.memberIds.includes(user.id) === true && !collaborationEdit;
     const approvalRestricted = workspaceType === 'group' && project && row.status === 'approval' && !permissions.canApprove;
     const memberTask = {
-      ...item, creatorId, ...permissions, canInvite:!deletedBatch && !user.demo && permissions.canInvite,
+      ...item, creatorId, ...permissions, canEditAsAdvisor, canInvite:!deletedBatch && !user.demo && permissions.canInvite,
       canChangeStatus: !approvalRestricted && (permissions.canManageStructure || canClaim),
-      canEditWorkflow: !row.parentId && row.status === 'todo' && !startedParents.has(row.id) && (role === 'owner' || creatorId === user.id),
+      canEditWorkflow: !row.parentId && row.status === 'todo' && !startedParents.has(row.id) && (role === 'owner' || creatorId === user.id && !advisorCreated),
       canShare: !deletedBatch && !user.demo && permissions.canDelete && shareWorkspaces.has(row.workspaceId),
       assigneeIds, ...attachGuestAssignees(responsible),
     };

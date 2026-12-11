@@ -32,7 +32,7 @@ import { handleMcp, mcpProjectTokenEndpoint } from './mcp.ts';
 import { createProjectMcpConnection, listProjectMcpConnections, revokeProjectMcpConnection } from './mcp-project-tokens.ts';
 import { acceptProjectInvite, inviteToProject, listAccountProjectInvites, listProjectShares, revokeProjectShare } from './project-invitations.ts';
 import { acceptTaskInvite, findTaskInviteRecipients, inviteToTask, listAccountTaskInvites, listTaskShares, redeemTaskInviteCode, revokeTaskInviteCode, revokeTaskShare, taskShareMail, updateTaskShare } from './task-invitations.ts';
-import { createCollaborationInvitation, listCollaborationInvitations, updateCollaborationInvitation } from './collaboration-invitations.ts';
+import { createCollaborationInvitation, editProjectGuest, listCollaborationInvitations, listProjectGuests, updateCollaborationInvitation } from './collaboration-invitations.ts';
 
 const taskSharePath = /^\/api\/tasks\/([\w-]+)\/shares(?:\/([\w-]+))?$/;
 const projectSharePath = /^\/api\/projects\/([\w-]+)\/shares(?:\/([\w-]+))?$/;
@@ -124,6 +124,11 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
   if (projectAssignees && method === 'PATCH') return editProjectAssignees(store, user.id, projectAssignees[1], body);
   const projectMembers = /^\/api\/projects\/([\w-]+)\/members$/.exec(path);
   if (projectMembers && method === 'PATCH') return editProjectMember(store, user.id, projectMembers[1], body);
+  const projectGuests = /^\/api\/projects\/([\w-]+)\/guests$/.exec(path);
+  if (projectGuests && method === 'GET') return listProjectGuests(store,user.id,projectGuests[1]);
+  if (projectGuests && method === 'PATCH') return editProjectGuest(store,user.id,projectGuests[1],body);
+  const advisorProject = /^\/api\/projects\/([\w-]+)\/advisor-tasks$/.exec(path);
+  if (advisorProject && method === 'POST') return {id:await createTask(store,user.id,body,{advisorProjectId:advisorProject[1]})};
   const projectMove = /^\/api\/projects\/([\w-]+)\/move$/.exec(path);
   if (projectMove && method === 'POST') {
     if (user.demo) throw new ApiError(403, 'กรุณาเข้าสู่ระบบด้วยบัญชีจริง');
@@ -176,7 +181,7 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
     if (method === 'PATCH' && shareId) return updateTaskShare(store, user, taskId, shareId, body);
     if (method === 'DELETE' && shareId) return revokeTaskShare(store, user, taskId, shareId);
   }
-  const task = /^\/api\/tasks\/([\w-]+)(?:\/(comments|restore|undo|board|board-status|folder|checklist))?$/.exec(path);
+  const task = /^\/api\/tasks\/([\w-]+)(?:\/(comments|restore|undo|board|board-status|folder|checklist|advisor-details))?$/.exec(path);
   if (task) {
     const [, id, action] = task;
     if (method === 'GET' && !action) return taskDetails(store, user.id, id);
@@ -184,6 +189,10 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
     if (method === 'POST' && action === 'restore') { await restoreTask(store, user.id, id, body.version); return { ok: true }; }
     if (method === 'POST' && action === 'undo') { await undoField(store, user.id, id, body); return { ok: true }; }
     if (method === 'PATCH' && action === 'board') { await editTaskBoard(store, user.id, id, body); return { ok: true }; }
+    if (method === 'PATCH' && action === 'advisor-details') {
+      await editTask(store,user.id,id,body,null,false,true);
+      return {ok:true};
+    }
     if (method === 'PATCH' && action === 'checklist') return editChecklist(store, user.id, id, body);
     if (method === 'PATCH' && action === 'board-status') {
       await editTask(store, user.id, id, { status: body.status, version: body.version, confirmResponsibility: body.confirmResponsibility }, null, true);
@@ -385,7 +394,8 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       if (method === 'GET' && (path === '/api/state' || path === '/api/notifications' || /^\/api\/tasks\/[\w-]+$/.test(path))) {
         return await readJsonResponse(req, res, result, path === '/api/state');
       }
-      const created = method === 'POST' && (comments || ['/api/workspaces', '/api/projects', '/api/tasks'].includes(path));
+      const created = method === 'POST' && (comments || /^\/api\/projects\/[\w-]+\/advisor-tasks$/.test(path)
+        || ['/api/workspaces', '/api/projects', '/api/tasks'].includes(path));
       json(res, created ? 201 : 200, result);
     } catch (error) {
       res.removeHeader('Set-Cookie');

@@ -19,7 +19,7 @@ export const taskDetailLabels: Record<TaskDetailField, string> = {
 };
 
 export function canEditTaskDetailField(field: TaskDetailField, task: Task): boolean {
-  if (task.canEdit === false) return false;
+  if (task.canEdit === false) return field === 'title' && task.canEditAsAdvisor === true;
   if (field === 'workflow') return !task.shared && !task.parentId && Boolean(task.canEditWorkflow);
   if (field === 'projectId') return !task.shared && !task.parentId && task.canManageStructure !== false;
   if (field === 'assigneeIds') return !task.shared && task.canManageStructure !== false;

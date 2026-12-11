@@ -242,14 +242,14 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       return;
     }
     if (!entry?.canShare && !entry?.canInvite) closeShares?.();
-    if (inlineEdit && entry && entry.canEdit !== false && entry.shared === task.shared && entry.parentId === task.parentId
+    if (inlineEdit && entry && entry.shared === task.shared && entry.parentId === task.parentId
       && (entry.projectId === task.projectId || (inlineEdit.field === 'projectId' && busy))) {
-      if (inlineEdit.field === 'description' || canEditTaskDetailField(inlineEdit.field, entry)) return;
+      if (inlineEdit.field === 'description' ? entry.canEdit !== false || entry.canEditAsAdvisor : canEditTaskDetailField(inlineEdit.field, entry)) return;
       render();
       return;
     }
     if (mode === 'detail' && entry && task
-        && (entry.canEdit !== task.canEdit || entry.canShare !== task.canShare || entry.canDelete !== task.canDelete
+        && (entry.canEdit !== task.canEdit || entry.canEditAsAdvisor !== task.canEditAsAdvisor || entry.canShare !== task.canShare || entry.canDelete !== task.canDelete
           || entry.canApprove !== task.canApprove || entry.canInvite !== task.canInvite || entry.canManageStructure !== task.canManageStructure
           || entry.shared !== task.shared || entry.parentId !== task.parentId || entry.projectId !== task.projectId)) render();
   };
@@ -504,7 +504,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   }
 
   function descriptionSection(compact: boolean) {
-    const editable = task.canEdit !== false;
+    const editable = task.canEdit !== false || task.canEditAsAdvisor;
     if (!editable && compact && !task.descriptionHtml && !task.description) return '';
     return `<section class="td-section${editable ? ' td-description-editable' : ''}" aria-labelledby="td-description-label">
       <div class="td-section-head"><h3 id="td-description-label">รายละเอียด</h3>
@@ -723,7 +723,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   }
 
   function startInlineDescription() {
-    if (busy || mode !== 'detail' || inlineEdit || task.canEdit === false) return;
+    if (busy || mode !== 'detail' || inlineEdit || task.canEdit === false && !task.canEditAsAdvisor) return;
     const panel = $('[data-description-panel]');
     if (!panel) return;
     inlineEdit = { field: 'description', version: details?.version ?? base.version, state: 'editing' };
@@ -778,9 +778,9 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
 
   async function submitInlineEdit(form: HTMLFormElement) {
     const draft = inlineEdit;
-    if (!draft || task.canEdit === false || form.querySelector('[aria-busy="true"]')) return;
+    if (!draft || form.querySelector('[aria-busy="true"]')) return;
     const { field } = draft;
-    if (field !== 'description' && !canEditTaskDetailField(field, task as Task)) return;
+    if (field === 'description' ? task.canEdit === false && !task.canEditAsAdvisor : !canEditTaskDetailField(field, task as Task)) return;
     const label = field === 'description' ? 'รายละเอียด' : taskDetailLabels[field];
     const reloadLabel = field === 'description' ? 'โหลดรายละเอียดล่าสุด' : 'โหลดข้อมูลล่าสุด';
     const submit = form.querySelector<HTMLButtonElement>('[type="submit"]');
@@ -810,7 +810,8 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
             : html !== undefined ? { descriptionHtml: html }
             : description !== undefined && description !== (task.description ?? '').trim() ? { description } : {};
           if (!Object.keys(change).length) { setBusy(false); finishInlineEdit(); return; }
-          await api(endpoint(), 'PATCH', { ...change, version: draft.version });
+          const path = task.canEdit === false && task.canEditAsAdvisor ? endpoint() + '/advisor-details' : endpoint();
+          await api(path, 'PATCH', { ...change, version: draft.version });
           const invites = field === 'assigneeIds' && ctx.getState().workspaces.some(space => space.id === task.workspaceId && space.type === 'group')
             && (change.assigneeIds as string[])?.some(id => id !== accountId && !task.assigneeIds.includes(id));
           if (invites) {

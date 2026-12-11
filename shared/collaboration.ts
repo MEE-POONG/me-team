@@ -1,5 +1,8 @@
 export const collaborationScopeTypes = ['team', 'project', 'task'] as const;
-export const collaborationRoles = ['member', 'responsible', 'helper', 'manager'] as const;
+export const collaborationRoles = ['member', 'responsible', 'helper', 'manager', 'advisor'] as const;
+export const projectGuestRoles = ['helper', 'advisor', 'responsible'] as const;
+export type ProjectGuestRole = typeof projectGuestRoles[number];
+export type ProjectGuest = { id:string; name:string; role:ProjectGuestRole; canManage:boolean; canRemove:boolean; teamMember:boolean };
 export const collaborationActions = ['review', 'object', 'approve', 'override', 'deny', 'accept', 'decline', 'cancel', 'revoke', 'resend'] as const;
 
 export type CollaborationScopeType = typeof collaborationScopeTypes[number];

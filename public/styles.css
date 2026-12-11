@@ -436,8 +436,10 @@ h1,h2,h3,h4,p{margin:0}
 .project-people-tabs button{min-height:40px;padding:6px 11px;border-radius:8px;font-size:13px;font-weight:600;text-align:start}
 .project-people-tabs button:hover,.project-people-tabs button[aria-selected="true"]{background:var(--accent-soft);color:var(--accent-strong)}
 .project-people-dialog [role="tabpanel"] [hidden],.project-people-dialog [role="tabpanel"][hidden]{display:none}
-.project-people-dialog [data-project-responsible-form]>button{margin-top:12px}
-.project-people-dialog .project-assignee-picker .form-help{margin-top:8px}
+.project-person-role{flex:0 0 auto;max-width:min(50%,220px)}
+.project-person-role select:not([hidden]){max-width:100%;min-height:38px;border:1px solid var(--line);border-radius:7px;background:var(--surface)}
+.project-people-dialog [data-project-guests]{margin-top:8px}
+.project-people-dialog [data-helper-form]{margin:12px 0 18px}
 .person-picker{width:100%;min-width:0}
 .person-picker-options{margin:4px 0 0;padding:3px;border:1px solid var(--line);border-radius:8px;background:var(--surface);max-height:min(27dvh,175px);overflow:auto;list-style:none}
 .person-picker-options li{padding:7px 9px;border-radius:5px;cursor:pointer;overflow-wrap:anywhere}
@@ -463,7 +465,6 @@ h1,h2,h3,h4,p{margin:0}
 .member-profile-details dt{font-weight:600}
 .member-profile-details dd{margin:0;white-space:pre-wrap}
 @media(max-width:740px){.profile-layout{grid-template-columns:minmax(0,1fr)}}
-.project-member-actions{display:flex;flex-wrap:wrap;justify-content:flex-end;max-width:50%;gap:4px}
 .project-assignee-picker>div:empty{display:none}
 .project-assignee-picker label{min-height:44px}
 .project-assignee-picker>div{max-height:min(34dvh,210px);overflow-y:auto;padding-inline:3px;padding-bottom:3px}
