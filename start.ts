@@ -8,6 +8,7 @@ import { openMongo } from './server/mongo.ts';
 import { deliveryOrigin } from './server/image-resource.ts';
 import { makeApiHandler, redirectSignedInHome } from './server/main.ts';
 import { isMcpPath } from './server/mcp.ts';
+import { publicProjectPage } from './shared/project-publication.ts';
 
 const root = import.meta.dirname;
 const environmentFile = resolve(root,'.env');
@@ -31,7 +32,8 @@ try {
 }
 const api = makeApiHandler(store);
 const server = createServer((req,res) => {
-  if (req.url?.startsWith('/api/') || isMcpPath(req.url?.split('?',1)[0] ?? '')) return void api(req,res);
+  const path = req.url?.split('?',1)[0] ?? '';
+  if (path.startsWith('/api/') || publicProjectPage.test(path) || isMcpPath(path)) return void api(req,res);
   void redirectSignedInHome(store,req,res).then(redirected => {
     if (redirected) return;
     const nonce = randomBytes(18).toString('base64');

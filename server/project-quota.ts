@@ -1,5 +1,5 @@
 import type { Document } from 'mongodb';
-import { accountBillingPlan, activeBillingExpiry, billingPlans } from '../shared/billing-plans.ts';
+import { accountBillingPlan, activeBillingExpiry, billingPlans, projectCreationQuotaCode, type ProjectCreationQuota } from '../shared/billing-plans.ts';
 import { rows, type Store } from './mongo.ts';
 import { hasCollaborationProjectGrant } from './collaboration-access.ts';
 import { projectShareAccess, projectShareScopes } from './project-share-access.ts';
@@ -101,6 +101,21 @@ export async function projectQuota(store:Store, userId:string) {
 
 const teamProjectFilter = (workspaceId:string) => ({workspaceId,demoSeed:{$ne:true}});
 
+function creationPlan(account:ProjectAccount, workspace:QuotaWorkspace | null, now:number) {
+  return workspace?.type === 'group' && hasTeamPlan(workspace,now) ? 'team' : accountBillingPlan(account,now).plan;
+}
+
+export async function readProjectCreationQuota(store:Store, userId:string, workspace:QuotaWorkspace & {name:string}):Promise<ProjectCreationQuota> {
+  const account = await projectAccount(store,userId);
+  const now = Date.now();
+  const plan = creationPlan(account,workspace,now);
+  const {projectLimit,excludesCompleted} = billingPlans[plan];
+  const filter = plan === 'team' ? teamProjectFilter(workspace._id) : await ownProjectFilter(store,userId,account.demo,now);
+  return {workspaceName:workspace.name,plan,projectLimit,
+    createdProjects:await countProjects(store,filter,excludesCompleted),
+    lifetime:plan === 'team' && workspace.teamProLifetime === true};
+}
+
 export async function teamProjectQuota(store:Store, workspace:QuotaWorkspace) {
   const {projectLimit,excludesCompleted} = billingPlans.team;
   return {
@@ -117,11 +132,10 @@ export async function requireProjectSlot(
   const workspace = await workspaces.findOne<QuotaWorkspace>({_id:workspaceId},options);
   const account = await projectAccount(store,userId,true);
   const now = Date.now();
-  const team = workspace?.type === 'group' && hasTeamPlan(workspace,now);
-  const plan = team ? 'team' : accountBillingPlan(account,now).plan;
+  const plan = creationPlan(account,workspace,now);
   const {projectLimit,excludesCompleted,label} = billingPlans[plan];
   if (projectLimit === null) return;
-  const filter = team ? teamProjectFilter(workspaceId) : await ownProjectFilter(store,userId,account.demo,now);
+  const filter = plan === 'team' ? teamProjectFilter(workspaceId) : await ownProjectFilter(store,userId,account.demo,now);
   if (movingProjectId) {
     if (await rows(store,'projects').findOne({_id:movingProjectId,...filter},{session:store.session,projection:{_id:1}})) return;
     if (excludesCompleted && !await countProjects(store,{_id:movingProjectId},true)) return;
@@ -130,7 +144,8 @@ export async function requireProjectSlot(
   if (used >= projectLimit) {
     throw new ApiError(409,account.demo
       ? `โหมดลองใช้สร้างได้สูงสุด ${projectLimit} โปรเจกต์ กรุณาลบโปรเจกต์ที่สร้างไว้เพื่อสร้างรายการใหม่`
-      : `${plan === 'free' ? 'บัญชีฟรี' : 'แพ็กเกจ' + label}สร้างได้สูงสุด ${projectLimit} โปรเจกต์${excludesCompleted ? 'ที่ยังไม่เสร็จ' : ''}`);
+      : `${plan === 'free' ? 'บัญชีฟรี' : 'แพ็กเกจ' + label}สร้างได้สูงสุด ${projectLimit} โปรเจกต์${excludesCompleted ? 'ที่ยังไม่เสร็จ' : ''}`,
+    projectCreationQuotaCode);
   }
 }
 

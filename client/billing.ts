@@ -1,4 +1,4 @@
-import { billingPlans, type BillingStatus, type CheckoutPlan } from '../shared/billing-plans';
+import { billingPlans, creationLimitText, joinedLimitText, type BillingStatus, type CheckoutPlan } from '../shared/billing-plans';
 import type { Workspace } from './types';
 import { ApiError, api, contentSkeleton, setLoadingNotice } from './ui';
 import { showNotice } from './notice';
@@ -26,18 +26,19 @@ export const billingMarkup = `<div data-billing-panel>
   <div class="billing-plans">
     <section class="billing-plan">
       <h3>${free.label}</h3>
-      <p class="form-help">สร้างโปรเจกต์ของตัวเองได้ ${free.projectLimit} โปรเจกต์</p>
-      <p class="form-help">เข้าร่วมโปรเจกต์ของผู้อื่นได้ ${free.joinedLimit} โปรเจกต์</p>
+      <p class="form-help">${creationLimitText('free')}</p>
+      <p class="form-help">${joinedLimitText('free')}</p>
     </section>
     <section class="billing-plan">
       <h3>${individual.label} · ${currency.format(individual.priceBaht)} / ปี</h3>
-      <p class="form-help">สร้างได้ ${individual.projectLimit} โปรเจกต์ ไม่นับโปรเจกต์ที่เสร็จ 100%</p>
-      <p class="form-help">เข้าร่วมโปรเจกต์ของผู้อื่นได้ไม่จำกัด</p>
+      <p class="form-help">${creationLimitText('individual')}</p>
+      <p class="form-help">${joinedLimitText('individual')}</p>
       <button type="button" class="primary billing-checkout" data-checkout="individual" hidden>ซื้อแพ็กเกจรายบุคคล</button>
     </section>
     <section class="billing-plan">
       <h3>${team.label} · ${currency.format(team.priceBaht)} / ปี</h3>
-      <p class="form-help">สร้างได้ ${team.projectLimit} โปรเจกต์ต่อพื้นที่ทีม ไม่นับโปรเจกต์ที่เสร็จ 100%</p>
+      <p class="form-help">${creationLimitText('team')}</p>
+      <p class="form-help">การเข้าร่วมโปรเจกต์ใช้โควตาของบัญชีแต่ละคน</p>
       <label class="field billing-team-picker" data-billing-team-picker hidden>พื้นที่ทีม
         <select data-billing-team><option value="">เลือกทีม</option></select>
       </label>

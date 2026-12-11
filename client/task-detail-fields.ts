@@ -2,12 +2,20 @@ import { entityImageSrc, imageEditor } from './entity-image';
 import { planFields } from './plan-fields';
 import type { AppState, Task } from './types';
 import { assigneeChoices, esc, icon, priorityLabel } from './ui';
+import { planSummary, workflowNames, type Workflow } from '../shared/workflow';
 
-export type TaskDetailField = 'title' | 'startDate' | 'dueDate' | 'priority' | 'blocked'
+export type TaskDetailField = 'title' | 'startDate' | 'dueDate' | 'priority' | 'blocked' | 'parentId'
   | 'assigneeIds' | 'projectId' | 'workflow' | 'cover';
+
+type TaskStructureField = 'assigneeIds' | 'workflow' | 'projectId' | 'parentId';
+
+export function isTaskStructureField(field: string): field is TaskStructureField {
+  return field === 'assigneeIds' || field === 'workflow' || field === 'projectId' || field === 'parentId';
+}
 
 export const taskDetailLabels: Record<TaskDetailField, string> = {
   title: 'ชื่องาน',
+  parentId: 'งานหลัก',
   startDate: 'วันที่เริ่ม',
   dueDate: 'กำหนดส่ง',
   priority: 'ความสำคัญ',
@@ -22,15 +30,30 @@ export function canEditTaskDetailField(field: TaskDetailField, task: Task): bool
   if (task.canEdit === false) return field === 'title' && task.canEditAsAdvisor === true;
   if (field === 'workflow') return !task.shared && !task.parentId && Boolean(task.canEditWorkflow);
   if (field === 'projectId') return !task.shared && !task.parentId && task.canManageStructure !== false;
+  if (field === 'parentId') return !task.shared && Boolean(task.parentId && task.projectId) && task.canManageStructure !== false;
   if (field === 'assigneeIds') return !task.shared && task.canManageStructure !== false;
   return true;
 }
 
-export function taskAssigneeOptions(state: AppState, workspaceId: string, projectId: string | null, selected: string[]): string {
+export function taskParentChoices(task: Task, state: AppState) {
+  const parent = state.tasks.find(item=>item.id === task.parentId);
+  if (!parent || parent.parentId || !parent.canEdit || parent.canManageStructure === false) return [];
+  return state.tasks.filter(item=>item.id !== parent.id && !item.shared && !item.parentId &&
+    item.projectId === task.projectId && item.workspaceId === task.workspaceId && item.canEdit &&
+    item.canManageStructure !== false && item.workflow === task.workflow && item.requiresTest === task.requiresTest);
+}
+
+export function eligibleTaskPeople(state:AppState,workspaceId:string,projectId:string | null,rootId?:string) {
   const workspace = state.workspaces.find(item => item.id === workspaceId);
   const project = state.projects.find(item => item.id === projectId && item.workspaceId === workspaceId);
-  const members = new Set(projectId && workspace?.type !== 'group' ? project?.memberIds : workspace?.memberIds);
-  const people = state.people.filter(person => members.has(person.id));
+  const work = rootId ? state.tasks.find(item=>item.id === rootId) : undefined;
+  const members = new Set(rootId ? [...work?.workMemberIds ?? [],...workspace?.ownerIds ?? []] :
+    projectId && workspace?.type !== 'group' ? project?.memberIds : workspace?.memberIds);
+  return state.people.filter(person => members.has(person.id));
+}
+
+export function taskAssigneeOptions(state: AppState, workspaceId: string, projectId: string | null, selected: string[], rootId?:string): string {
+  const people = eligibleTaskPeople(state,workspaceId,projectId,rootId);
   return people.length ? assigneeChoices(people, selected)
     : '<p class="form-help">ยังไม่มีสมาชิกให้เลือก</p>';
 }
@@ -46,6 +69,10 @@ export function taskDetailFieldInput(field: TaskDetailField, task: Task, state: 
   switch (field) {
     case 'title':
       return labelled(`<input name="title" required maxlength="200" value="${esc(task.title)}" autocomplete="off">`);
+    case 'parentId':
+      return labelled(`<select name="parentId" required><option value="">เลือกงานหลักปลายทาง</option>
+        ${taskParentChoices(task,state).map(item=>`<option value="${esc(item.id)}">${esc(item.title)}</option>`).join('')}</select>`) +
+        '<p class="form-help">การ์ดจะย้ายพร้อมงานย่อยและประวัติ คำเชิญที่ผูกกับงานหลักเดิมจะหมดผล</p>';
     case 'startDate':
       return labelled(`<input type="date" name="startDate" max="${esc(task.dueDate ?? '')}" value="${esc(task.startDate ?? '')}">`);
     case 'dueDate':
@@ -58,8 +85,8 @@ export function taskDetailFieldInput(field: TaskDetailField, task: Task, state: 
       const group = state.workspaces.some(space => space.id === task.workspaceId && space.type === 'group');
       return `<fieldset class="td-people"><legend>${label}</legend>
         <small class="td-assignee-count" data-assignee-count aria-live="polite"></small>
-        <div data-assignee-options>${taskAssigneeOptions(state, task.workspaceId, task.projectId, task.assigneeIds)}</div>
-        ${group ? '<p class="form-help">ผู้ร่วมรับผิดชอบที่เลือกเพิ่มต้องตอบรับคำเชิญ</p>' : ''}</fieldset>`;
+        <div data-assignee-options>${taskAssigneeOptions(state, task.workspaceId, task.projectId, task.assigneeIds,task.workAccessRootId)}</div>
+        ${group && !task.workAccessRootId ? '<p class="form-help">ผู้ร่วมรับผิดชอบที่เลือกเพิ่มต้องตอบรับคำเชิญ</p>' : ''}</fieldset>`;
     }
     case 'projectId': {
       const workspace = state.workspaces.find(item => item.id === task.workspaceId);
@@ -107,4 +134,44 @@ export function taskDetailFieldChange(field: TaskDetailField, task: Task, formDa
       return value === previous ? {} : { [field]: value };
     }
   }
+}
+
+export function reviewTaskStructureField(field: TaskStructureField, holder: HTMLElement, before: Task, latest: Task,
+  state: AppState, draft: FormData): {current: string; notice?: string} {
+  if (field === 'assigneeIds') {
+    const baseline = new Set(before.assigneeIds);
+    const requested = new Set(draft.getAll('assigneeId').map(String));
+    const names = new Map(state.people.map(person => [person.id, person.name]));
+    const available = new Set(eligibleTaskPeople(state,latest.workspaceId,latest.projectId,latest.workAccessRootId).map(person => person.id));
+    const additions = [...requested].filter(id => !baseline.has(id));
+    const selected = [...new Set([...latest.assigneeIds.filter(id => !baseline.has(id) || requested.has(id)), ...additions])];
+    holder.innerHTML = taskDetailFieldInput(field,{...latest,assigneeIds:selected},state);
+    const current = latest.assigneeIds.map(id => names.get(id) ?? 'สมาชิกที่แสดงชื่อไม่ได้').join(', ') || 'ยังไม่ได้มอบหมาย';
+    return {current, notice: selected.some(id => !available.has(id)) ? 'บางคนในรายการที่เลือกไว้ใช้ไม่ได้แล้ว กรุณาตรวจรายชื่อก่อนบันทึก' : undefined};
+  }
+  if (field === 'workflow') {
+    const requested = String(draft.get(field));
+    const workflow = Object.hasOwn(workflowNames,requested) ? requested as Workflow : latest.workflow;
+    holder.innerHTML = planFields(workflow,draft.get('requiresTest') === 'true');
+    return {current: `${workflowNames[latest.workflow]} · ${planSummary(latest.workflow,latest.requiresTest)}`};
+  }
+
+  holder.innerHTML = taskDetailFieldInput(field,latest,state);
+  const select = holder.querySelector<HTMLSelectElement>('select');
+  const requested = String(draft.get(field) ?? '');
+  const current = field === 'parentId' ? state.tasks.find(item => item.id === latest.parentId)?.title ?? 'งานหลักปัจจุบัน'
+    : state.projects.find(item => item.id === latest.projectId)?.name ?? (latest.projectId ? 'โปรเจกต์ปัจจุบัน' : 'ไม่ได้ระบุ');
+  if (field === 'parentId' && requested === latest.parentId) {
+    return {current, notice:'งานอยู่ที่งานหลักที่เลือกไว้แล้ว หากต้องการย้ายอีกครั้ง ให้เลือกปลายทางใหม่'};
+  }
+  select.value = requested;
+  if (select.selectedIndex !== -1) return {current};
+
+  const placeholder = new Option('เลือกปลายทางใหม่','',true,true);
+  placeholder.disabled = true;
+  select.prepend(placeholder);
+  select.selectedIndex = 0;
+  select.setCustomValidity('ปลายทางเดิมใช้ไม่ได้แล้ว กรุณาเลือกปลายทางใหม่');
+  select.addEventListener('change', () => select.setCustomValidity(''), {once:true});
+  return {current, notice:'ปลายทางจากร่างใช้ไม่ได้แล้ว กรุณาเลือกปลายทางใหม่'};
 }

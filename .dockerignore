@@ -3,6 +3,7 @@
 **/.env*
 node_modules
 .next
+.playwright-cli
 data
 *.log
 *.tsbuildinfo

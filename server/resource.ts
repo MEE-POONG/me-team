@@ -1,10 +1,10 @@
 import { ApiError } from './tasks.ts';
-import { configuration, MAX_IMAGE_BYTES, extensions, providerId, request, unavailable, uploadImage as uploadPublic, type UploadedImage } from './image-resource.ts';
+import { configuration, deliveryUrl, MAX_IMAGE_BYTES, extensions, providerId, request, unavailable, uploadImage as uploadResourceImage, type UploadedImage } from './image-resource.ts';
 export { MAX_IMAGE_BYTES, deleteImage, type UploadedImage } from './image-resource.ts';
 
 export type ImageModel = 'TaskComment' | 'User' | 'Workspace' | 'Project' | 'Task' | 'UserTheme';
-export async function uploadImage(file: File, recordId: string, model: ImageModel = 'TaskComment', fieldName = 'image'): Promise<UploadedImage> {
-  return uploadPublic(file, recordId, model, fieldName);
+export async function uploadImage(file: File, recordId: string, model: ImageModel = 'TaskComment', fieldName = 'image', visibility: 'PUBLIC' | 'PRIVATE' = 'PUBLIC'): Promise<UploadedImage> {
+  return uploadResourceImage(file,recordId,model,fieldName,visibility);
 }
 
 // Older private records have no CDN URL and still use the authenticated content endpoint.
@@ -20,9 +20,11 @@ function filePath(id: string) {
   return id;
 }
 
-export async function readImage(resourceId: string): Promise<{bytes: Buffer; mimeType: string}> {
+export async function readImage(resourceId: string, legacyPublicUrl?:string): Promise<{bytes: Buffer; mimeType: string}> {
   const path = filePath(resourceId) + '/content';
-  const response = await request(configuration(), path, 'GET');
+  const response = legacyPublicUrl ? await fetchPublicImage(legacyPublicUrl) :
+    await request(configuration(),path,'GET');
+  if (!response.ok) throw unavailable();
   const mimeType = response.headers.get('content-type')?.split(';')[0].trim();
   const length = Number(response.headers.get('content-length'));
   if (!response.body || !Object.hasOwn(extensions, mimeType || '') || length > MAX_IMAGE_BYTES) {
@@ -51,4 +53,17 @@ export async function readImage(resourceId: string): Promise<{bytes: Buffer; mim
   const bytes = Buffer.concat(chunks, size);
   if ((length && length !== size) || imageMime(bytes) !== mimeType) throw unavailable();
   return {bytes, mimeType};
+}
+
+function fetchPublicImage(url:string) {
+  return fetch(deliveryUrl(url),{redirect:'error',signal:AbortSignal.timeout(10000),headers:{Accept:Object.keys(extensions).join(', ')}})
+    .catch(()=>{throw unavailable();});
+}
+
+export async function publicImageGone(url:string) {
+  const response = await fetchPublicImage(url);
+  void response.body?.cancel().catch(()=>{});
+  if (response.status === 404 || response.status === 410) return true;
+  if (response.ok) return false;
+  throw unavailable();
 }

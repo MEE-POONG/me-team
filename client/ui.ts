@@ -1,5 +1,5 @@
 import { paths } from './icons';
-import type { Person } from './types';
+import type { Person, Task } from './types';
 
 export { statusLabel } from '../shared/workflow';
 export const priorityLabel = { low: 'ต่ำ', normal: 'ปกติ', high: 'สูง' };
@@ -52,6 +52,19 @@ export function icon(name, size = 18) {
   return '<svg class="icon" aria-hidden="true" width="' + Number(size) + '" height="' + Number(size) + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">' + body + '</svg>';
 }
 
+export function waitingNotice(task: Pick<Task,'waitingFor'>) {
+  if (!task.waitingFor?.length) return '';
+  return `<p class="form-help task-dependency">${icon('lock-keyhole',14)} รองานก่อนหน้า · ${esc(task.waitingFor.map(item=>item.title).join(', '))}</p>`;
+}
+
+export function canMoveAcrossBoardColumns(task: Task) {
+  return Boolean((task.canChangeStatus ?? task.canEdit) && !task.boardMoveBlockedByMembership);
+}
+
+export function canReorderBoardCard(task: Task) {
+  return Boolean((task.canChangeStatus ?? task.canEdit) && (task.canManageStructure ?? task.canEdit));
+}
+
 export function avatar(person) {
   if (!person) return '';
   const name = String(person.name ?? '').trim();
@@ -95,7 +108,12 @@ export function projectColor(value) {
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) { super(message); this.status = status; }
+  code?: string;
+  constructor(message: string, status: number, code?: string) { super(message); this.status = status; this.code = code; }
+}
+
+export function createRequestId() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte=>byte.toString(16).padStart(2,'0')).join('');
 }
 
 export async function api<T = any>(path: string, method = 'GET', data?: unknown): Promise<T> {
@@ -110,7 +128,7 @@ export async function api<T = any>(path: string, method = 'GET', data?: unknown)
 export async function apiJson<T>(response: Response): Promise<T> {
   const result = await response.json();
   if (!response.ok) {
-    throw new ApiError(result.error || 'ไม่สามารถบันทึกข้อมูลได้', response.status);
+    throw new ApiError(result.error || 'ไม่สามารถบันทึกข้อมูลได้', response.status, result.code);
   }
   return result;
 }

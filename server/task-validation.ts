@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import { defaultTesting, statusOrder } from '../shared/workflow.ts';
 import type { Plan, Status, Workflow } from '../shared/workflow.ts';
 import { cleanTaskDescription } from './task-description.ts';
+import { inlineTaskFields, isInlineTaskField, taskFieldConflictCode, taskFieldValue } from '../shared/task-inline-edit.ts';
 
 type StoredPlan = {workflow:Workflow, requiresTest:boolean | number};
 type PlanInput = {workflow?:unknown, requiresTest?:unknown};
@@ -20,9 +22,11 @@ function resolvePlan(input:PlanInput, base:StoredPlan = basePlan):Plan {
 
 export class ApiError extends Error {
   status:number;
-  constructor(status:number, message:string) {
+  code?:string;
+  constructor(status:number, message:string, code?:string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -61,7 +65,32 @@ function checkVersion(task, expected) {
   if (task.version !== expected) throw new ApiError(409, 'งานมีการเปลี่ยนแปลง กรุณาโหลดข้อมูลล่าสุดก่อนลองอีกครั้ง');
 }
 
+export function taskDescriptionRevision(task: {description?: string; descriptionHtml?: string | null}) {
+  return createHash('sha256').update(JSON.stringify([task.description ?? '',task.descriptionHtml ?? null])).digest('hex');
+}
+
+export function checkTaskFieldExpectation(
+  task: Partial<EditableFields> & {version: number}, input: TaskInput, fields: Partial<EditableFields>,
+) {
+  const expected = input.expectedField as {field?: unknown; value?: unknown} | null;
+  const field = expected?.field;
+  if (!isInlineTaskField(field) || !Object.hasOwn(expected, 'value') || !Object.hasOwn(fields, field) || !Number.isSafeInteger(input.version)) {
+    throw new ApiError(400, 'ข้อมูลสำหรับตรวจการแก้ไขไม่ถูกต้อง');
+  }
+  const inputs = field === 'description' ? ['description', 'descriptionHtml'] : [field];
+  if (Object.keys(input).some(key => !['version', 'expectedField', ...inputs].includes(key))) {
+    throw new ApiError(400, 'บันทึกข้อมูลที่ตรวจการแก้ไขได้ครั้งละช่อง');
+  }
+  if ((input.version as number) > task.version) checkVersion(task, input.version);
+  const current = field === 'description' ? taskDescriptionRevision(task) : taskFieldValue(field, task);
+  if (typeof expected.value !== typeof current) throw new ApiError(400, 'ข้อมูลสำหรับตรวจการแก้ไขไม่ถูกต้อง');
+  const proposed = field === 'description' ? taskDescriptionRevision(fields) : taskFieldValue(field, fields);
+  if (current === expected.value || current === proposed) return;
+  throw new ApiError(409, 'มีคนแก้ข้อมูลช่องเดียวกันแล้ว ระบบยังเก็บค่าที่คุณกรอกไว้', taskFieldConflictCode);
+}
+
 function canDelete(task) {
+  if (task.workAccessRootId) return task.canDelete;
   return task.role === 'owner' || task.role === 'manager';
 }
 
@@ -94,12 +123,15 @@ function validateFields(input:TaskInput) {
   return fields;
 }
 
-function validateRange({startDate, dueDate}:{startDate?:string,dueDate?:string}) {
-  if (startDate && dueDate && startDate > dueDate) throw new ApiError(400, 'วันเริ่มต้องไม่อยู่หลังกำหนดส่ง');
+function validateRange({startDate, dueDate}:{startDate?:string,dueDate?:string}, staleDateEdit = false) {
+  if (startDate && dueDate && startDate > dueDate) {
+    if (staleDateEdit) throw new ApiError(409, 'มีคนเปลี่ยนวันที่แล้ว กรุณาดูช่วงวันที่ล่าสุดก่อนบันทึก', taskFieldConflictCode);
+    throw new ApiError(400, 'วันเริ่มต้องไม่อยู่หลังกำหนดส่ง');
+  }
 }
 
 const fieldLabels = {title:'ชื่องาน',description:'รายละเอียด',priority:'ความสำคัญ',blocked:'ป้ายติดปัญหา',startDate:'วันเริ่ม',dueDate:'กำหนดส่ง',projectId:'โปรเจกต์'};
-const reversibleFields = new Set(['title','description','priority','blocked','startDate','dueDate']);
+const reversibleFields = new Set<string>(inlineTaskFields);
 function fieldValue(key, value, descriptionHtml?:string) {
   if (key === 'description' && descriptionHtml) return { text: value, html: descriptionHtml };
   return key === 'blocked' ? Boolean(value) : value;

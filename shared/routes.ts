@@ -25,7 +25,7 @@ export function taskLinkPath(id: string): string {
 }
 
 export function readTaskLink(url: URL): string | null {
-  if (parseWorkspaceRoute(url.pathname)?.page !== 'tasks') return null;
+  if (!parseWorkspaceRoute(url.pathname)) return null;
   const id = url.searchParams.get('task') ?? '';
   return /^[\w-]{1,128}$/.test(id) ? id : null;
 }

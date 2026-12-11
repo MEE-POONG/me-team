@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { McpSubject } from './mcp.ts';
 import { atomic, rows, type Store } from './mongo.ts';
+import { deniedWorkRoots } from './work-visibility.ts';
 
 type Grant = { _id: string; userId: string; projectId: string; workspaceId: string };
 export const projectReadScope = 'meteam:project:read';
@@ -69,8 +70,12 @@ export function registerMcpTools(server: McpServer, { store, subject }: { store:
         { session: tx.session, projection: { userId: 1, workspaceId: 1 } });
       const project = grant && await accessibleMcpProject(tx, grant.userId, projectId);
       if (!project || project.workspaceId !== grant.workspaceId) return denied();
+      const member = await rows(tx,'members').findOne({userId:grant.userId,workspaceId:project.workspaceId},
+        {session:tx.session,projection:{role:1}});
+      const deniedRoots = await deniedWorkRoots(tx,project.workspaceId,projectId,grant.userId,member.role);
       const tasks = await rows(tx, 'tasks').find({
         projectId, workspaceId: project.workspaceId, deletedBatch: null,
+        ...(deniedRoots.length ? {workAccessRootId:{$nin:deniedRoots}} : {}),
         ...(after ? { _id: { $gt: after } } : {}),
       }, { session: tx.session, projection: { parentId: 1, title: 1, status: 1, priority: 1, dueDate: 1 } })
         .sort({ _id: 1 }).limit(pageSize + 1).toArray();

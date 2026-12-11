@@ -13,6 +13,13 @@ export interface TaskBoard {
   names?: Record<string, string>;
   hiddenStatuses?: Status[];
 }
+
+export const boardMoveMembershipMessage = 'ต้องเป็นสมาชิกโปรเจกต์ก่อนย้ายการ์ด';
+
+export function boardMoveNeedsProjectMembership(project: { memberIds?: string[] } | null | undefined, actorId: string, restrictedWork: boolean) {
+  return Boolean(project && !restrictedWork && !project.memberIds?.includes(actorId));
+}
+
 export function taskBoardColumnIds(board: TaskBoard): string[] {
   return [...(['todo','doing','done'] as const).filter(status=>!board.hiddenStatuses?.includes(status)),
     ...(board.columns ?? []).map(column=>column.id)];

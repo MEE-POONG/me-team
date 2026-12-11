@@ -66,6 +66,16 @@ test('MCP returns only scoped task summaries and rechecks access on every tool c
   assert.equal(last.nextCursor, null);
   assert.equal((await tasks('other-project')).isError, true);
 
+  const board = rows(store,'tasks');
+  await board.updateOne({_id:'task-00'},{$set:{parentId:null,workAccessRootId:'task-00',workAccess:{memberIds:[userId],revision:'r1'}}});
+  await board.updateOne({_id:'task-01'},{$set:{parentId:'task-00',workAccessRootId:'task-00'}});
+  assert.equal(((await tasks(projectId)).structuredContent as typeof first).tasks[0].id,'task-00');
+  await board.updateOne({_id:'task-00'},{$set:{'workAccess.memberIds':[],'workAccess.revision':'r2'}});
+  const revoked = (await tasks(projectId)).structuredContent as typeof first;
+  assert.equal(revoked.tasks[0].id,'task-02');
+  assert.equal(revoked.tasks.length,24);
+  assert.equal(revoked.nextCursor,null);
+
   await rows(store, 'projects').updateOne({ _id: projectId }, { $set: { memberIds: [] } });
   assert.equal((await tasks(projectId)).isError, true);
   await rows(store, 'projects').updateOne({ _id: projectId }, { $set: { memberIds: [userId], workspaceId: 'new-team' } });

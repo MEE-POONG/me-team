@@ -41,6 +41,10 @@ docker compose up -d --build --wait
 
 ตั้งค่า Public health path ใน Me Resource เป็น `/api/health/ready` ซึ่งเป็นเส้นทางเดียวกับ Docker healthcheck คำขอ `GET` และ `HEAD` ใช้ได้โดยไม่ต้องเข้าสู่ระบบ โดยจะตอบ HTTP 200 เมื่อ MongoDB ตอบสนอง และ HTTP 503 เมื่อเชื่อมต่อไม่ได้หรือหมดเวลารอ
 
+### Donate บนหน้าสาธารณะ
+
+ตั้ง `PROJECT_DONATE_DESTINATIONS` เป็น JSON array ของปลายทาง HTTPS ที่ตรวจแล้วว่าเป็นของโปรเจกต์หรือครีเอเตอร์ แต่ละรายการมี `id` เฉพาะ, `label`, `url` และ `projectId` หรือ `creatorId` อย่างใดอย่างหนึ่ง เช่น `[{"id":"project-support","label":"กองทุนโปรเจกต์ทดสอบ","url":"https://donate.example.test/project","projectId":"project-id"}]` เจ้าของทีมเปิด **แชร์สาธารณะ → ตั้งค่า Donate** แล้วเลือกปลายทาง ปุ่มจะขึ้นเมื่อโปรเจกต์เผยแพร่แล้ว หากรายการถูกถอนหรือ URL ในรายการเปลี่ยน ปุ่มจะหายจนกว่าเจ้าของทีมจะยืนยันปลายทางใหม่ ใช้ URL ทดสอบที่ตั้งไว้สำหรับ staging ในการตรวจเส้นทาง
+
 ### ตั้งค่า Google และอีเมลยืนยัน
 
 - ตั้ง Authorized redirect URI ใน Google Cloud Console เป็น URL ตาม `APP_BASE_URL` ต่อท้ายด้วย `/api/auth/google/callback` ในเครื่องค่าเริ่มต้นคือ `http://localhost:20020/api/auth/google/callback` เมื่อเปิดผ่าน `127.0.0.1` บนพอร์ตเดียวกัน ปุ่ม Google จะพาไปยัง `localhost` เพื่อเข้าสู่ระบบ สำหรับเซิร์ฟเวอร์ให้ตั้ง `APP_BASE_URL` เป็นโดเมน HTTPS และ `COOKIE_SECURE=1` หากมี reverse proxy ให้ส่งค่า `Host` ของโดเมนมาที่แอป [ข้อกำหนด redirect URI ของ Google](https://developers.google.com/identity/protocols/oauth2/web-server#uri-validation)

@@ -11,6 +11,7 @@ import { defaultTheme, normalizeThemeAccent, themeChoice, type Theme } from '../
 import { revokeAccountMcpConnections } from './mcp-project-tokens.ts';
 import { closeCollaborationGrants } from './collaboration-invitations.ts';
 import { invalidateProjectBoards } from './project-activity.ts';
+import type { WorkAccessFields } from './work-visibility.ts';
 
 const deriveKey = promisify(scrypt) as (password:string, salt:string, size:number) => Promise<Buffer>;
 export const digest = (value:string) => createHash('sha256').update(value).digest('hex');
@@ -285,12 +286,20 @@ export async function detachMember(store:Store,workspaceId:string,userId:string,
   const assignments = rows(store,'assignments');
   const assigned = await assignments.find({userId}, {...options, projection:{taskId:1}}).toArray();
   const tasks = rows(store,'tasks');
+  const scopedChanges = await tasks.distinct('projectId',{workspaceId,$or:[{'workAccess.memberIds':userId},{'workContributions.userId':userId}]},options);
+  await tasks.updateMany({workspaceId,'workAccess.memberIds':userId},[{$set:{
+    'workAccess.memberIds':{$filter:{input:'$workAccess.memberIds',cond:{$ne:['$$this',{$literal:userId}]}}},
+    'workAccess.revision':randomUUID(),version:{$add:['$version',1]},
+  }}],options);
+  await store.db.collection<WorkAccessFields>('tasks').updateMany({workspaceId,'workContributions.userId':userId},
+    {$pull:{workContributions:{userId}},$inc:{version:1}},options);
   const affected = await tasks.find({workspaceId, _id:{$in:assigned.map(item => item.taskId)}}, {...options, projection:{_id:1,projectId:1}}).toArray();
+  const refreshProjects = new Set<string>([...scopedChanges,...affected.map(task=>task.projectId)].filter(Boolean));
+  await invalidateProjectBoards(store,[...refreshProjects]);
   if (affected.length) {
     const ids = affected.map(task => task._id);
     await assignments.deleteMany({taskId:{$in:ids}, userId}, options);
     await tasks.updateMany({_id:{$in:ids}}, {$inc:{version:1}}, options);
-    await invalidateProjectBoards(store,[...new Set<string>(affected.flatMap(task => task.projectId ? [task.projectId] : []))]);
     const createdAt = new Date().toISOString();
     await rows(store,'history').insertMany(ids.map(taskId => {
       const id = randomUUID();

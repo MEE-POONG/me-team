@@ -14,11 +14,13 @@ import { hasCollaborationProjectGrant, hasCollaborationTaskGrant } from './colla
 import { atomic, nextSeq, rows, type Store } from './mongo.ts';
 import { recordTaskActivity } from './notifications.ts';
 import { updateProjectActivity } from './project-activity.ts';
+import { recordProjectAudit } from './project-audit.ts';
 import { projectManagementAccess } from './project-permissions.ts';
 import { requireJoinedProjectSlot } from './project-quota.ts';
 import { taskShareAccess } from './task-shares.ts';
 import type { TaskShareMail } from './task-invitations.ts';
 import { ApiError, choice, idField, noAccess, stringField } from './task-validation.ts';
+import { canReadWork, workPolicies } from './work-visibility.ts';
 
 export const collaborationCollection = 'collaboration_invitations';
 const invitationLifetime = 7 * 86400000;
@@ -84,7 +86,7 @@ async function memberRole(store:Store, workspaceId:string, userId:string) {
 }
 
 async function loadScope(store:Store, scopeType:CollaborationScopeType, scopeId:string):Promise<Scope|null> {
-  const task = scopeType === 'task' ? await rows(store,'tasks').findOne<Task>({_id:scopeId,deletedBatch:null,demoSeed:{$ne:true}},opt(store)) : null;
+  const task = scopeType === 'task' ? await rows(store,'tasks').findOne<Task>({_id:scopeId,deletedBatch:null,demoSeed:{$ne:true},workAccessRootId:{$exists:false}},opt(store)) : null;
   if (scopeType === 'task' && !task) return null;
   const projectId = scopeType === 'project' ? scopeId : task?.projectId;
   const project = projectId ? await rows(store,'projects').findOne<Project>({_id:projectId,demoSeed:{$ne:true}},opt(store)) : null;
@@ -268,6 +270,8 @@ async function queue(
     audit:[audit(actor.id,'create')],
   };
   await collection.insertOne(invite,opt(store));
+  await recordProjectAudit(store,{projectId:invite.projectId ?? invite.sourceProjectId,workspaceId:invite.workspaceId,
+    actorId:actor.id,entity:'sharing',entityId:invite.scopeId,action:'invite',title:invite.title,before:{},after:{status,role}});
   return {id:invite._id,status,...(delivery === 'link' && status === 'pending_acceptance' ? {link:linkFor(invite._id)} : {}),
     ...(delivery === 'email' && status === 'pending_acceptance' ? {sendEmail:true} : {})};
 }
@@ -336,6 +340,13 @@ export async function listCollaborationInvitations(store:Store, actor:Actor, ema
   const received = await find({...recipientFilter,status:{$nin:['pending_review','pending_approval','objected']}});
   const review = await find(awaitReview);
   const sent = await find({inviterId:actor.id});
+  const taskIds = [...new Set([...received,...review,...sent].filter(row=>row.scopeType === 'task').map(row=>row.scopeId))];
+  const scopedTasks = taskIds.length ? await rows(store,'tasks').find({_id:{$in:taskIds},workAccessRootId:{$exists:true}},
+    {...opts,projection:{workspaceId:1,workAccessRootId:1}}).toArray() : [];
+  const scoped = scopedTasks.map(row=>({_id:row._id,workspaceId:row.workspaceId,workAccessRootId:row.workAccessRootId}));
+  const policies = await workPolicies(store,scoped);
+  const hidden = new Set(scoped.filter(task=>!canReadWork(task,actor.id,roles.get(task.workspaceId),policies)).map(task=>task._id));
+  const visible = (row:CollaborationInvitation) => row.scopeType !== 'task' || !hidden.has(row.scopeId);
   const entry = (invite:CollaborationInvitation):CollaborationEntry => ({
     id:invite._id,scopeType:invite.scopeType,scopeId:invite.scopeId,workspaceId:invite.workspaceId,title:invite.title,
     recipientEmail:invite.recipientEmail,role:invite.role,status:effectiveStatus(invite),
@@ -347,9 +358,9 @@ export async function listCollaborationInvitations(store:Store, actor:Actor, ema
     ...(invite.delivery === 'link' && invite.inviterId === actor.id && effectiveStatus(invite) === 'pending_acceptance' ? {link:linkFor(invite._id)} : {}),
   });
   return {
-    received:received.map(entry),
-    review:review.map(entry).filter(row => row.actions.some(action => ['review','object','approve','override','deny','revoke'].includes(action))),
-    sent:sent.map(entry),
+    received:received.filter(visible).map(entry),
+    review:review.filter(visible).map(entry).filter(row => row.actions.some(action => ['review','object','approve','override','deny','revoke'].includes(action))),
+    sent:sent.filter(visible).map(entry),
     emailAvailable,
   };
 }
@@ -497,6 +508,8 @@ export async function editProjectGuest(store:Store, actorId:string, projectId:st
   if (conflict) await collection.updateOne({_id:conflict._id},{$set:{status:'expired'},$unset:{activeKey:''}},opt(store));
   await collection.updateOne({_id:id,status:'accepted'},{$set:{role,activeKey:key,approvedBy:actorId},
     $push:{audit:audit(actorId,'change-role',invite.role + ' → ' + role)}},opt(store));
+  await recordProjectAudit(store,{projectId,workspaceId:invite.workspaceId,actorId,entity:'sharing',entityId:invite.scopeId,
+    action:'role',title:invite.title,before:{role:invite.role},after:{role}});
   await updateProjectActivity(store,projectId,true);
   return {ok:true};
 }
@@ -526,6 +539,8 @@ async function changeInvitation(store:Store, actor:Actor, id:string, input:{acti
   const collection = invitations(store);
   const invite = await collection.findOne({_id:id},opt(store));
   if (!invite) throw noAccess();
+  if (invite.scopeType === 'task' && await rows(store,'tasks').findOne({_id:invite.scopeId,workAccessRootId:{$exists:true}},
+    {...opt(store),projection:{_id:1}})) throw noAccess();
   if (['accept','decline'].includes(action) && invite.requiresVerifiedEmail && !actor.emailVerified
       && invite.recipientId === actor.id && invite.recipientEmail === emailAddress(actor.email)) {
     throw new ApiError(403,'กรุณายืนยันอีเมลที่ได้รับคำเชิญก่อนตอบรับ');
@@ -566,10 +581,13 @@ async function changeInvitation(store:Store, actor:Actor, id:string, input:{acti
     changes.applied = await applyInvitation(store,invite,scope,actor);
   }
   if (action === 'revoke') await revokeInvitation(store,invite,scope,actor.id);
-  await collection.updateOne({_id:id,status:invite.status},{
+  const result = await collection.updateOne({_id:id,status:invite.status},{
     $set:changes,$push:{audit:audit(actor.id,action,reason)},
     ...(!openStatuses.includes(status) && status !== 'accepted' ? {$unset:{activeKey:''}} : {}),
   },opt(store));
+  if (result.modifiedCount) await recordProjectAudit(store,{projectId:invite.projectId ?? invite.sourceProjectId,
+    workspaceId:invite.workspaceId,actorId:actor.id,entity:'sharing',entityId:invite.scopeId,action:'decision',title:invite.title,
+    before:{status:invite.status},after:{status,role:invite.role}});
   return {id,status};
 }
 

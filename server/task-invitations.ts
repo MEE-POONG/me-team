@@ -26,7 +26,7 @@ export function taskShareMail():TaskShareMail | null {
 async function shareableTask(store:Store, taskId:string) {
   const options = {session:store.session};
   const task = await rows(store,'tasks').findOne({_id:taskId,deletedBatch:null},options);
-  if (!task) return null;
+  if (!task || task.workAccessRootId) return null;
   const workspace = await rows(store,'workspaces').findOne({_id:task.workspaceId,type:{$in:shareWorkspaceTypes}},options);
   return workspace ? task : null;
 }
@@ -204,7 +204,7 @@ export async function listAccountTaskInvites(store:Store, userId:string) {
     _id:{$in:invites.map(invite=>invite.workspaceId)},type:{$in:shareWorkspaceTypes},
   },{...options,projection:{_id:1}}).toArray();
   const tasks = await rows(store,'tasks').find({
-    _id:{$in:invites.map(invite=>invite.taskId)},workspaceId:{$in:workspaces.map(workspace=>workspace._id)},deletedBatch:null,
+    _id:{$in:invites.map(invite=>invite.taskId)},workspaceId:{$in:workspaces.map(workspace=>workspace._id)},deletedBatch:null,workAccessRootId:{$exists:false},
   },{...options,projection:{title:1,workspaceId:1}}).toArray();
   const byId = new Map(tasks.map(task=>[task._id,task]));
   return invites.flatMap(invite=>{

@@ -1127,40 +1127,12 @@
     flex: 1 1 160px;
   }
 
-  .toc {
-    flex-wrap: nowrap;
-    justify-content: flex-start;
-    overflow-x: auto;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-    margin-inline: calc(var(--gutter) * -1);
-    padding: 0 var(--gutter) 4px;
-  }
-
-  .toc::-webkit-scrollbar {
-    display: none;
-  }
-
   .tocLink {
-    flex: none;
-    min-height: 38px;
-  }
-
-  .tabList {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-    padding-bottom: 4px;
-  }
-
-  .tabList::-webkit-scrollbar {
-    display: none;
+    min-height: 44px;
   }
 
   .tabBtn {
-    flex: none;
-    min-height: 42px;
+    min-height: 44px;
     font-size: 13.5px;
   }
 

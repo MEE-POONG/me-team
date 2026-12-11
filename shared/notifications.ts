@@ -1,12 +1,12 @@
 import type { Status } from './workflow.ts';
 
-export const notificationPreferences = ['due', 'assignments', 'comments', 'changes'] as const;
+export const notificationPreferences = ['due', 'assignments', 'comments', 'changes', 'publication'] as const;
 export const notificationRetentionSeconds = 90 * 24 * 60 * 60;
 export type NotificationPreference = typeof notificationPreferences[number];
 export type NotificationPreferences = Record<NotificationPreference, boolean>;
 
 export const defaultNotificationPreferences: NotificationPreferences = {
-  due: true, assignments: true, comments: true, changes: true,
+  due: true, assignments: true, comments: true, changes: true, publication: true,
 };
 
 export type TaskActivity =
@@ -19,20 +19,30 @@ export const activityPreference = {
 } as const satisfies Record<TaskActivity['kind'], NotificationPreference>;
 
 type NotificationTarget = {
-  id: string; taskId: string; title: string; workspaceName?: string; alreadyRead: boolean;
+  id: string; title: string; workspaceName?: string; alreadyRead: boolean;
 };
 
 export type DueNotification = NotificationTarget & {
-  kind: 'upcoming' | 'overdue'; dueDate: string;
+  taskId: string; kind: 'upcoming' | 'overdue'; dueDate: string;
 };
 
 export type ActivityNotification = NotificationTarget & TaskActivity & {
-  actorName: string; createdAt: string;
+  taskId: string; actorName: string; createdAt: string;
 };
 
-export type TaskNotification = DueNotification | ActivityNotification;
+export const publicationResultLabel = {
+  'publication-approved':'อนุมัติคำขอเผยแพร่แล้ว',
+  'publication-rejected':'ไม่อนุมัติคำขอเผยแพร่',
+  'publication-cancelled':'ฉบับแก้ถูกยกเลิกหลังเพิกถอนหน้าสาธารณะ',
+} as const;
+export type PublicationResultKind = keyof typeof publicationResultLabel;
+export type PublicationNotificationKind = 'publication-request' | PublicationResultKind;
+export type PublicationNotification = NotificationTarget & {
+  kind: PublicationNotificationKind; projectId: string; createdAt: string;
+};
+export type InboxNotification = DueNotification | ActivityNotification | PublicationNotification;
 
 export interface NotificationFeed {
   preferences: NotificationPreferences;
-  items: TaskNotification[];
+  items: InboxNotification[];
 }

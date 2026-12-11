@@ -3,6 +3,8 @@ import { rows, type Store } from './mongo.ts';
 import { requireProjectSlot } from './project-quota.ts';
 import { ApiError, idField, noAccess } from './task-validation.ts';
 import { closeCollaborationGrants } from './collaboration-invitations.ts';
+import { recordProjectAudit } from './project-audit.ts';
+import type { WorkAccessFields } from './work-visibility.ts';
 
 export async function moveProject(store:Store, actorId:string, projectId:string, destination:unknown, confirmation?:unknown) {
   const destinationId = idField(destination);
@@ -58,7 +60,8 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
   const review = createHash('sha256').update(JSON.stringify([
     projectId,sourceId,destinationId,moving.map(task=>task._id),destinationMembers.map(member=>member.userId).sort(),
     projectMembers,managerIds,projectAssignees,removed.map(row=>row._id),shareIds.sort(),codeIds.sort(),projectShareIds.sort(),
-    invitations.map(invite=>[invite._id,invite.status]),
+    invitations.map(invite=>[invite._id,invite.status]),project.publication?.status ?? null,
+    project.publication?.revision ?? null,project.publication?.revisionRequest?.revision ?? null,
   ])).digest('hex');
   if (confirmation === undefined) {
     const removedTaskAssigneeIds = new Set(removed.map(row=>row.userId));
@@ -68,7 +71,7 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
       review, tasks:moving.filter(task=>!task.parentId).length, subtasks:moving.filter(task=>task.parentId).length,
       removedAssignees:people.filter(person=>removedTaskAssigneeIds.has(person._id)).map(person=>person.name), removedAssignments:removed.length,
       removedProjectAssignees:people.filter(person=>removedProjectAssigneeIds.has(person._id)).map(person=>person.name),
-      revokedShares:shareIds.length+codeIds.length+projectShareIds.length+invitations.length, revokedProjectManagers:managerIds.length,
+      revokedShares:shareIds.length+codeIds.length+projectShareIds.length+invitations.length+Number(project.publication?.status === 'published'), revokedProjectManagers:managerIds.length,
     };
   }
   if (confirmation!==review) throw new ApiError(409,'ข้อมูลเปลี่ยนไป กรุณาเปิดหน้าตรวจสอบการย้ายอีกครั้ง');
@@ -79,8 +82,19 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
   await shares.deleteMany(linked,options);
   await codes.deleteMany(linked,options);
   await projectShares.deleteMany({projectId},options);
+  await rows(store,'project_notifications').deleteMany({workspaceId:sourceId,projectId},options);
+  if (project.publication?.status === 'published' || project.publication?.status === 'pending') {
+    await recordProjectAudit(store,{projectId,workspaceId:sourceId,actorId,entity:'sharing',entityId:projectId,action:'publish-revoke',
+      title:project.name,before:{publicationStatus:project.publication.status},after:{publicationStatus:'revoked',reason:'ย้ายโปรเจกต์ออกจากพื้นที่เดิม'}});
+  }
+  await tasks.updateMany({...source,'workAccess.revision':{$exists:true}},[{$set:{
+    'workAccess.memberIds':{$filter:{input:'$workAccess.memberIds',cond:{$in:['$$this',{$literal:[...eligibleMembers]}]}}},
+    'workAccess.revision':randomUUID(),
+  }}],options);
+  await store.db.collection<WorkAccessFields>('tasks').updateMany({...source,workAccessRootId:{$exists:true}},
+    {$pull:{workContributions:{userId:{$nin:[...eligibleMembers]}}}},options);
   await tasks.updateMany(source,{$set:{workspaceId:destinationId},$inc:{version:1}},options);
   await projects.updateOne({_id:projectId,workspaceId:sourceId},{$set:{workspaceId:destinationId,memberIds,managerIds:[],assigneeIds,creatorId,boardRevision:randomUUID()},
-    $max:{lastActivityAt:new Date().toISOString()}},options);
+    $unset:{publication:'',donation:''},$max:{lastActivityAt:new Date().toISOString()}},options);
   return {ok:true};
 }

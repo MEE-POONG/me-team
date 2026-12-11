@@ -9,7 +9,7 @@ import * as resource from './resource.ts';
 import { prepareFiles, readAttachment, storeAttachments, type PreparedFile } from './attachments.ts';
 import { updateProjectActivity } from './project-activity.ts';
 
-export type ImageService = Pick<typeof resource,'readImage'|'uploadImage'|'deleteImage'>;
+export type ImageService = Pick<typeof resource,'readImage'|'uploadImage'|'deleteImage'> & Partial<Pick<typeof resource,'publicImageGone'>>;
 
 async function actor(store:Store,req:IncomingMessage) {
   const user = await currentUser(store,req);
@@ -19,16 +19,18 @@ async function actor(store:Store,req:IncomingMessage) {
 
 export async function postCommentWithAttachments(store:Store,req:IncomingMessage,taskId:string,service:ImageService) {
   const user = await actor(store,req);
-  await getTask(store,user.id,taskId,false,'edit');
+  const task = await getTask(store,user.id,taskId,false,'edit');
   const {image,files,input} = await readCommentForm(req);
   if (files.length && user.demo) throw new ApiError(403,'กรุณาเข้าสู่ระบบด้วยบัญชีจริงเพื่อแนบไฟล์');
   await validateComment(store,user.id,taskId,input,true);
   const prepared = await prepareFiles(files);
   const commentId = randomUUID();
-  const uploaded = image ? await service.uploadImage(image,commentId) : undefined;
+  const uploaded = image ? await service.uploadImage(image,commentId,'TaskComment','image',task.workAccessRootId ? 'PRIVATE' : 'PUBLIC') : undefined;
   try {
     await atomic(store,async tx => {
       if ((await actor(tx,req)).id !== user.id) throw new ApiError(401,'กรุณาเข้าสู่ระบบอีกครั้ง');
+      if (uploaded?.publicUrl && await rows(tx,'tasks').findOne({_id:taskId,workAccessRootId:{$exists:true}},
+        {session:tx.session,projection:{_id:1}})) throw new ApiError(409,'งานเปลี่ยนเป็นสิทธิ์เฉพาะงานแล้ว กรุณาแนบรูปอีกครั้ง');
       await addComment(tx,user.id,taskId,input,{id:commentId,imageName:uploaded?.filename,hasFiles:prepared.length > 0});
       await storeAttachments(tx,taskId,commentId,prepared);
       if (uploaded) await rows(tx,'comment_images').insertOne({_id:commentId,taskId,...uploaded},{session:tx.session});
@@ -106,16 +108,26 @@ export async function loadFileAttachment(store:Store,req:IncomingMessage,taskId:
 }
 
 export async function loadCommentImage(store:Store,req:IncomingMessage,taskId:string,commentId:string,service:ImageService) {
-  const { metadata, shared } = await atomic(store,async tx => {
+  const metadataForReader = () => atomic(store,async tx => {
     const task = await getTask(tx,(await actor(tx,req)).id,taskId);
     const image = await rows(tx,'comment_images').findOne({_id:commentId,taskId},{session:tx.session});
     if (!image) throw new ApiError(404,'ไม่พบรูปแนบนี้');
-    return {metadata:image,shared:task.shared};
+    return {metadata:image,shared:task.shared,restricted:Boolean(task.workAccessRootId)};
   });
-  if (metadata.publicUrl) return {publicUrl: String(metadata.publicUrl)};
-  const result = await service.readImage(metadata.resourceId);
-  if (shared) await atomic(store,async tx => getTask(tx,(await actor(tx,req)).id,taskId));
-  if (result.mimeType !== metadata.mimeType || result.bytes.length !== metadata.size) throw new ApiError(502,'ข้อมูลไฟล์รูปภาพไม่ตรงกับรูปแนบ');
+  let {metadata, shared, restricted} = await metadataForReader();
+  if (metadata.publicUrl && !restricted) return {publicUrl: String(metadata.publicUrl)};
+  let result:Awaited<ReturnType<ImageService['readImage']>>;
+  try {
+    result = await service.readImage(metadata.resourceId,restricted ? metadata.publicUrl : undefined);
+  } catch (failure) {
+    if (!restricted || !metadata.publicUrl) throw failure;
+    const latest = (await metadataForReader()).metadata;
+    if (latest.publicUrl || latest.resourceId === metadata.resourceId) throw failure;
+    metadata = latest;
+    result = await service.readImage(metadata.resourceId);
+  }
+  if (shared || restricted) await atomic(store,async tx => getTask(tx,(await actor(tx,req)).id,taskId));
+  if (!metadata.publicUrl && (result.mimeType !== metadata.mimeType || result.bytes.length !== metadata.size)) throw new ApiError(502,'ข้อมูลไฟล์รูปภาพไม่ตรงกับรูปแนบ');
   return result;
 }
 

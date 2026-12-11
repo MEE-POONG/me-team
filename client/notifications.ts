@@ -1,5 +1,5 @@
-import { activityPreference, notificationPreferences } from '../shared/notifications';
-import type { NotificationFeed, NotificationPreference, TaskNotification } from '../shared/notifications';
+import { activityPreference, notificationPreferences, publicationResultLabel } from '../shared/notifications';
+import type { InboxNotification, NotificationFeed, NotificationPreference } from '../shared/notifications';
 import { dateLabel, esc, icon, statusLabel } from './ui';
 
 const timeFormat = new Intl.DateTimeFormat('th-TH', {
@@ -12,6 +12,7 @@ export const notificationCategories = {
   assignments: { label: 'การมอบหมาย', help: 'เมื่อมีคนมอบหมายงานหรืองานย่อยให้คุณ' },
   comments: { label: 'ความคิดเห็นและการตอบกลับ', help: 'ความคิดเห็นในงานของคุณ การตอบกลับ และเมื่อมีคนแท็กคุณ' },
   changes: { label: 'การเปลี่ยนแปลงงาน', help: 'การเปลี่ยนสถานะและกำหนดส่งในงานที่คุณสร้างหรือรับผิดชอบ' },
+  publication: { label: 'เผยแพร่โปรเจกต์', help: 'คำขอเผยแพร่หน้าสาธารณะและผลการพิจารณา' },
 } satisfies Record<NotificationPreference, { label: string; help: string }>;
 
 export type InboxFilters = {
@@ -20,11 +21,12 @@ export type InboxFilters = {
 
 export const initialInboxFilters: InboxFilters = { unreadOnly: false, category: 'all', limit: batchSize };
 
-function categoryFor(item: TaskNotification) {
+function categoryFor(item: InboxNotification) {
+  if ('projectId' in item) return 'publication';
   return 'createdAt' in item ? activityPreference[item.kind] : 'due';
 }
 
-function itemLabel(item: TaskNotification): [string, string] {
+function itemLabel(item: InboxNotification): [string, string] {
   switch (item.kind) {
     case 'upcoming': return ['ใกล้ครบกำหนด', 'calendar-days'];
     case 'overdue': return ['เลยกำหนดส่ง', 'alarm-clock'];
@@ -32,13 +34,17 @@ function itemLabel(item: TaskNotification): [string, string] {
     case 'comment': return ['แสดงความคิดเห็น', 'message-square'];
     case 'reply': return ['ตอบกลับความคิดเห็นของคุณ', 'message-circle'];
     case 'mention': return ['แท็กคุณในความคิดเห็น', 'at-sign'];
+    case 'publication-request': return ['ส่งคำขอเผยแพร่', 'globe'];
+    case 'publication-approved': return [publicationResultLabel[item.kind], 'circle-check'];
+    case 'publication-rejected':
+    case 'publication-cancelled': return [publicationResultLabel[item.kind], 'circle-alert'];
     case 'changed':
       if (item.status && item.deadline) return ['เปลี่ยนสถานะและกำหนดส่ง', 'history'];
       return item.status ? ['เปลี่ยนสถานะ', 'arrow-left-right'] : ['เปลี่ยนกำหนดส่ง', 'calendar-days'];
   }
 }
 
-function row(item: TaskNotification) {
+function row(item: InboxNotification) {
   const [label, glyph] = itemLabel(item);
   const toggle = item.alreadyRead ? 'ทำเครื่องหมายว่ายังไม่อ่าน' : 'ทำเครื่องหมายว่าอ่านแล้ว';
   const actor = 'actorName' in item ? item.actorName : '';
@@ -92,7 +98,7 @@ export function notificationsPage(filters: InboxFilters, unread: number, items: 
     ...notificationPreferences.map(key => `<option value="${key}"${filters.category === key ? ' selected' : ''}>${notificationCategories[key].label}</option>`),
   ];
   return `<div class="inbox-page">
-    <div class="heading basic inbox-heading"><div><h1>การแจ้งเตือน</h1><p>กำหนดส่งและกิจกรรมของงานจากทุกพื้นที่ที่คุณเข้าถึงได้</p></div>
+    <div class="heading basic inbox-heading"><div><h1>การแจ้งเตือน</h1><p>กำหนดส่ง กิจกรรมของงาน และการเผยแพร่โปรเจกต์</p></div>
       <div class="heading-actions">
         <button type="button" class="secondary" data-action="read-all"${unread ? '' : ' disabled'}>${icon('check-check', 17)}อ่านทั้งหมด</button>
         <button type="button" class="secondary" data-action="settings" aria-haspopup="dialog">${icon('settings', 17)}ตั้งค่า</button>

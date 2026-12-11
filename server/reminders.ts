@@ -1,5 +1,6 @@
 import type { Reminder, Reminders } from '../client/types.ts';
 import { rows, type Store } from './mongo.ts';
+import { readWorkRoles } from './work-visibility.ts';
 
 const bangkokDate = new Intl.DateTimeFormat('sv-SE', {
   timeZone: 'Asia/Bangkok', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -30,8 +31,9 @@ export async function getReminders(store: Store, userId: string, now = new Date(
   const tasks = await rows(store, 'tasks').find({
     _id: { $in: assigned.map(link => link.taskId) }, workspaceId: { $in: [...workspaceNames.keys()] },
     deletedBatch: null, status: { $nin: ['done', 'cancelled', 'closed', 'mixed'] }, dueDate: { $gt: '', $lte: lastDay },
-  }, { ...options, projection: { id: 1, workspaceId: 1, title: 1, dueDate: 1 } }).sort({ dueDate: 1, title: 1, id: 1 }).toArray();
-  const items: Reminder[] = tasks.map(task => ({
+  }, { ...options, projection: { id: 1, workspaceId: 1, title: 1, dueDate: 1, workAccessRootId:1 } }).sort({ dueDate: 1, title: 1, id: 1 }).toArray();
+  const {visible} = await readWorkRoles(store,userId,tasks);
+  const items: Reminder[] = tasks.filter(visible).map(task => ({
     taskId: task.id, workspaceId: task.workspaceId, title: task.title, dueDate: task.dueDate,
     workspaceName: workspaceNames.get(task.workspaceId), kind: task.dueDate < today ? 'overdue' : 'upcoming', alreadyRead: false,
   }));

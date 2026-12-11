@@ -17,7 +17,7 @@ const models = {users:'User', workspaces:'Workspace', projects:'Project', tasks:
 type Kind = keyof typeof models;
 type Target = {kind:Kind; id:string};
 type ImageMethod = 'GET' | 'PUT' | 'DELETE';
-type ImageState = {image?:UploadedImage; imageRevision?:string; shared?:boolean; projectId?:string | null};
+type ImageState = {image?:UploadedImage; imageRevision?:string; shared?:boolean; projectId?:string | null; restricted?:boolean};
 
 const missing = () => new ApiError(404,'ไม่พบรายการนี้ในพื้นที่ที่เข้าถึงได้');
 
@@ -26,7 +26,7 @@ async function imageState(store:Store, target:Target, userId:string, method:Imag
   const edit = method !== 'GET';
   if (kind === 'tasks') {
     const task = await getTask(store,userId,id,false,lock ? 'write' : edit ? 'edit' : 'read');
-    return {image:task.image,imageRevision:task.imageRevision,shared:task.shared,projectId:task.projectId};
+    return {image:task.image,imageRevision:task.imageRevision,shared:task.shared,projectId:task.projectId,restricted:Boolean(task.workAccessRootId)};
   }
   const options = {session:store.session};
   if (kind === 'users' && id !== userId) {
@@ -101,6 +101,7 @@ async function persistChange(store:Store, req:IncomingMessage, target:Target, us
     );
     if (!session.matchedCount) throw new ApiError(401,'กรุณาเข้าสู่ระบบอีกครั้ง');
     const current = await imageState(tx,target,userId,replacement ? 'PUT' : 'DELETE',true);
+    if (current.restricted && replacement?.publicUrl) throw new ApiError(409,'งานเปลี่ยนเป็นสิทธิ์เฉพาะงานแล้ว กรุณาแนบรูปอีกครั้ง');
     if (before.imageRevision !== current.imageRevision || before.image?.resourceId !== current.image?.resourceId) {
       throw new ApiError(409,'รูปภาพมีการเปลี่ยนแปลง กรุณาโหลดข้อมูลล่าสุดแล้วลองอีกครั้ง');
     }
@@ -113,15 +114,15 @@ async function persistChange(store:Store, req:IncomingMessage, target:Target, us
   });
 }
 
-export async function sendImage(res:ServerResponse, service:ImageService, image?:UploadedImage, authorize?:()=>Promise<void>) {
+export async function sendImage(res:ServerResponse, service:ImageService, image?:UploadedImage, authorize?:()=>Promise<void>, restricted = false) {
   if (!image) throw new ApiError(404,'ยังไม่มีรูปภาพ');
-  if (image.publicUrl) {
+  if (image.publicUrl && !restricted) {
     await authorize?.();
     return redirectImage(res,image.publicUrl);
   }
-  const {bytes,mimeType} = await service.readImage(image.resourceId);
+  const {bytes,mimeType} = await service.readImage(image.resourceId,restricted ? image.publicUrl : undefined);
   await authorize?.();
-  if (mimeType !== image.mimeType || bytes.length !== image.size) throw new ApiError(502,'ข้อมูลไฟล์รูปภาพไม่ตรงกับข้อมูลที่บันทึกไว้');
+  if (!image.publicUrl && (mimeType !== image.mimeType || bytes.length !== image.size)) throw new ApiError(502,'ข้อมูลไฟล์รูปภาพไม่ตรงกับข้อมูลที่บันทึกไว้');
   res.writeHead(200,{'Content-Type':mimeType,'Content-Length':bytes.length,'Cache-Control':'private, no-store'});
   res.end(bytes);
 }
@@ -148,17 +149,26 @@ export async function handleEntityImage(store:Store,req:IncomingMessage,res:Serv
     return {userId:user.id,before:await imageState(tx,target,user.id,method)};
   });
   if (method === 'GET') {
-    await sendImage(res,service,before.image,before.shared ? () => atomic(store,async tx => {
+    const checkAccess = () => atomic(store,async tx => {
       const user = await currentUser(tx,req);
-      if (!user) throw new ApiError(401,'กรุณาเข้าสู่ระบบ');
-      await imageState(tx,target,user.id,'GET');
-    }) : undefined);
+      if (!user || user.id !== userId) throw new ApiError(401,'กรุณาเข้าสู่ระบบ');
+      return imageState(tx,target,user.id,'GET');
+    });
+    const authorize = before.shared || before.restricted ? async ()=>{await checkAccess();} : undefined;
+    try {
+      await sendImage(res,service,before.image,authorize,before.restricted);
+    } catch (failure) {
+      if (res.headersSent || !before.restricted || !before.image?.publicUrl) throw failure;
+      const latest = await checkAccess();
+      if (latest.image?.publicUrl || latest.image?.resourceId === before.image.resourceId) throw failure;
+      await sendImage(res,service,latest.image,authorize,latest.restricted);
+    }
     return true;
   }
   if (method === 'PUT' || before.image) {
     const revision = randomUUID();
     const replacement = method === 'PUT'
-      ? await service.uploadImage((await readImageForm(req)).image,revision,models[target.kind]) : null;
+      ? await service.uploadImage((await readImageForm(req)).image,revision,models[target.kind],'image',before.restricted ? 'PRIVATE' : 'PUBLIC') : null;
     try {
       await persistChange(store,req,target,userId,before,replacement,revision);
     } catch (error) {

@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { nextStatus } from '../shared/workflow.ts';
 import { taskBoardColumn, taskBoardColumnIds } from '../shared/task-board.ts';
-import { parseWorkspaceRoute, workspaceRoutePath } from '../shared/routes.ts';
+import { parseWorkspaceRoute, readTaskLink, workspaceRoutePath } from '../shared/routes.ts';
 import { openDatabase } from './database.ts';
 import { atomic, rows } from './mongo.ts';
 import { createServer } from 'node:http';
@@ -30,8 +30,10 @@ async function fixture(t, getShareMail?:()=>TaskShareMail | null) {
   return () => {
     let cookie = '';
     async function request(method:string, path:string, body?:unknown, headers:Record<string,string> = {}) {
+      const form = body instanceof FormData;
       const res = await fetch(origin + '/api/' + path, {
-        method, headers:{'Content-Type':'application/json',Cookie:cookie,...headers}, body:body === undefined ? undefined : JSON.stringify(body)
+        method, headers:{...(!form ? {'Content-Type':'application/json'} : {}),Cookie:cookie,...headers},
+        body:body === undefined ? undefined : form ? body : JSON.stringify(body),
       });
       const setCookie = res.headers.get('set-cookie');
       if (setCookie) cookie = setCookie.split(';')[0];
@@ -67,7 +69,7 @@ async function fixture(t, getShareMail?:()=>TaskShareMail | null) {
       if (verified) await rows(store,'users').updateOne({_id:account.id},{$set:{emailVerifiedAt:Date.now()}});
       return account;
     }
-    return {store, request, call, advance, acceptCollaboration, state:() => call('GET','state'), register};
+    return {store, origin, request, call, advance, acceptCollaboration, state:() => call('GET','state'), register};
   };
 }
 
@@ -118,6 +120,123 @@ test('project summaries respect membership, revalidate card updates and isolate 
   assert.ok(!(await member.state()).tasks.some(item => item.id === task));
 });
 
+test('project details persist canonical GitHub links, guard permissions and detect edits to the same field', async t => {
+  const makeClient = await fixture(t);
+  const owner = makeClient(), member = makeClient(), visitor = makeClient();
+  await owner.register('details-owner@example.test');
+  await member.register('details-member@example.test');
+  await visitor.register('details-visitor@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{name:'ทีมข้อมูลโปรเจกต์',type:'group'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`,{});
+  await member.call('POST','join',{token});
+  const {id} = await owner.call('POST','projects',{workspaceId,name:'Legacy project'},201);
+  const {id:taskId} = await owner.call('POST','tasks',{workspaceId,projectId:id,title:'งานเดิม'},201);
+  const taskKey = (await owner.call('GET',`tasks/${taskId}`)).taskKey;
+  const boardPath = `state?view=summary&projectId=${id}`;
+  const patchPath = `projects/${id}`;
+  const read = async (session = owner) => (await session.call('GET',boardPath)).projects.find(project => project.id === id);
+  assert.equal((await read()).description,undefined);
+  assert.equal((await read()).repositoryUrls,undefined);
+
+  const repositoryUrls = ['https://github.com/ExampleTeam/app', 'https://github.com/ExampleTeam/office'];
+  const change = {name:'Renamed project',description:'รายละเอียดทีม\nบรรทัดถัดไป',repositoryUrls:[...repositoryUrls,'HTTPS://WWW.GITHUB.COM/exampleteam/APP.git/'],
+    expectedDetails:{name:'Legacy project',description:'',repositoryUrls:[]}};
+  await member.call('PATCH',patchPath,change,403);
+  await visitor.call('PATCH',patchPath,change,404);
+  await visitor.call('GET',boardPath,undefined,404);
+  await owner.call('PATCH',patchPath,change);
+  await owner.call('PATCH',patchPath,change);
+  const saved = await read(member);
+  assert.equal(saved.name,change.name);
+  assert.equal(saved.description,change.description);
+  assert.deepEqual(saved.repositoryUrls,repositoryUrls);
+  assert.equal((await owner.call('GET',`tasks/${taskId}`)).taskKey,taskKey);
+  assert.equal((await owner.state()).projects.find(project=>project.id === id).repositoryUrls,undefined);
+  for (const url of ['https://github.com.example.test/Team/app','https://fake@github.com/Team/app','https://github.com/Team/app?token=fake','https://github.com/Team/app/tree/main','javascript:alert(1)']) {
+    assert.match((await owner.call('PATCH',patchPath,{repositoryUrls:[url]},400)).error,/ลิงก์ GitHub รายการที่ 1/);
+  }
+  const stale = await owner.call('PATCH',patchPath,{name:'A second name',expectedDetails:{name:'Legacy project'}},409);
+  assert.equal(stale.code,'project_details_conflict');
+  await owner.call('PATCH',patchPath,{description:'แก้คนละช่อง',expectedDetails:{description:change.description}});
+  assert.equal((await read()).name,change.name);
+  assert.deepEqual((await read()).repositoryUrls,repositoryUrls);
+  await owner.call('PATCH',patchPath,{repositoryUrls:[],expectedDetails:{repositoryUrls}});
+  assert.deepEqual((await read()).repositoryUrls,[]);
+  const {events} = await owner.call('GET',`${patchPath}/audit`);
+  assert.equal(events.filter(event=>event.entity === 'project' && event.action === 'update' && event.after.name===change.name).length,1);
+
+  const created = await owner.call('POST','projects',{workspaceId,name:'ใหม่พร้อมรายละเอียด',description:'คำอธิบายตอนสร้าง',repositoryUrls},201);
+  const receipt = await owner.call('GET',`state?view=summary&projectId=${created.id}`);
+  const project = receipt.projects.find(item=>item.id===created.id);
+  assert.equal(project.description,'คำอธิบายตอนสร้าง');
+  assert.deepEqual(project.repositoryUrls,repositoryUrls);
+});
+
+test('bulk GitHub import previews eight repositories in six groups and writes one replayable result with current quota', async t => {
+  const makeClient = await fixture(t);
+  const owner = makeClient(), outsider = makeClient();
+  await owner.register('import-owner@example.test');
+  await outsider.register('import-outsider@example.test');
+  const personal = (await owner.state()).workspaces.find(workspace=>workspace.type==='personal').id;
+  const {id:team} = await owner.call('POST','workspaces',{name:'ทีมสำหรับนำเข้า',type:'group'},201);
+  const names = ['SabaiPOS','Me Guild Donate','Me Guild','Me Guild Bot','OneVentOne','Me Prompt Tec'];
+  const repositories = [['sabaipos'],['meguild-donate'],['me-guild-f','me-guild-b'],['me-guild-bot'],['one-vent-one'],['me-prompt-tec','me-prompt-tec-dashboard']];
+  const draft = names.map((name,index)=>({id:`group-${index}`,name,description:`คำอธิบาย ${index+1}`,
+    repositoryUrls:repositories[index].map(repo=>`https://github.com/import-fixture/${repo}`),selected:true,targetProjectId:null}));
+  const preview = (workspaceId,items=draft) => owner.call('POST','projects/import/preview',{workspaceId,rows:items});
+  const save = (workspaceId,items,review,requestId,expected=200) => owner.call('POST','projects/import',{workspaceId,rows:items,review,requestId},expected);
+  await outsider.call('POST','projects/import/preview',{workspaceId:team,rows:draft},404);
+  await owner.call('POST','projects',{workspaceId:personal,name:'มีอยู่ก่อน 1 รายการ'},201);
+  const initial = await preview(team);
+  assert.equal(initial.rows.length,6);
+  assert.equal(draft.flatMap(item=>item.repositoryUrls).length,8);
+  assert.equal(initial.available,2);
+  assert.equal(initial.createCount,6);
+  assert.equal(initial.ready,false);
+  const two = draft.map((row,index)=>({...row,selected:index < 2}));
+  const confirmed = await preview(team,two);
+  assert.equal(confirmed.ready,true);
+  await owner.call('POST','projects',{workspaceId:personal,name:'อีกแท็บใช้โควตา'},201);
+  const raced = await save(team,two,confirmed.review,'a'.repeat(32),409);
+  assert.equal(raced.state,'review');
+  assert.equal(raced.preview.available,1);
+  assert.equal(await rows(owner.store,'projects').countDocuments({workspaceId:team}),0);
+  const one = draft.map((row,index)=>({...row,selected:index===0}));
+  const onePreview = await preview(team,one);
+  const [first,retry] = await Promise.all([
+    save(team,one,onePreview.review,'b'.repeat(32)),
+    save(team,one,onePreview.review,'b'.repeat(32)),
+  ]);
+  assert.deepEqual(retry,first);
+  assert.equal(first.state,'saved');
+  assert.equal(first.result.rows.length,1);
+  assert.equal(await rows(owner.store,'projects').countDocuments({workspaceId:team}),1);
+  await save(team,two,onePreview.review,'b'.repeat(32),409);
+
+  await rows(owner.store,'workspaces').updateOne({_id:team},{$set:{teamProLifetime:true}});
+  const {id:legacy} = await owner.call('POST','projects',{workspaceId:team,name:'Me Guild'},201);
+  const afterUpgrade = await preview(team);
+  assert.equal(afterUpgrade.quota.lifetime,true);
+  assert.equal(afterUpgrade.rows[0].decision,'existing');
+  assert.equal(afterUpgrade.rows[2].decision,'review');
+  assert.deepEqual(afterUpgrade.rows[2].matches,[{id:legacy,name:'Me Guild',canManage:true}]);
+  const matched = draft.map((row,index)=>({...row,targetProjectId:index===2 ? legacy : null}));
+  const matchingPreview = await preview(team,matched);
+  assert.equal(matchingPreview.ready,true);
+  const saved = await save(team,matched,matchingPreview.review,'c'.repeat(32));
+  assert.deepEqual(saved.result.rows.map(row=>row.status),['existing','created','linked','created','created','created']);
+  assert.equal(saved.result.rows[2].projectId,legacy);
+  assert.equal(await rows(owner.store,'projects').countDocuments({workspaceId:team}),6);
+  const grouped = await rows(owner.store,'projects').findOne({_id:legacy});
+  assert.deepEqual(grouped.repositoryUrls,draft[2].repositoryUrls);
+  assert.equal(grouped.description,undefined);
+  const normalizedRepeat = draft.map(item=>({...item,repositoryUrls:item.repositoryUrls.map(url=>url.toUpperCase()+'.git/')}));
+  const duplicatePreview = await preview(team,normalizedRepeat);
+  assert.ok(duplicatePreview.rows.every(row=>row.decision==='existing'));
+  await save(team,normalizedRepeat,duplicatePreview.review,'d'.repeat(32));
+  assert.equal(await rows(owner.store,'projects').countDocuments({workspaceId:team}),6);
+});
+
 test('card keys are stable across retries, project moves and legacy backfill', async t => {
   const client = await fixture(t);
   const owner = client();
@@ -151,6 +270,633 @@ test('card keys are stable across retries, project moves and legacy backfill', a
   await owner.call('PATCH',`tasks/${main.id}`,{projectId:otherProject,version});
   assert.equal((await owner.call('GET',`tasks/${main.id}`)).taskKey,keys.get(main.id));
   assert.equal((await owner.call('GET',`tasks/${subtask}`)).taskKey,'METEAM-4');
+});
+
+test('project cards can move between work boards with their first subtask, assignee and history', async t => {
+  const client = await fixture(t);
+  const owner = client(), colleague = client();
+  const {id:ownerId} = await owner.register('hierarchy-owner@example.test');
+  await colleague.register('hierarchy-colleague@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมโครงสร้าง'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  await colleague.call('POST','join',{token});
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'โครงสร้างงาน'},201);
+  const {id:otherProject} = await owner.call('POST','projects',{workspaceId,name:'ปลายทางอื่น'},201);
+  const create = (title:string,parentId?:string,project = projectId) =>
+    owner.call('POST','tasks',{title,workspaceId,projectId:project,parentId,assigneeIds:[ownerId]},201);
+  const {id:a} = await create('A'), {id:b} = await create('B'), {id:outside} = await create('อีกโปรเจกต์',undefined,otherProject);
+  const {id:card} = await create('A1',a);
+  await create('A2',a);
+  await create('B1',b);
+  await create('B2',b);
+  const {id:child} = await create('งานย่อยแรกของ A1',card);
+  await owner.call('POST',`tasks/${card}/comments`,{body:'ประวัติเดิม'},201);
+  const state = () => owner.call('GET',`state?view=summary&projectId=${projectId}`);
+  const before = (await state()).tasks.find(task=>task.id === card);
+  const path = `tasks/${card}/parent`;
+  const change = {parentId:b,version:before.version};
+  await colleague.call('PATCH',path,change,403);
+  await owner.call('PATCH',path,{...change,parentId:outside},400);
+  await owner.call('PATCH',path,change);
+  await owner.call('PATCH',path,change,409);
+  const after = (await state()).tasks;
+  assert.equal(after.filter(task=>task.parentId === a).length,1);
+  assert.equal(after.filter(task=>task.parentId === b).length,3);
+  assert.equal(after.find(task=>task.id === child).parentId,card);
+  const moved = after.find(task=>task.id === card);
+  assert.equal(moved.taskKey,before.taskKey);
+  assert.equal(moved.status,before.status);
+  assert.deepEqual(moved.assigneeIds,[ownerId]);
+  const detail = await owner.call('GET',`tasks/${card}`);
+  assert.equal(detail.comments[0].body,'ประวัติเดิม');
+  assert.ok(detail.history.some(event=>event.body.includes('จาก “A” ไป “B”')));
+});
+
+test('sequential projects block start paths, reject cycles and wait for every configured predecessor',async t=>{
+  const client = await fixture(t);
+  const owner = client(), member = client();
+  const {id:ownerId} = await owner.register('sequence-owner@example.test');
+  await member.register('sequence-member@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมลำดับงาน'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  await member.call('POST','join',{token});
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'โครงการลำดับงาน'},201);
+  const create = (title:string,parentId?:string) => owner.call('POST','tasks',{title,workspaceId,projectId,parentId,assigneeIds:[ownerId]},201);
+  const {id:a} = await create('A'), {id:b} = await create('B'), {id:c} = await create('C');
+  const {id:card} = await create('การ์ดของ B',b);
+  const sequence = `projects/${projectId}/sequence`;
+  const set = (taskId:string, dependencyIds:string[], expected = 200) =>
+    owner.call('PATCH',sequence,{executionMode:'sequential',taskId,dependencyIds},expected);
+  const get = async (id:string) => (await owner.call('GET',`state?projectId=${projectId}&view=summary`)).tasks.find(task=>task.id === id);
+  const setStatus = async (id:string,status:string,expected = 200) =>
+    owner.call('PATCH',`tasks/${id}/board-status`,{status,version:(await get(id)).version,confirmResponsibility:true},expected);
+  const place = async (columnId:string,sourceColumnId:string,expected = 200) =>
+    owner.call('PATCH',`tasks/${b}/board`,{action:'place',taskId:card,columnId,sourceColumnId,confirmResponsibility:true},expected);
+  await member.call('PATCH',sequence,{executionMode:'sequential'},403);
+  await set(b,[a]);
+  await set(c,[a,b]);
+  await set(a,[c],409);
+  await set(b,[card],400);
+  assert.deepEqual((await get(b)).waitingFor,[{id:a,title:'A'}]);
+  await Promise.all([setStatus(b,'doing',409),setStatus(c,'doing',409)]);
+  await place('doing','todo',409);
+  assert.equal((await get(card)).status,'todo');
+
+  await set(b,[]);
+  await Promise.all([setStatus(a,'doing'),place('doing','todo')]);
+  assert.equal((await get(a)).status,'doing');
+  assert.equal((await get(card)).status,'doing');
+  await setStatus(b,'doing');
+  assert.equal((await get(b)).status,'doing');
+  await setStatus(c,'doing',409);
+  await setStatus(a,'done');
+  assert.deepEqual((await get(c)).waitingFor,[{id:b,title:'B'}]);
+  await place('done','doing');
+  assert.equal((await get(card)).status,'done');
+  await setStatus(b,'done');
+  assert.equal((await get(b)).status,'done');
+  assert.equal((await get(c)).waitingFor,undefined);
+  await setStatus(c,'doing');
+  assert.equal((await get(c)).status,'doing');
+  await setStatus(a,'todo');
+  await setStatus(c,'todo');
+  await owner.call('PATCH',sequence,{executionMode:'parallel'});
+  assert.equal((await get(c)).waitingFor,undefined);
+  await setStatus(c,'doing');
+  assert.equal((await get(c)).status,'doing');
+
+  await setStatus(c,'todo');
+  await setStatus(b,'todo');
+  await set(c,[a,b]);
+  await owner.call('DELETE',`tasks/${a}`,{version:(await get(a)).version});
+  assert.deepEqual((await get(c)).waitingFor,[{id:a,title:'งานที่ไม่อยู่ในโปรเจกต์'},{id:b,title:'B'}]);
+  await set(c,[a,b]);
+  await setStatus(c,'doing',409);
+  const trashed = (await owner.call('GET','state')).trash.find(task=>task.id === a);
+  await owner.call('POST',`tasks/${a}/restore`,{version:trashed.version});
+  assert.deepEqual((await get(c)).waitingFor,[{id:a,title:'A'},{id:b,title:'B'}]);
+  const {id:otherProject} = await owner.call('POST','projects',{workspaceId,name:'ปลายทาง'},201);
+  await owner.call('PATCH',`tasks/${a}`,{projectId:otherProject,version:(await get(a)).version});
+  await set(c,[b]);
+  await set(c,[a,b],400);
+  assert.deepEqual((await get(c)).waitingFor,[{id:b,title:'B'}]);
+  await setStatus(c,'doing',409);
+});
+
+test('owners review and activate work access, delegate descendants, and revoke data across board, direct links, sharing and history',async t=>{
+  const client = await fixture(t);
+  const owner = client(), manager = client(), alice = client(), bob = client(), guest = client();
+  const {id:ownerId} = await owner.register('scope-owner@example.test');
+  const {id:managerId} = await manager.register('scope-manager@example.test');
+  const {id:aliceId} = await alice.register('scope-alice@example.test');
+  const {id:bobId} = await bob.register('scope-bob@example.test');
+  const guestEmail = 'scope-guest@example.test';
+  const {id:guestId} = await guest.register(guestEmail);
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมสิทธิ์เฉพาะงาน'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  for (const account of [manager,alice,bob]) await account.call('POST','join',{token});
+  await rows(owner.store,'members').updateOne({workspaceId,userId:managerId},{$set:{role:'manager'}});
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์สิทธิ์เฉพาะงาน'},201);
+  const create = (actor:typeof owner,title:string,parentId?:string,assigneeIds:string[] = []) =>
+    actor.call('POST','tasks',{title,workspaceId,projectId,parentId,assigneeIds},201);
+  const {id:a} = await create(owner,'งาน A'), {id:b} = await create(owner,'งานส่วนตัว B');
+  const {id:card} = await create(owner,'การ์ดลับ A',a,[managerId]);
+  await manager.acceptCollaboration(card,'responsible');
+  const {id:child} = await create(owner,'ลูกลับ A',card);
+  const {id:bCard} = await create(owner,'การ์ดลับ B',b);
+  const {id:legacy} = await create(owner,'งานเดิม');
+  const guestInvite = await owner.call('POST','collaboration/invitations',{scopeType:'project',scopeId:projectId,role:'helper',identifier:guestEmail});
+  await guest.call('PATCH',`collaboration/invitations/${guestInvite.id}`,{action:'accept'});
+  assert.equal((await guest.call('GET',`tasks/${card}`)).version > 0,true);
+  const access = (id:string)=>`tasks/${id}/work-access`;
+  const version = async (actor:typeof owner,id:string)=>(await actor.state()).tasks.find(task=>task.id===id).version;
+  const activate = async (id:string,memberIds:string[])=>{
+    const review = await owner.call('GET',access(id));
+    return owner.call('PATCH',access(id),{revision:review.revision,memberIds});
+  };
+  const initial = await owner.call('GET',access(a));
+  assert.equal(initial.restricted,false);
+  assert.ok(initial.suggestedIds.includes(managerId));
+  assert.deepEqual(initial.existingAssigneeIds,[managerId]);
+  assert.deepEqual(initial.ownerIds,[ownerId]);
+  assert.ok(initial.legacyShares >= 1);
+  await manager.call('PATCH',access(a),{revision:initial.revision,memberIds:[managerId]},403);
+  await alice.call('PATCH',access(a),{revision:initial.revision,memberIds:[aliceId]},403);
+  await owner.call('PATCH',access(a),{revision:initial.revision,memberIds:[guestId]},400);
+  await owner.call('PATCH',access(a),{revision:'old-review',memberIds:[aliceId]},409);
+  const scoped = await owner.call('PATCH',access(a),{revision:initial.revision,memberIds:[aliceId,bobId]});
+  await activate(b,[bobId]);
+  assert.equal(scoped.restricted,true);
+  assert.equal((await owner.state()).tasks.find(task=>task.id===card).assigneeIds.length,0);
+  await manager.call('GET',`tasks/${a}`,undefined,404);
+  await manager.call('GET',`tasks/${legacy}`);
+  await manager.call('GET',`tasks/${card}`,undefined,404);
+  assert.doesNotMatch(JSON.stringify(await manager.call('GET','notifications')),/การ์ดลับ A/);
+  assert.doesNotMatch(JSON.stringify(await manager.call('GET','collaboration/invitations')),/การ์ดลับ A/);
+  await guest.call('GET',`tasks/${child}`,undefined,404);
+  assert.doesNotMatch(JSON.stringify(await guest.call('GET','collaboration/invitations')),/การ์ดลับ A/);
+  await guest.call('GET',`tasks/${legacy}`);
+  await owner.call('GET',`tasks/${card}/shares`,undefined,404);
+  await owner.call('POST',`projects/${projectId}/publication/preview`,{title:'รายการทดสอบ',summary:'',includeStatus:false,taskIds:[card]},409);
+  await alice.call('GET',`tasks/${bCard}`,undefined,404);
+  await alice.call('PATCH',`tasks/${bCard}`,{version:1,title:'หลุดขอบเขต'},404);
+  await alice.call('PATCH',`tasks/${a}`,{version:await version(alice,a),title:'เปลี่ยนงานหลัก'},403);
+  await alice.call('DELETE',`tasks/${a}`,{version:await version(alice,a)},403);
+  await alice.call('POST','collaboration/invitations',{scopeType:'task',scopeId:card,role:'helper',identifier:'scope-manager@example.test'},404);
+  await alice.call('PATCH',`tasks/${card}/parent`,{parentId:b,version:await version(alice,card)},403);
+  const {id:newCard} = await create(alice,'การ์ดจัดการเอง',a,[bobId]);
+  let current = await version(alice,newCard);
+  await alice.call('PATCH',`tasks/${newCard}`,{version:current,assigneeIds:[managerId]},400);
+  await alice.call('PATCH',`tasks/${newCard}/contributors`,{version:current,action:'set',userId:guestId,responsibility:'นอกทีม'},400);
+  await alice.call('PATCH',`tasks/${newCard}/contributors`,{version:current,action:'set',userId:aliceId,responsibility:'ทดสอบและส่งผล'});
+  assert.deepEqual((await bob.call('GET',`tasks/${newCard}`)).workContributions,[{userId:aliceId,responsibility:'ทดสอบและส่งผล'}]);
+  assert.deepEqual((await alice.state()).tasks.find(task=>task.id===newCard).assigneeIds,[bobId]);
+  current = await version(alice,newCard);
+  await alice.call('PATCH',`tasks/${newCard}`,{version:current,title:'การ์ดที่แก้แล้ว'});
+  await alice.call('PATCH',`tasks/${a}/board`,{action:'place',taskId:newCard,sourceColumnId:'todo',columnId:'doing',confirmResponsibility:true});
+  const files = new FormData();
+  files.append('files',new File(['ข้อมูลภายในขอบเขต'],'work-note.txt',{type:'text/plain'}));
+  const upload = await alice.request('POST',`tasks/${newCard}/files`,files);
+  assert.equal(upload.status,201);
+  const file = (await alice.call('GET',`tasks/${newCard}`)).attachments[0];
+  assert.equal((await alice.request('GET',file.url.replace('/api/',''))).status,200);
+  assert.equal((await manager.request('GET',file.url.replace('/api/',''))).status,404);
+  const {id:temporary} = await create(alice,'งานย่อยลบได้',newCard);
+  await alice.call('DELETE',`tasks/${temporary}`,{version:await version(alice,temporary)});
+  assert.ok((await alice.state()).trash.some(task=>task.id===temporary));
+
+  await owner.call('PATCH',`projects/${projectId}/members`,{action:'add',userId:aliceId});
+  await alice.acceptCollaboration(projectId,'member');
+  const audit = `projects/${projectId}/audit`;
+  assert.match(JSON.stringify(await alice.call('GET',audit)),/การ์ดที่แก้แล้ว/);
+  assert.doesNotMatch(JSON.stringify(await alice.call('GET',audit)),/งานส่วนตัว B|การ์ดลับ B/);
+  const statePath = `state?projectId=${projectId}&view=summary`;
+  const eTag = (await alice.request('GET',statePath)).headers.get('etag');
+  await owner.call('PATCH',access(a),{revision:scoped.revision,memberIds:[bobId]});
+  const fresh = await alice.request('GET',statePath,undefined,{'If-None-Match':eTag});
+  assert.equal(fresh.status,200);
+  assert.ok((await fresh.json()).tasks.every(task=>![a,card,newCard,child].includes(task.id)));
+  await alice.call('GET',`tasks/${newCard}`,undefined,404);
+  assert.equal((await alice.request('GET',file.url.replace('/api/',''))).status,404);
+  assert.doesNotMatch(JSON.stringify(await alice.call('GET',audit)),/งาน A|การ์ดลับ A|การ์ดที่แก้แล้ว/);
+  assert.deepEqual((await bob.call('GET',`tasks/${newCard}`)).workContributions,[]);
+  assert.deepEqual((await bob.state()).tasks.find(task=>task.id===newCard).assigneeIds,[bobId]);
+  await owner.call('POST',`workspaces/${workspaceId}/remove-member`,{userId:bobId});
+  await bob.call('POST','join',{token});
+  await bob.call('GET',`tasks/${newCard}`,undefined,404);
+});
+
+test('public projects publish only the reviewed snapshot and require the team owner to approve, reject or revoke',async t=>{
+  const client = await fixture(t);
+  const owner = client(), manager = client(), member = client(), outsider = client();
+  await owner.register('publish-owner@example.test');
+  const {id:managerId} = await manager.register('publish-manager@example.test');
+  await member.register('publish-member@example.test');
+  await outsider.register('publish-outsider@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{name:'ทีมเผยแพร่',type:'group'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  await manager.call('POST','join',{token});
+  await member.call('POST','join',{token});
+  await rows(owner.store,'members').updateOne({workspaceId,userId:managerId},{$set:{role:'manager'}});
+  const {id:projectId} = await member.call('POST','projects',{workspaceId,name:'ชื่อโปรเจกต์ภายใน'},201);
+  const {id:outsideProjectId} = await owner.call('POST','projects',{workspaceId,name:'อีกโปรเจกต์ภายใน'},201);
+  const work = (title:string,project:string) => owner.call('POST','tasks',{workspaceId,projectId:project,title,description:'PRIVATE-DETAIL-938'},201);
+  const {id:shared} = await work('การ์ดที่เลือก',projectId);
+  const {id:unselected} = await work('PRIVATE-UNSELECTED-415',projectId);
+  const {id:outside} = await work('PRIVATE-OUTSIDE-790',outsideProjectId);
+  await owner.call('POST',`tasks/${shared}/comments`,{body:'PRIVATE-COMMENT-276'},201);
+  const path = `projects/${projectId}/publication`;
+  const draft = {title:'ภาพรวม <ภายนอก>',summary:'สรุปงานที่อนุญาต <script>ตัวอย่าง</script>',includeStatus:true,taskIds:[shared]};
+  const preview = () => member.call('POST',`${path}/preview`,draft);
+  const key = async () => (await rows(owner.store,'projects').findOne({_id:projectId})).publication.key;
+  const page = async (id:string,expected:number,method = 'GET') => {
+    const response = await fetch(`${owner.origin}/public/projects/${id}`,{method,headers:{'If-None-Match':'*','If-Modified-Since':'Tue, 11 Dec 2040 00:00:00 GMT'}});
+    assert.equal(response.status,expected);
+    assert.match(response.headers.get('cache-control'),/no-store/);
+    assert.match(response.headers.get('x-robots-tag'),/noindex/);
+    assert.equal(response.headers.get('etag'),null);
+    return response.text();
+  };
+  const decide = (actor:typeof owner,revision:string,action:string,reason:string,status = 200) => actor.call('PATCH',path,{revision,action,reason},status);
+  const taskVersion = async (id:string)=> (await owner.state()).tasks.find(task=>task.id===id).version;
+  await outsider.call('GET',path,undefined,404);
+  await member.call('POST',`${path}/preview`,{...draft,taskIds:[outside]},409);
+  const oldPreview = await preview();
+  await owner.call('PATCH',`tasks/${shared}`,{version:await taskVersion(shared),title:'การ์ดหลังแก้'});
+  await member.call('POST',path,{...draft,previewRevision:oldPreview.revision},409);
+  const request = await preview();
+  assert.deepEqual(request.content,{title:draft.title,summary:draft.summary,tasks:[{title:'การ์ดหลังแก้',status:'todo'}]});
+  const pending = (await member.call('POST',path,{...draft,previewRevision:request.revision})).publication;
+  const firstKey = await key();
+  assert.equal(pending.status,'pending');
+  assert.equal(pending.path,undefined);
+  assert.equal((await member.state()).projects.find(project=>project.id===projectId).publicationStatus,'pending');
+  assert.doesNotMatch(JSON.stringify(await member.state()),new RegExp(firstKey));
+  await page(firstKey,404);
+  await page(firstKey,404,'HEAD');
+  await decide(member,pending.revision,'approve','ผู้สร้างไม่มีสิทธิ์',403);
+  await decide(manager,pending.revision,'approve','ผู้จัดการไม่มีสิทธิ์',403);
+  await decide(owner,pending.revision,'approve','   ',400);
+  const rejected = (await decide(owner,pending.revision,'reject','ขอแก้ชื่อก่อน')).publication;
+  await page(firstKey,404);
+  assert.equal((await member.call('GET',path)).publication.reason,'ขอแก้ชื่อก่อน');
+
+  const nextPending = (await member.call('POST',path,{...draft,baseRevision:rejected.revision,previewRevision:(await preview()).revision})).publication;
+  const approved = (await decide(owner,nextPending.revision,'approve','ยืนยันข้อมูลในตัวอย่าง')).publication;
+  const activeKey = await key();
+  assert.notEqual(activeKey,firstKey);
+  assert.equal(approved.path,`/public/projects/${activeKey}`);
+  await decide(owner,nextPending.revision,'approve','คำขอซ้ำ',409);
+  const html = await page(activeKey,200);
+  assert.match(html,/ภาพรวม &lt;ภายนอก&gt;/);
+  assert.match(html,/การ์ดหลังแก้/);
+  assert.match(html,/รอดำเนินการ/);
+  assert.match(html,/&lt;script&gt;ตัวอย่าง&lt;\/script&gt;/);
+  assert.doesNotMatch(html,new RegExp([shared,unselected,projectId,'PRIVATE-','ยืนยันข้อมูลในตัวอย่าง'].join('|')));
+  await page(activeKey,200,'HEAD');
+  await page(activeKey,405,'POST');
+  const unauthenticated = client();
+  await unauthenticated.call('GET',`tasks/${shared}`,undefined,401);
+  await unauthenticated.call('GET',`tasks/${shared}/files/not-published`,undefined,401);
+  await unauthenticated.call('PATCH',`tasks/${shared}`,{status:'done'},401);
+  await owner.call('PATCH',`tasks/${shared}`,{version:await taskVersion(shared),title:'PRIVATE-CHANGE-AFTER-APPROVAL'});
+  assert.doesNotMatch(await page(activeKey,200),/PRIVATE-CHANGE/);
+  await owner.call('DELETE',`tasks/${shared}`,{version:await taskVersion(shared)});
+  assert.doesNotMatch(await page(activeKey,200),/การ์ดหลังแก้/);
+  await decide(manager,approved.revision,'revoke','ไม่มีสิทธิ์',403);
+  await decide(owner,approved.revision,'revoke','หยุดเผยแพร่ตามคำขอ');
+  await page(activeKey,404);
+  await page(activeKey,404,'HEAD');
+  assert.ok(!(await member.call('GET','notifications')).items.some(item=>item.kind === 'publication-cancelled'));
+  const audit = await owner.call('GET',`projects/${projectId}/audit?entity=sharing`);
+  assert.deepEqual(audit.events.map(event=>event.action),['publish-revoke','publish-approve','publish-request','publish-reject','publish-request']);
+  assert.equal(audit.events[0].after.reason,'หยุดเผยแพร่ตามคำขอ');
+  assert.doesNotMatch(JSON.stringify(audit),new RegExp(`${activeKey}|${firstKey}|PRIVATE-`));
+});
+
+test('public project revisions keep the existing link and approved content until the owner approves',async t=>{
+  const client = await fixture(t);
+  const owner = client(), member = client(), visitor = client();
+  await owner.register('revision-owner@example.test');
+  await member.register('revision-member@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{name:'ทีมทบทวนฉบับแก้',type:'group'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  await member.call('POST','join',{token});
+  const {id:projectId} = await member.call('POST','projects',{workspaceId,name:'ทบทวนก่อนเผยแพร่'},201);
+  const create = (title:string) => owner.call('POST','tasks',{workspaceId,projectId,title},201);
+  const {id:originalId} = await create('งานที่เผยแพร่เดิม');
+  const {id:restrictedId} = await create('งานที่จะจำกัดสิทธิ์');
+  const {id:replacementId} = await create('งานใหม่ที่เลือก');
+  const path = `projects/${projectId}/publication`;
+  const draft = (title:string,taskIds:string[])=>({title,summary:'คำอธิบายที่อนุญาต',taskIds,includeStatus:false});
+  const preview = (input:ReturnType<typeof draft>) => member.call('POST',`${path}/preview`,input);
+  const submit = async (input:ReturnType<typeof draft>,baseRevision?:string,expected = 200) => {
+    const {revision:previewRevision} = await preview(input);
+    return member.call('POST',path,{...input,baseRevision,previewRevision},expected);
+  };
+  const decide = (actor:typeof owner,action:string,revision:string,expected = 200) =>
+    actor.call('PATCH',path,{action,revision,reason:`เหตุผล ${action}`},expected);
+
+  const first = (await submit(draft('ฉบับที่หนึ่ง',[originalId]))).publication;
+  const live = (await decide(owner,'approve',first.revision)).publication;
+  const publicly = async (title:string,task:string) => {
+    assert.deepEqual(await visitor.call('GET',live.path.slice(1)),{title,summary:'คำอธิบายที่อนุญาต',tasks:[{title:task}]});
+    const html = await fetch(owner.origin+live.path);
+    assert.equal(html.status,200);
+    assert.match(html.headers.get('cache-control'),/no-store/);
+    return html.text();
+  };
+  await publicly('ฉบับที่หนึ่ง','งานที่เผยแพร่เดิม');
+
+  const rejectedDraft = draft('ฉบับที่ยังไม่อนุมัติ',[restrictedId]);
+  await submit(rejectedDraft,undefined,409);
+  const {revision:previewRevision} = await preview(rejectedDraft);
+  const simultaneous = await Promise.all([1,2].map(()=>member.request('POST',path,{...rejectedDraft,baseRevision:live.revision,previewRevision})));
+  assert.deepEqual(simultaneous.map(result=>result.status).sort(),[200,409]);
+  const revision = (await simultaneous.find(result=>result.status===200).json()).publication;
+  assert.equal(revision.path,live.path);
+  assert.equal(revision.status,'published');
+  assert.equal(revision.revisionRequest.status,'pending');
+  assert.equal(revision.revisionRequest.content.title,rejectedDraft.title);
+  assert.equal((await owner.state()).projects.find(project=>project.id===projectId).publicationRevisionPending,true);
+  assert.doesNotMatch(await publicly('ฉบับที่หนึ่ง','งานที่เผยแพร่เดิม'),/ฉบับที่ยังไม่อนุมัติ|งานที่จะจำกัดสิทธิ์/);
+  await visitor.call('GET',path,undefined,401);
+  await decide(member,'approve',revision.revisionRequest.revision,403);
+  await decide(owner,'approve',live.revision,409);
+
+  const access = `tasks/${restrictedId}/work-access`;
+  const review = await owner.call('GET',access);
+  await owner.call('PATCH',access,{revision:review.revision,memberIds:[]});
+  const pending = (await member.call('GET',path)).publication.revisionRequest;
+  assert.deepEqual(pending.draft.taskIds,[]);
+  assert.equal(pending.unavailableTaskCount,1);
+  assert.doesNotMatch(JSON.stringify(pending),/งานที่จะจำกัดสิทธิ์/);
+  await decide(owner,'approve',pending.revision,409);
+  const rejected = (await decide(owner,'reject',pending.revision)).publication;
+  assert.equal(rejected.revisionRequest.status,'rejected');
+  assert.equal(rejected.revision,live.revision);
+  assert.equal(rejected.reason,'เหตุผล approve');
+  await publicly('ฉบับที่หนึ่ง','งานที่เผยแพร่เดิม');
+
+  const replacement = draft('ฉบับที่สอง',[replacementId]);
+  await submit(replacement,live.revision,409);
+  const next = (await submit(replacement,rejected.revisionRequest.revision)).publication.revisionRequest;
+  const applied = (await decide(owner,'approve',next.revision)).publication;
+  assert.equal(applied.path,live.path);
+  assert.equal(applied.revisionRequest,undefined);
+  assert.doesNotMatch(await publicly(replacement.title,'งานใหม่ที่เลือก'),/งานที่เผยแพร่เดิม|ฉบับที่หนึ่ง/);
+
+  const open = (await submit(draft('ฉบับที่เตรียมยกเลิก',[]),applied.revision)).publication;
+  await decide(owner,'revoke',applied.revision);
+  const removed = await fetch(owner.origin+live.path);
+  assert.equal(removed.status,404);
+  await visitor.call('GET',live.path.slice(1),undefined,404);
+  await decide(owner,'approve',open.revisionRequest.revision,409);
+  assert.equal((await owner.call('GET',path)).publication.revisionRequest,undefined);
+  const audit = await owner.call('GET',`projects/${projectId}/audit?entity=sharing`);
+  assert.deepEqual(audit.events.map(event=>event.action),[
+    'publish-revoke','publish-revision-request','publish-revision-approve','publish-revision-request',
+    'publish-revision-reject','publish-revision-request','publish-approve','publish-request',
+  ]);
+  assert.equal(audit.events[0].after.publicationRevisionStatus,'revoked');
+});
+
+test('publication inbox delivers private, deduplicated requests and historical decisions to their authorized recipients',async t=>{
+  const client = await fixture(t);
+  const owner = client(), reviewer = client(), submitter = client(), peer = client();
+  await owner.register('publish-inbox-owner@example.test');
+  const {id:reviewerId} = await reviewer.register('publish-inbox-reviewer@example.test');
+  const {id:submitterId} = await submitter.register('publish-inbox-requester@example.test');
+  const {id:peerId} = await peer.register('publish-inbox-peer@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมแจ้งผล'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  for (const account of [reviewer,submitter,peer]) await account.call('POST','join',{token});
+  await rows(owner.store,'members').updateOne({workspaceId,userId:reviewerId},{$set:{role:'owner'}});
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'โครงการทีม'},201);
+  for (const [account,userId] of [[submitter,submitterId],[peer,peerId]] as const) {
+    await owner.call('PATCH',`projects/${projectId}/members`,{action:'add',userId});
+    await account.acceptCollaboration(projectId,'member');
+  }
+
+  const path = `projects/${projectId}/publication`;
+  const viaNotice = (id:string) => `${path}?notification=${id}`;
+  const inbox = async (account:typeof owner) => (await account.call('GET','notifications')).items.filter(item=>item.projectId === projectId);
+  const draft = {title:'DRAFT-PRIVATE-TITLE',summary:'DRAFT-PRIVATE-TEXT',includeStatus:false,taskIds:[]};
+  const prepare = async (baseRevision?:string) => ({...draft,baseRevision,
+    previewRevision:(await submitter.call('POST',`${path}/preview`,draft)).revision});
+  const decide = (action:string,revision:string,reason:string,expected=200) => owner.call('PATCH',path,{action,revision,reason},expected);
+
+  const first = await prepare();
+  const sent = await Promise.all([submitter.request('POST',path,first),submitter.request('POST',path,first)]);
+  assert.deepEqual(sent.map(response=>response.status).sort(),[200,409]);
+  const pending = (await sent.find(response=>response.ok).json()).publication;
+  const ownerInbox = await inbox(owner), reviewerInbox = await inbox(reviewer);
+  assert.equal(ownerInbox.length,1);
+  assert.equal(reviewerInbox.length,1);
+  const [request] = ownerInbox;
+  assert.equal(request.kind,'publication-request');
+  assert.equal(request.title,'โครงการทีม');
+  assert.doesNotMatch(JSON.stringify(request),/DRAFT-PRIVATE-|requestRevision|auditId|reason|draft|content/);
+  assert.deepEqual((await owner.call('GET',viaNotice(request.id))).notice,{kind:'publication-request',awaitingReview:true});
+  assert.equal((await peer.call('GET',path)).publication.content,undefined);
+  assert.deepEqual(await inbox(peer),[]);
+  await peer.call('GET',viaNotice(request.id),undefined,404);
+  await owner.call('PATCH','notifications',{id:request.id,read:true});
+  assert.equal((await inbox(owner))[0].alreadyRead,true);
+  assert.equal((await inbox(reviewer))[0].alreadyRead,false);
+
+  await rows(owner.store,'members').updateOne({workspaceId,userId:reviewerId},{$set:{role:'manager'}});
+  assert.deepEqual(await inbox(reviewer),[]);
+  await reviewer.call('GET',viaNotice(reviewerInbox[0].id),undefined,404);
+  assert.equal((await reviewer.call('GET',path)).publication.content,undefined);
+
+  const rejected = (await decide('reject',pending.revision,'FIRST-PRIVATE-REASON')).publication;
+  await decide('reject',pending.revision,'repeat',409);
+  await submitter.call('POST',path,first,409);
+  const [rejection] = await inbox(submitter);
+  assert.equal(rejection.kind,'publication-rejected');
+  assert.doesNotMatch(JSON.stringify(await inbox(submitter)),/PRIVATE|reason/);
+  assert.deepEqual((await submitter.call('GET',viaNotice(rejection.id))).notice,{kind:'publication-rejected',reason:'FIRST-PRIVATE-REASON'});
+  assert.deepEqual((await owner.call('GET',viaNotice(request.id))).notice,{kind:'publication-request',awaitingReview:false});
+  await peer.call('GET',viaNotice(rejection.id),undefined,404);
+  assert.equal((await peer.call('GET',path)).publication.reason,undefined);
+  assert.doesNotMatch(JSON.stringify(await peer.call('GET',`projects/${projectId}/audit?entity=sharing`)),/FIRST-PRIVATE-REASON/);
+
+  const second = (await submitter.call('POST',path,await prepare(rejected.revision))).publication;
+  const published = (await decide('approve',second.revision,'APPROVAL-PRIVATE-REASON')).publication;
+  const revision = (await submitter.call('POST',path,await prepare(published.revision))).publication.revisionRequest;
+  const current = (await decide('approve',revision.revision,'REVISION-PRIVATE-REASON')).publication;
+  await decide('approve',revision.revision,'repeat',409);
+  const history = await inbox(submitter);
+  assert.equal(history.filter(item=>item.kind === 'publication-approved').length,2);
+  assert.equal(history.filter(item=>item.kind === 'publication-rejected').length,1);
+  assert.equal((await inbox(owner)).length,3);
+  assert.equal((await submitter.call('GET',viaNotice(rejection.id))).notice.reason,'FIRST-PRIVATE-REASON');
+  const reasons = await Promise.all(history.filter(item=>item.kind === 'publication-approved')
+    .map(async item=>(await submitter.call('GET',viaNotice(item.id))).notice.reason));
+  assert.deepEqual(new Set(reasons),new Set(['APPROVAL-PRIVATE-REASON','REVISION-PRIVATE-REASON']));
+  assert.ok((await submitter.call('PATCH','notifications',{readAll:true})).items.every(item=>item.alreadyRead));
+
+  const cancellationDraft = {...draft,title:'CANCELLED-DRAFT-PRIVATE'};
+  const candidate = await peer.call('POST',`${path}/preview`,cancellationDraft);
+  const cancellationRequest = {...cancellationDraft,baseRevision:current.revision,previewRevision:candidate.revision};
+  const waiting = (await peer.call('POST',path,cancellationRequest)).publication;
+  assert.equal(waiting.revisionRequest.status,'pending');
+  assert.equal((await fetch(owner.origin+current.path)).status,200);
+  const revoke = {action:'revoke',revision:current.revision,reason:'CANCELLATION-PRIVATE-REASON'};
+  await peer.call('PATCH',path,revoke,403);
+  const revocations = await Promise.all([owner.request('PATCH',path,revoke),owner.request('PATCH',path,revoke)]);
+  assert.deepEqual(revocations.map(response=>response.status).sort(),[200,409]);
+  await peer.call('POST',path,cancellationRequest,409);
+  assert.equal((await fetch(owner.origin+current.path)).status,404);
+  await peer.call('GET',current.path.slice(1),undefined,404);
+  assert.equal((await peer.call('GET',path)).publication.revisionRequest,undefined);
+
+  const cancelled = await inbox(peer);
+  assert.deepEqual(cancelled.map(item=>item.kind),['publication-cancelled']);
+  assert.doesNotMatch(JSON.stringify(cancelled),/PRIVATE|reason|draft|preview/);
+  assert.equal((await inbox(submitter)).length,3);
+  const result = await peer.call('GET',viaNotice(cancelled[0].id));
+  assert.deepEqual(result.notice,{kind:'publication-cancelled',reason:revoke.reason});
+  assert.doesNotMatch(JSON.stringify(result),/CANCELLED-DRAFT/);
+  await submitter.call('GET',viaNotice(cancelled[0].id),undefined,404);
+  await owner.call('PATCH',`projects/${projectId}/members`,{action:'remove',userId:peerId});
+  assert.deepEqual(await inbox(peer),[]);
+  await peer.call('GET',viaNotice(cancelled[0].id),undefined,404);
+
+  await owner.call('PATCH',`projects/${projectId}/members`,{action:'remove',userId:submitterId});
+  assert.deepEqual(await inbox(submitter),[]);
+  await submitter.call('GET',viaNotice(rejection.id),undefined,404);
+  await submitter.call('POST',`${path}/preview`,draft,404);
+  assert.equal((await submitter.call('GET',path)).publication.reason,undefined);
+  await owner.call('DELETE',`projects/${projectId}`);
+  assert.deepEqual(await inbox(owner),[]);
+  assert.equal(await rows(owner.store,'project_notifications').countDocuments({projectId}),0);
+});
+
+test('Donate uses an exact approved destination for the project or creator and hides it whenever publication or configuration changes',async t=>{
+  const client = await fixture(t);
+  const owner = client(), member = client(), visitor = client();
+  await owner.register('donate-owner@example.test');
+  const {id:creatorId} = await member.register('donate-creator@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{name:'ทีม Donate',type:'group'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  await member.call('POST','join',{token});
+  const {id:projectId} = await member.call('POST','projects',{workspaceId,name:'โปรเจกต์ Donate'},201);
+  const ownUrl = 'https://donate.example.test/project-a';
+  const creatorUrl = 'https://donate.example.test/creator-a';
+  const ownerTargets = [
+    {id:'approved-project',label:'โปรเจกต์ทดสอบ',url:ownUrl,projectId},
+    {id:'approved-creator',label:'ครีเอเตอร์ทดสอบ',url:creatorUrl,creatorId},
+    {id:'unrelated',label:'อีกโปรเจกต์',url:'https://donate.example.test/project-b',projectId:'unrelated-project'},
+    {id:'plain-http',label:'ไม่เข้ารหัส',url:'http://donate.example.test/project-a',projectId},
+  ];
+  const original = process.env.PROJECT_DONATE_DESTINATIONS;
+  t.after(()=>{if (original === undefined) delete process.env.PROJECT_DONATE_DESTINATIONS; else process.env.PROJECT_DONATE_DESTINATIONS = original;});
+  process.env.PROJECT_DONATE_DESTINATIONS = JSON.stringify(ownerTargets);
+  const settings = `projects/${projectId}/donate`;
+  assert.deepEqual((await owner.call('GET',settings)).destinations.map(row=>row.id),['approved-project','approved-creator']);
+  await member.call('GET',settings,undefined,403);
+  await member.call('PATCH',settings,{enabled:true,destinationId:'approved-project',revision:null},403);
+  await owner.call('PATCH',settings,{enabled:true,destinationId:'unrelated',revision:null},400);
+  await owner.call('PATCH',settings,{enabled:true,destinationId:'plain-http',revision:null},400);
+  const enabled = await owner.call('PATCH',settings,{enabled:true,destinationId:'approved-project',revision:null});
+  const publication = `projects/${projectId}/publication`;
+  const draft = {title:'ตัวอย่าง Donate',summary:'อ่านได้โดยไม่เชื่อมต่อปลายทาง',includeStatus:false,taskIds:[]};
+  const preview = await member.call('POST',`${publication}/preview`,draft);
+  const pending = (await member.call('POST',publication,{...draft,previewRevision:preview.revision})).publication;
+  const key = (await rows(owner.store,'projects').findOne({_id:projectId})).publication.key;
+  const apiPath = `public/projects/${key}`;
+  const html = async (expected:number) => {
+    const res = await fetch(`${owner.origin}/public/projects/${key}`);
+    assert.equal(res.status,expected);
+    return res.text();
+  };
+  await visitor.call('GET',apiPath,undefined,404);
+  assert.doesNotMatch(await html(404),/Donate<\/a>/);
+  const active = (await owner.call('PATCH',publication,{action:'approve',revision:pending.revision,reason:'อนุมัติหน้าโครงการ'})).publication;
+  assert.deepEqual((await visitor.call('GET',apiPath)).donate,{url:ownUrl,label:'โปรเจกต์ทดสอบ'});
+  assert.match(await html(200),/href="https:\/\/donate.example.test\/project-a" target="_blank" rel="noopener noreferrer">Donate/);
+  const disabled = await owner.call('PATCH',settings,{enabled:false,destinationId:'approved-project',revision:enabled.revision});
+  assert.equal((await visitor.call('GET',apiPath)).donate,undefined);
+  assert.match(await html(200),/อ่านได้โดยไม่เชื่อมต่อปลายทาง/);
+  const switched = await owner.call('PATCH',settings,{enabled:true,destinationId:'approved-creator',revision:disabled.revision});
+  assert.equal((await visitor.call('GET',apiPath)).donate.url,creatorUrl);
+  const remappedUrl = 'https://donate.example.test/new-creator-route';
+  ownerTargets[1].url = remappedUrl;
+  process.env.PROJECT_DONATE_DESTINATIONS = JSON.stringify(ownerTargets);
+  assert.equal((await visitor.call('GET',apiPath)).donate,undefined);
+  assert.doesNotMatch(await html(200),/Donate<\/a>/);
+  await owner.call('PATCH',settings,{enabled:true,destinationId:'approved-creator',revision:switched.revision});
+  assert.equal((await visitor.call('GET',apiPath)).donate.url,remappedUrl);
+  await owner.call('PATCH',publication,{action:'revoke',revision:active.revision,reason:'หยุดเผยแพร่'});
+  await visitor.call('GET',apiPath,undefined,404);
+  assert.doesNotMatch(await html(404),/Donate<\/a>/);
+  const audit = await owner.call('GET',`projects/${projectId}/audit?entity=donate`);
+  assert.equal(audit.events.length,4);
+  assert.equal(audit.events[0].after.donateDestinationChanged,true);
+  assert.doesNotMatch(JSON.stringify(audit),/https:\/\/|new-creator-route/);
+});
+
+test('project history keeps transactional before/after events, excludes private content, and checks current membership on every page',async t=>{
+  const client = await fixture(t);
+  const owner = client(), member = client(), guest = client(), anonymous = client();
+  await owner.register('audit-owner@example.test');
+  const {id:memberId} = await member.register('audit-member@example.test');
+  const guestAddress = 'audit-private-guest@example.test';
+  await guest.register(guestAddress);
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมประวัติ'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  await member.call('POST','join',{token});
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์ประวัติ'},201);
+  const path = `projects/${projectId}/audit`;
+  await anonymous.call('GET',path,undefined,401);
+  await member.call('GET',path,undefined,404);
+  await owner.call('PATCH',`projects/${projectId}/members`,{action:'add',userId:memberId});
+  await member.acceptCollaboration(projectId,'member');
+  assert.equal((await member.call('GET',path)).events[0].after.status,'accepted');
+
+  const invite = {scopeType:'project',scopeId:projectId,role:'advisor',identifier:guestAddress};
+  const firstInvite = await owner.call('POST','collaboration/invitations',invite);
+  assert.equal((await owner.call('POST','collaboration/invitations',invite)).id,firstInvite.id);
+  await guest.call('PATCH',`collaboration/invitations/${firstInvite.id}`,{action:'accept'});
+  await guest.call('PATCH',`collaboration/invitations/${firstInvite.id}`,{action:'accept'});
+  await guest.call('GET',path,undefined,404);
+  const create = (title:string,parentId?:string) => owner.call('POST','tasks',{
+    title,workspaceId,projectId,parentId,description:'private-description-marker',
+  },201);
+  const {id:work} = await create('งานหลัก'), {id:card} = await create('การ์ดเดิม',work);
+  const {id:subtask} = await create('งานย่อย',card);
+  const version = (await owner.state()).tasks.find(task=>task.id===card).version;
+  await owner.call('PATCH',`tasks/${card}`,{version,title:'การ์ดใหม่',description:'updated-private-marker'});
+  await owner.call('PATCH',`tasks/${card}`,{version,title:'stale-write-marker'},409);
+  const childVersion = (await owner.state()).tasks.find(task=>task.id===subtask).version;
+  await owner.call('DELETE',`tasks/${subtask}`,{version:childVersion});
+  const deleted = await owner.call('GET',`${path}?entity=subtask&action=delete`);
+  assert.equal(deleted.events[0].title,'งานย่อย');
+  assert.deepEqual(deleted.events[0].before,{deleted:false});
+  assert.deepEqual(deleted.events[0].after,{deleted:true,affectedCount:1});
+  const cards = await owner.call('GET',`${path}?entity=card&limit=1`);
+  assert.equal(cards.next,cards.events[0].id);
+  assert.deepEqual(cards.events[0].before,{title:'การ์ดเดิม'});
+  assert.deepEqual(cards.events[0].after,{title:'การ์ดใหม่',detailsEdited:true});
+  const previous = await owner.call('GET',`${path}?entity=card&limit=1&before=${cards.next}`);
+  assert.equal(previous.events[0].action,'create');
+  assert.equal(previous.next,null);
+  await owner.call('GET',`${path}?entity=project&before=${cards.next}`,undefined,400);
+  const audit = await owner.request('GET',path);
+  assert.equal(audit.headers.get('cache-control'),'no-store');
+  const report = await audit.json();
+  assert.equal(report.events.filter(event=>event.action==='invite' && event.after.role==='advisor').length,1);
+  assert.equal(report.events.filter(event=>event.action==='decision' && event.after.role==='advisor').length,1);
+  assert.doesNotMatch(JSON.stringify(report), /private-marker|private-description|private-guest|stale-write|actorId/);
+  await owner.call('PATCH',`projects/${projectId}/members`,{action:'remove',userId:memberId});
+  await member.call('GET',`${path}?before=${cards.next}`,undefined,404);
+  await owner.call('DELETE',`projects/${projectId}`);
+  assert.equal((await owner.call('GET',`${path}?entity=project&action=delete`)).events[0].title,'โปรเจกต์ประวัติ');
+  await member.call('GET',path,undefined,404);
+  await owner.call('DELETE',`workspaces/${workspaceId}`);
+  await owner.call('GET',path,undefined,404);
 });
 
 test('team consent, independent collaboration responsibilities, and scope are enforced through normal API routes', async t => {
@@ -361,6 +1107,43 @@ test('feedback accepts valid submissions from real accounts and has no member re
   await member.call('GET', 'feedback', undefined, 404);
 });
 
+test('feedback returns one reference for a retried submission and limits optional context to consented fields', async t => {
+  const client = await fixture(t);
+  const member = client(), other = client();
+  const {id:accountId} = await member.register('feedback-retry@example.test');
+  const {id:otherId} = await other.register('feedback-retry-other@example.test');
+  const input = {submissionId:'a'.repeat(32),category:'bug',subject:'แจ้งปัญหา',message:'ข้อความที่ผู้ส่งกรอก',contextConsent:true,context:{
+    page:'project',steps:'เปิด https://test.example/path?token=QA-QUERY#QA-FRAGMENT',
+    observed:'Cookie: sid=QA-COOKIE; key=QA-ANOTHER\naccess_token=QA-ACCESS',expected:'เห็นรายการงาน',
+    href:'/workspace/projects/QA-ID?secret=QA-SECRET',accountId:otherId,
+  }};
+  const requests = await Promise.all([member.request('POST','feedback',input),member.request('POST','feedback',input)]);
+  assert.deepEqual(requests.map(response=>response.status).sort(),[200,201]);
+  const [first,second] = await Promise.all(requests.map(response=>response.json()));
+  assert.match(first.id,/^[0-9a-f-]{36}$/);
+  assert.equal(second.id,first.id);
+  assert.deepEqual(await member.call('POST','feedback',input),first);
+  await member.call('POST','feedback',{...input,message:'เปลี่ยนรายละเอียด'},409);
+  const collection = rows(member.store,'feedback');
+  assert.equal(await collection.countDocuments({accountId}),1);
+  const stored = await collection.findOne({_id:first.id});
+  assert.equal(stored.message,input.message);
+  assert.equal(stored.category,'bug');
+  assert.deepEqual(stored.context,{page:'project',steps:'เปิด [ลิงก์]',observed:'[ปิดบัง]\n[ปิดบัง]',expected:'เห็นรายการงาน'});
+
+  const privateContext = {...input,contextConsent:false};
+  const optedOut = await other.call('POST','feedback',privateContext,201);
+  assert.notEqual(optedOut.id,first.id);
+  assert.equal((await collection.findOne({_id:optedOut.id})).context,undefined);
+  await other.call('POST','feedback',{...input,category:'unknown'},400);
+  const feature = await other.call('POST','feedback',{...input,submissionId:'b'.repeat(32),category:'feature'},201);
+  assert.equal((await collection.findOne({_id:feature.id})).context,undefined);
+  const unsafePage = await member.call('POST','feedback',{...input,submissionId:'c'.repeat(32),
+    context:{page:'/workspace/projects/QA-ID?secret=QA-SECRET',steps:'เปิด /workspace/projects/QA-ID?secret=QA-SECRET'}},201);
+  assert.deepEqual((await collection.findOne({_id:unsafePage.id})).context,{steps:'เปิด [ลิงก์]'});
+  await member.call('GET','feedback',undefined,404);
+});
+
 test('free creation and membership have separate account-wide limits, including concurrent requests', async t => {
   const createClient = await fixture(t);
   const free = createClient(), paid = createClient();
@@ -442,6 +1225,10 @@ test('free creation and membership have separate account-wide limits, including 
   assert.deepEqual(await projectQuota(free.store,freeId),{
     plan:'individual',createdProjects:3,projectLimit:10,joinedProjects:4,joinedLimit:null,paidUntil:activeUntil,
   });
+  const individualPreview = await free.call('GET',`workspaces/${freeSpace}/project-quota`);
+  assert.equal(individualPreview.plan,'individual');
+  assert.equal(individualPreview.createdProjects,3);
+  assert.equal(individualPreview.projectLimit,10);
 
   const expired = new Date(Date.now() - 1000).toISOString();
   await rows(paid.store,'users').updateOne({_id:paidId},{$set:{paidUntil:expired}});
@@ -457,10 +1244,16 @@ test('team members can create projects with their own quota and lose access when
   await owner.register('member-create-owner@example.test');
   const {id:memberId} = await member.register('member-create@example.test');
   const {id:team} = await owner.call('POST','workspaces',{name:'ทีม',type:'group'},201);
+  const quotaPath = `workspaces/${team}/project-quota`;
+  await createClient().call('GET',quotaPath,undefined,401);
+  await member.call('GET',quotaPath,undefined,404);
   const create = (name:string, expected = 201) => member.call('POST','projects',{workspaceId:team,name},expected);
   await create('ก่อนเข้าทีม',404);
   const {token} = await owner.call('POST',`workspaces/${team}/invites`,{});
   await member.call('POST','join',{token});
+  assert.deepEqual(await member.call('GET',quotaPath),{
+    workspaceName:'ทีม', plan:'free', createdProjects:0, projectLimit:3, lifetime:false,
+  });
   const {id} = await create('โปรเจกต์ที่สมาชิกสร้าง');
   const created = await rows(member.store,'projects').findOne({_id:id});
   assert.equal(created.workspaceId,team);
@@ -474,11 +1267,18 @@ test('team members can create projects with their own quota and lose access when
   await owner.call('PATCH',`projects/${id}`,{workflow:'normal'});
   await create('โปรเจกต์ที่สอง');
   await create('โปรเจกต์ที่สาม');
-  await create('โควตาบัญชีเต็ม',409);
+  assert.equal((await create('โควตาบัญชีเต็ม',409)).code,'project_creation_quota');
+  assert.equal((await member.call('GET',quotaPath)).createdProjects,3);
   assert.equal((await projectQuota(member.store,memberId)).createdProjects,3);
   await owner.call('POST',`workspaces/${team}/remove-member`,{userId:memberId});
+  await member.call('GET',quotaPath,undefined,404);
   await create('หลังถูกนำออก',404);
   assert.ok((await owner.state()).projects.some(project => project.id === id));
+
+  const {id:company} = await owner.call('POST','workspaces',{name:'องค์กร',type:'organization'},201);
+  await rows(owner.store,'members').insertOne({_id:'fixture-org-member',workspaceId:company,userId:memberId,role:'member'});
+  await member.call('GET',`workspaces/${company}/project-quota`,undefined,403);
+  await member.call('POST','projects',{workspaceId:company,name:'ไม่มีสิทธิ์สร้างในองค์กร'},403);
 });
 
 test('project creation invites selected workspace assignees and enrolls them after consent', async t => {
@@ -769,6 +1569,9 @@ test('team quota is per subscribed workspace and blocks moves that exceed either
   const {id:lastProject} = await member.call('POST','projects',{workspaceId:team,name:'โปรเจกต์ที่ 50'},201);
   const teamQuota = () => teamProjectQuota(owner.store,{_id:team,paidUntil});
   assert.deepEqual(await teamQuota(),{createdProjects:50,projectLimit:50,paidUntil,lifetime:false});
+  assert.deepEqual(await member.call('GET',`workspaces/${team}/project-quota`),{
+    workspaceName:'ทีมแบบชำระเงิน',plan:'team',createdProjects:50,projectLimit:50,lifetime:false,
+  });
   await create(team,'โปรเจกต์ที่ 51',409);
   await member.call('POST','projects',{workspaceId:team,name:'เกินโควตาทีม'},409);
   assert.equal((await projectQuota(member.store,memberId)).createdProjects,3);
@@ -793,6 +1596,9 @@ test('team quota is per subscribed workspace and blocks moves that exceed either
   assert.equal((await projectQuota(member.store,memberId)).createdProjects,4);
   await create(team,'หลังทีมหมดอายุ',409);
   await workspaces.updateOne({_id:team},{$set:{teamProLifetime:true}});
+  assert.deepEqual(await owner.call('GET',`workspaces/${team}/project-quota`),{
+    workspaceName:'ทีมแบบชำระเงิน',plan:'team',createdProjects:50,projectLimit:50,lifetime:true,
+  });
   assert.equal((await projectQuota(owner.store,ownerId)).createdProjects,2);
   assert.equal((await projectQuota(member.store,memberId)).createdProjects,3);
   await create(team,'เต็มโควตาทีม Pro ถาวร',409);
@@ -1210,6 +2016,12 @@ test('workspace route helpers map each section and project to its own path', () 
   assert.deepEqual(parseWorkspaceRoute('/workspace/projects/proj-123'),{page:'project',projectId:'proj-123'});
   assert.equal(parseWorkspaceRoute('/workspace/unknown'),null);
   assert.equal(parseWorkspaceRoute('/workspace/projects/'),null);
+  const url = (path:string) => new URL(path,'http://localhost');
+  assert.equal(readTaskLink(url('/workspace/tasks?task=task-42')),'task-42');
+  assert.equal(readTaskLink(url('/workspace/projects/proj-123?task=task-42')),'task-42');
+  assert.equal(readTaskLink(url('/workspace/shared/projects/proj-123?task=task-42')),'task-42');
+  assert.equal(readTaskLink(url('/guide?task=task-42')),null);
+  assert.equal(readTaskLink(url('/workspace/tasks?task=%2Fbad')),null);
 });
 
 test('signed-in real accounts redirect from / and /register to /workspace while guests and demo visitors stay', async t => {
@@ -1648,6 +2460,99 @@ test('subtasks can move directly to any board column without a workflow decision
   assert.deepEqual(card.assigneeIds,[userId]);
 });
 
+test('board state matches project membership requirements for moving cards across columns', async t => {
+  const newClient = await fixture(t);
+  const owner = newClient(), creator = newClient(), member = newClient();
+  const {id:ownerId} = await owner.register('board-state-owner@example.test');
+  const {id:creatorId} = await creator.register('board-state-creator@example.test');
+  const {id:memberId} = await member.register('board-state-member@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{ name:'ทีมทดสอบสิทธิ์บอร์ด',type:'group' },201);
+  const {token} = await owner.call('POST','workspaces/'+workspaceId+'/invites');
+  await creator.call('POST','join',{token});
+  await member.call('POST','join',{token});
+  const {id:projectId} = await creator.call('POST','projects',{workspaceId,name:'โปรเจกต์ของสมาชิกทีม'},201);
+  const {id:parentId} = await creator.call('POST','tasks',{workspaceId,projectId,title:'งานหลัก'},201);
+  const {id:cardId} = await creator.call('POST','tasks',{workspaceId,parentId,title:'งานย่อย',assigneeIds:[creatorId]},201);
+  const mainBoard = 'tasks/'+parentId+'/board-status';
+  const board = 'tasks/'+parentId+'/board';
+  const read = async (client:typeof owner,id = cardId) => (await client.call('GET',`state?projectId=${projectId}&view=summary`)).tasks.find(task=>task.id===id);
+  const place = {action:'place',taskId:cardId,sourceColumnId:'todo',columnId:'doing'};
+  const assignment = (await read(owner)).assigneeIds;
+  assert.deepEqual(assignment,[creatorId]);
+  assert.equal((await read(owner)).boardMoveBlockedByMembership,true);
+  assert.equal((await read(owner,parentId)).boardMoveBlockedByMembership,true);
+  assert.equal(Boolean((await read(creator)).boardMoveBlockedByMembership),false);
+  await owner.call('PATCH',mainBoard,{status:'doing',version:(await read(owner,parentId)).version,confirmResponsibility:true},403);
+  await owner.call('PATCH',board,{...place,confirmResponsibility:true},403);
+  await owner.call('PATCH',board,{action:'move',taskIds:[cardId],sourceColumnId:'todo',columnId:'doing',confirmResponsibility:true},403);
+  await owner.call('PATCH',board,{...place,columnId:'todo'});
+  assert.deepEqual((await read(owner)).assigneeIds,assignment);
+
+  await creator.call('PATCH','projects/'+projectId+'/members',{action:'add',userId:memberId});
+  await member.acceptCollaboration(projectId,'member');
+  assert.equal((await read(member)).canChangeStatus,true);
+  assert.equal(Boolean((await read(member)).boardMoveBlockedByMembership),false);
+  await member.call('PATCH',board,place,409);
+  await member.call('PATCH',board,{...place,confirmResponsibility:true});
+  assert.equal((await read(member)).status,'doing');
+  assert.deepEqual(new Set((await read(member)).assigneeIds),new Set([creatorId,memberId]));
+  assert.ok(!(await read(owner)).assigneeIds.includes(ownerId));
+});
+
+test('board move receipts recover the original command without duplicating writes or attributing another member’s move', async t => {
+  const newClient = await fixture(t);
+  const owner = newClient(), member = newClient(), outsider = newClient();
+  const {id:ownerId} = await owner.register('move-receipt-owner@example.test');
+  const {id:memberId} = await member.register('move-receipt-member@example.test');
+  await outsider.register('move-receipt-outsider@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมทดสอบผลการย้าย'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  await member.call('POST','join',{token});
+  const {id:parentId} = await owner.call('POST','tasks',{workspaceId,title:'งานหลัก'},201);
+  const create = (title:string) => owner.call('POST','tasks',{workspaceId,parentId,title,assigneeIds:[ownerId]},201);
+  const [{id:firstId},{id:secondId},{id:thirdId}] = [await create('งานหนึ่ง'),await create('งานสอง'),await create('งานสาม')];
+  const board = `tasks/${parentId}/board`;
+  const receipt = (taskId:string,moveId:string) => `tasks/${taskId}/board-move?moveId=${moveId}`;
+  const cards = async () => (await owner.state()).tasks;
+  const move = {action:'move',taskIds:[firstId,secondId],sourceColumnId:'todo',columnId:'doing',confirmResponsibility:true,moveId:'a'.repeat(32)};
+  const bulkReceipt = receipt(parentId,move.moveId);
+  assert.deepEqual(await member.call('GET',bulkReceipt),{saved:false});
+  await Promise.all([member.call('PATCH',board,move),member.call('PATCH',board,move)]);
+  assert.deepEqual(await member.call('GET',bulkReceipt),{saved:true});
+  assert.deepEqual(await owner.call('GET',bulkReceipt),{saved:false});
+  await outsider.call('GET',bulkReceipt,undefined,404);
+  await member.call('PATCH',board,{...move,columnId:'done'},409);
+  for (const id of move.taskIds) {
+    const task = (await cards()).find(task=>task.id === id);
+    assert.equal(task.status,'doing');
+    assert.deepEqual(new Set(task.assigneeIds),new Set([ownerId,memberId]));
+    const {history} = await owner.call('GET','tasks/'+id);
+    assert.equal(history.filter(row=>row.body.startsWith('ย้ายไปคอลัมน์')).length,1);
+  }
+
+  const place = {action:'place',taskId:thirdId,sourceColumnId:'todo',columnId:'done',confirmResponsibility:true,moveId:'b'.repeat(32)};
+  await owner.call('PATCH',board,place);
+  await member.call('PATCH',board,place,409);
+  assert.deepEqual(await member.call('GET',receipt(parentId,place.moveId)),{saved:false});
+  await owner.call('PATCH',board,{action:'place',taskId:thirdId,sourceColumnId:'done',columnId:'todo'});
+  await member.call('PATCH',board,place);
+  await member.call('PATCH',board,place);
+  assert.deepEqual(await member.call('GET',receipt(parentId,place.moveId)),{saved:true});
+
+  const root = (await cards()).find(task=>task.id === parentId);
+  const changeStatus = {status:'doing',version:root.version,confirmResponsibility:true,moveId:'c'.repeat(32)};
+  await member.call('PATCH',`tasks/${parentId}/board-status`,changeStatus);
+  await member.call('PATCH',`tasks/${parentId}/board-status`,changeStatus);
+  assert.deepEqual(await member.call('GET',receipt(parentId,changeStatus.moveId)),{saved:true});
+  assert.equal((await cards()).find(task=>task.id === parentId).version,root.version+1);
+
+  await member.call('POST',`workspaces/${workspaceId}/leave`,{});
+  await member.call('GET',bulkReceipt,undefined,404);
+  await member.call('PATCH',board,move,404);
+  await owner.call('DELETE',`workspaces/${workspaceId}`);
+  assert.equal(await rows(owner.store,'board_move_receipts').countDocuments({taskId:parentId}),0);
+});
+
 test('board moves add the signed-in mover once and preserve existing assignees', async t => {
   const newClient = await fixture(t);
   const owner = newClient(), member = newClient();
@@ -1699,6 +2604,54 @@ test('demo visitors are isolated and account preferences survive a fresh login',
   await second.call('POST','login',{email:'THEME@example.test',password:'test-pass-1234'});
   assert.equal((await second.state()).user.mode,'dark');
   assert.equal((await second.state()).user.accent,'green');
+});
+
+test('inline task edits preserve concurrent changes, including description formatting and paired dates', async t => {
+  const makeClient = await fixture(t);
+  const owner = makeClient(), editor = makeClient();
+  await owner.register('field-owner@example.test');
+  await editor.register('field-editor@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{name:'ทีมทดสอบแก้งานพร้อมกัน',type:'group'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`,{});
+  await editor.call('POST','join',{token});
+  const {id} = await editor.call('POST','tasks',{workspaceId,title:'ชื่อเดิม',description:'ข้อความเดิม',startDate:'2030-07-01',dueDate:'2030-07-10'},201);
+  const path = `tasks/${id}`;
+  const details = () => owner.call('GET',path);
+  const initial = await details();
+  await Promise.all([
+    editor.call('PATCH',path,{version:initial.version,title:'ชื่อเพื่อน',expectedField:{field:'title',value:'ชื่อเดิม'}}),
+    owner.call('PATCH',path,{version:initial.version,priority:'high',expectedField:{field:'priority',value:'normal'}}),
+  ]);
+  const differentFields = (await owner.state()).tasks.find(task => task.id === id);
+  assert.equal(differentFields.title,'ชื่อเพื่อน');
+  assert.equal(differentFields.priority,'high');
+  const title = {version:initial.version,title:'ชื่อของฉัน',expectedField:{field:'title',value:'ชื่อเดิม'}};
+  const conflict = await owner.call('PATCH',path,title,409);
+  assert.equal(conflict.code,'task_field_conflict');
+  await owner.call('PATCH',path,{...title,version:differentFields.version,expectedField:{field:'title',value:'ชื่อเพื่อน'}});
+  const accepted = await details();
+  await owner.call('PATCH',path,{...title,version:differentFields.version,expectedField:{field:'title',value:'ชื่อเพื่อน'}});
+  assert.equal((await details()).version,accepted.version);
+  assert.equal((await details()).history.length,accepted.history.length);
+  await owner.call('PATCH',path,{...title,status:'doing'},400);
+  await owner.call('PATCH',path,{version:initial.version,blocked:true},409);
+
+  await editor.call('PATCH',path,{version:accepted.version,descriptionHtml:'<p><strong>ข้อความเดิม</strong></p>'});
+  const formatting = await owner.call('PATCH',path,{version:accepted.version,description:'เขียนจากร่างเดิม',
+    expectedField:{field:'description',value:initial.descriptionRevision}},409);
+  assert.equal(formatting.code,'task_field_conflict');
+  const formatted = await details();
+  assert.equal(formatted.description,'ข้อความเดิม');
+  assert.match(formatted.descriptionHtml,/<strong>ข้อความเดิม<\/strong>/u);
+  assert.notEqual(formatted.descriptionRevision,initial.descriptionRevision);
+
+  await editor.call('PATCH',path,{version:formatted.version,dueDate:'2030-07-06'});
+  const range = await owner.call('PATCH',path,{version:formatted.version,startDate:'2030-07-08',
+    expectedField:{field:'startDate',value:'2030-07-01'}},409);
+  assert.equal(range.code,'task_field_conflict');
+  const latest = (await owner.state()).tasks.find(task => task.id === id);
+  assert.equal(latest.startDate,'2030-07-01');
+  assert.equal(latest.dueDate,'2030-07-06');
 });
 
 test('field undo compares current versions, preserves other fields, and records the source event', async t => {
@@ -1936,7 +2889,7 @@ test('the notification inbox tracks task activity, read state, and preferences p
   assert.deepEqual([reply.kind,reply.commentId],['reply',responseId]);
   assert.ok(!(await inbox()).items.some(item => item.commentId === responseId));
   await update({preference:'comments',enabled:false});
-  assert.deepEqual((await inbox()).preferences,{due:true,assignments:true,comments:false,changes:true});
+  assert.deepEqual((await inbox()).preferences,{due:true,assignments:true,comments:false,changes:true,publication:true});
   const muted = await owner.call('POST',path+'/comments',{body:'ระหว่างปิดการแจ้งเตือน'},201);
   await update({preference:'comments',enabled:true});
   assert.ok(!(await inbox()).items.some(item => item.commentId === muted.id));

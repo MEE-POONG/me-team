@@ -1,6 +1,8 @@
 import type { Plan, Status } from '../shared/workflow';
 import type { Theme } from '../shared/theme';
 import type { ProfileDetail, ProfileDisplay } from '../shared/profile';
+import type { ExecutionMode, TaskDependency } from '../shared/project-sequence';
+import type { PublicationStatus } from '../shared/project-publication';
 
 export interface Person {
   id: string; name: string; imageUrl?: string; bio?: string;
@@ -18,9 +20,13 @@ export interface Workspace {
 }
 export interface Project extends Plan {
   id: string; workspaceId: string; name: string; color: string; imageUrl?: string;
+  description?: string; repositoryUrls?: string[];
   creatorId?: string; memberIds: string[]; managerIds?: string[]; assigneeIds: string[]; guestAssigneeIds?: string[];
   canShare?: boolean; canManage?: boolean; canManageManagers?: boolean; canInvite?: boolean; canCreateTask?: boolean;
   creatorResponsibilityWithdrawn?: boolean; canWithdrawResponsibility?: boolean; canCreateAsAdvisor?: boolean;
+  executionMode?: ExecutionMode;
+  publicationStatus?: PublicationStatus;
+  publicationRevisionPending?: boolean;
 }
 export type SharedProject = Pick<Project, 'id' | 'name' | 'color' | 'imageUrl'> & { responsible?: boolean; advisor?: boolean };
 export interface Task extends Plan {
@@ -31,7 +37,11 @@ export interface Task extends Plan {
   assigneeIds: string[]; guestAssigneeIds?: string[]; canEdit: boolean; canDelete: boolean; canApprove: boolean;
   canShare: boolean; shared?: boolean;
   canEditAsAdvisor?: boolean;
+  dependencyIds?: string[]; waitingFor?: TaskDependency[];
+  workAccessRootId?: string; workMemberIds?: string[];
+  canManageWorkAccess?: boolean; canCreateSubtasks?: boolean; canManageBoardCards?: boolean;
   canInvite?: boolean; canManageStructure?: boolean; canChangeStatus?: boolean;
+  boardMoveBlockedByMembership?: boolean;
   canEditWorkflow: boolean; commentCount: number; imageUrl?: string;
   board?: import('../shared/task-board').TaskBoard;
   boardPlacement?: import('../shared/task-board').BoardPlacement;
@@ -49,6 +59,9 @@ export interface AppState {
 export interface TaskContext {
   getState: () => AppState; getWorkspaceId: () => string; refresh: () => Promise<void>; notify: (message:string) => void;
   onCollaborationChange?: () => void;
+  onTaskOpen: (id:string) => void;
+  onTaskDismiss: (id:string) => void;
+  onWorkAccess: (id:string,restoreFocus:()=>void) => void;
 }
 export interface Reminder {
   taskId:string; workspaceId:string; workspaceName:string; title:string; dueDate:string;

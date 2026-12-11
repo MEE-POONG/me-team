@@ -7,6 +7,28 @@ export const billingPlans = {
 
 export type CheckoutPlan = 'individual' | 'team';
 export type AccountBillingPlan = 'free' | 'individual' | 'legacy_plus';
+export type BillingPlan = keyof typeof billingPlans;
+
+export const projectCreationQuotaCode = 'project_creation_quota';
+
+export type ProjectCreationQuota = {
+  workspaceName: string;
+  plan: BillingPlan;
+  createdProjects: number;
+  projectLimit: number | null;
+  lifetime: boolean;
+};
+
+export function creationLimitText(plan: BillingPlan) {
+  const { projectLimit, excludesCompleted } = billingPlans[plan];
+  if (projectLimit === null) return 'สร้างโปรเจกต์ได้ไม่จำกัด';
+  return `สร้างได้ ${projectLimit} โปรเจกต์${plan === 'team' ? 'ต่อพื้นที่ทีม' : ''}${excludesCompleted ? ' ไม่นับโปรเจกต์ที่เสร็จ 100%' : ''}`;
+}
+
+export function joinedLimitText(plan: AccountBillingPlan) {
+  const { joinedLimit } = billingPlans[plan];
+  return `เข้าร่วมโปรเจกต์ของผู้อื่นได้${joinedLimit === null ? 'ไม่จำกัด' : ` ${joinedLimit} โปรเจกต์`}`;
+}
 
 export type BillingStatus = {
   plan: AccountBillingPlan;

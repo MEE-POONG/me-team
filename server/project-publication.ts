@@ -1,0 +1,204 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { publicProjectPath, publicationDecisions, type PublicationDraft, type PublicationPreview, type PublicationStatus,
+  type PublicationSubmission, type PublicationView, type PublicProject } from '../shared/project-publication.ts';
+import { statusOrder, type Status } from '../shared/workflow.ts';
+import type { AuditAction } from '../shared/project-audit.ts';
+import { rows, type Store } from './mongo.ts';
+import { recordProjectAudit } from './project-audit.ts';
+import { publicationNotificationDetails, recordPublicationNotification } from './publication-notifications.ts';
+import { publicDonateTarget, type StoredProjectDonate } from './project-donate.ts';
+import { updateProjectActivity } from './project-activity.ts';
+import { ApiError, choice, idField, noAccess, stringField } from './task-validation.ts';
+
+type PublishedTask = {id:string; title:string; status?:Status};
+type Snapshot = {title:string; summary:string; tasks:PublishedTask[]};
+type Submission = {revision:string; draft:PublicationDraft; snapshot:Snapshot; submittedAt:string; requestedBy?:string; decisionAt?:string; reason?:string};
+type RevisionRequest = Submission & {status:'pending' | 'rejected'};
+type Publication = Submission & {key:string; status:PublicationStatus; revisionRequest?:RevisionRequest};
+type Project = {_id:string; workspaceId:string; name:string; creatorId?:string; memberIds?:string[]; publication?:Publication; donation?:StoredProjectDonate};
+type TeamProject = {project:Project; actorId:string; canDecide:boolean; canSubmit:boolean};
+type Actor = {id:string; demo:boolean};
+const options = (store:Store) => ({session:store.session});
+const projectRows = (store:Store) => store.db.collection<Project>('projects');
+
+async function teamProject(store:Store, actor:Actor, id:string, lock = false):Promise<TeamProject> {
+  if (actor.demo) throw noAccess();
+  const project = await projectRows(store).findOne({_id:id,demoSeed:{$ne:true}},
+    {...options(store),projection:{name:1,workspaceId:1,memberIds:1,publication:1}});
+  if (!project) throw noAccess();
+  const workspaceId = project.workspaceId;
+  const team = await rows(store,'workspaces').findOne({_id:workspaceId,type:'group'},options(store));
+  const member = team && await rows(store,'members').findOne({workspaceId,userId:actor.id},options(store));
+  if (!member) throw noAccess();
+  if (lock) await rows(store,'workspaces').updateOne({_id:workspaceId},{$inc:{mutationVersion:1}},options(store));
+  const canDecide = member.role === 'owner';
+  return {project,actorId:actor.id,canDecide,canSubmit:canDecide || project.memberIds?.includes(actor.id) === true};
+}
+
+async function publicationRequester(store:Store, project:Project, submission:Submission) {
+  if (submission.requestedBy) return submission.requestedBy;
+  const event = await rows(store,'project_audit').findOne({projectId:project._id,workspaceId:project.workspaceId,entity:'sharing',
+    action:{$in:['publish-request','publish-revision-request']},
+    createdAt:{$gte:submission.submittedAt,...(submission.decisionAt ? {$lte:submission.decisionAt} : {})},
+  },{...options(store),sort:{seq:1},projection:{actorId:1}});
+  return typeof event?.actorId === 'string' ? event.actorId : undefined;
+}
+
+function publicationDraft(input:Record<string,unknown>):PublicationDraft {
+  if (typeof input.includeStatus !== 'boolean' || !Array.isArray(input.taskIds)) throw new ApiError(400,'เลือกข้อมูลที่จะเผยแพร่ให้ครบถ้วน');
+  return {
+    title:stringField(input.title,'ชื่อที่จะแสดง',100,true), summary:stringField(input.summary,'คำอธิบายสาธารณะ',4000),
+    includeStatus:input.includeStatus, taskIds:[...new Set(input.taskIds.map(idField))],
+  };
+}
+
+function currentTasks(store:Store,project:Project,taskIds:string[], fields:Record<string,1>) {
+  return rows(store,'tasks').find({_id:{$in:taskIds},projectId:project._id,workspaceId:project.workspaceId,deletedBatch:null,workAccessRootId:{$exists:false}},
+    {...options(store),projection:fields}).toArray();
+}
+
+async function snapshotDraft(store:Store, project:Project, draft:PublicationDraft):Promise<Snapshot> {
+  const items = draft.taskIds.length ? await currentTasks(store,project,draft.taskIds,{title:1,status:1}) : [];
+  if (items.length !== draft.taskIds.length) throw new ApiError(409,'งานที่เลือกบางรายการจำกัดสิทธิ์ ย้าย หรือลบแล้ว กรุณาเลือกและดูตัวอย่างอีกครั้ง');
+  const byId = new Map(items.map(task=>[task._id,task]));
+  return {title:draft.title,summary:draft.summary,tasks:draft.taskIds.map(id=>{
+    const task = byId.get(id);
+    return {id,title:task.title,...(draft.includeStatus && statusOrder.includes(task.status) ? {status:task.status} : {})};
+  })};
+}
+
+function publicContent(snapshot:Snapshot, available?:Set<string>):PublicProject {
+  return {title:snapshot.title,summary:snapshot.summary,tasks:snapshot.tasks.filter(task=>!available || available.has(task.id))
+    .map(task=>({title:task.title,...(task.status ? {status:task.status} : {})}))};
+}
+
+function previewRevision(snapshot:Snapshot) {
+  return createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
+}
+
+async function view(store:Store, {project,actorId,canDecide,canSubmit}:TeamProject):Promise<PublicationView> {
+  const publication = project.publication;
+  if (!publication) return {canDecide,canSubmit,publication:null};
+  const {status,key,revisionRequest} = publication;
+  const ids = [...new Set([...publication.draft.taskIds,...(revisionRequest?.draft.taskIds ?? [])])];
+  const available = new Set(ids.length ? (await currentTasks(store,project,ids,{_id:1})).map(task=>task._id) : []);
+  async function submission(item:Submission, published = false):Promise<PublicationSubmission> {
+    const {revision,draft,snapshot,submittedAt,decisionAt,reason} = item;
+    const canRead = canDecide || canSubmit && await publicationRequester(store,project,item) === actorId;
+    const meta = {revision,submittedAt,decisionAt,...(canRead ? {reason} : {})};
+    if (!canRead && !published) return meta;
+    const taskIds = draft.taskIds.filter(id=>available.has(id));
+    const unavailableTaskCount = draft.taskIds.length - taskIds.length;
+    return {...meta,...(canSubmit ? {draft:{...draft,taskIds}} : {}),content:publicContent(snapshot,available),
+      ...(unavailableTaskCount ? {unavailableTaskCount} : {})};
+  }
+  return {canDecide,canSubmit,publication:{...await submission(publication,status === 'published'),status,
+    ...(revisionRequest ? {revisionRequest:{...await submission(revisionRequest),status:revisionRequest.status}} : {}),
+    ...(status === 'published' ? {path:publicProjectPath(key)} : {})}};
+}
+
+export async function getProjectPublication(store:Store, actor:Actor, id:string, notificationId?:string) {
+  const scope = await teamProject(store,actor,id);
+  if (!notificationId) return view(store,scope);
+  if (!scope.canSubmit) throw noAccess();
+  const context = await publicationNotificationDetails(store,{projectId:id,workspaceId:scope.project.workspaceId},actor.id,scope.canDecide,notificationId);
+  const result = await view(store,scope);
+  if (context.kind !== 'publication-request') return {...result,notice:{kind:context.kind,reason:context.reason}};
+  const current = scope.project.publication;
+  const pending = current?.status === 'pending' ? current : current?.revisionRequest;
+  return {...result,notice:{kind:context.kind,awaitingReview:pending?.status === 'pending' && pending.revision === context.requestRevision}};
+}
+
+export async function previewProjectPublication(store:Store, actor:Actor, id:string, input:Record<string,unknown>):Promise<PublicationPreview> {
+  const {project,canSubmit} = await teamProject(store,actor,id);
+  if (!canSubmit) throw noAccess();
+  const snapshot = await snapshotDraft(store,project,publicationDraft(input));
+  return {content:publicContent(snapshot),revision:previewRevision(snapshot)};
+}
+
+export async function requestProjectPublication(store:Store, actor:Actor, id:string, input:Record<string,unknown>) {
+  const scope = await teamProject(store,actor,id,true);
+  if (!scope.canSubmit) throw noAccess();
+  const {project} = scope;
+  const current = project.publication;
+  if (current?.status === 'pending' || current?.revisionRequest?.status === 'pending') {
+    throw new ApiError(409,'โปรเจกต์มีคำขอที่กำลังรออนุมัติอยู่แล้ว');
+  }
+  const editing = current?.status === 'published';
+  const baseRevision = current?.revisionRequest?.revision ?? current?.revision;
+  if (input.baseRevision !== baseRevision) {
+    throw new ApiError(409,'สถานะการเผยแพร่เปลี่ยนแล้ว กรุณาโหลดสถานะล่าสุด');
+  }
+  const draft = publicationDraft(input);
+  const snapshot = await snapshotDraft(store,project,draft);
+  if (input.previewRevision !== previewRevision(snapshot)) throw new ApiError(409,'ข้อมูลเปลี่ยนไป กรุณาดูตัวอย่างอีกครั้งก่อนส่งคำขอ');
+  const request:RevisionRequest = {status:'pending',revision:randomUUID(),draft,snapshot,submittedAt:new Date().toISOString(),requestedBy:actor.id};
+  const publication:Publication = editing ? {...current,revisionRequest:request} : {...request,key:randomUUID()};
+  await projectRows(store).updateOne({_id:id},{$set:{publication}},options(store));
+  await recordProjectAudit(store,{projectId:id,workspaceId:project.workspaceId,actorId:actor.id,entity:'sharing',entityId:id,
+    action:editing ? 'publish-revision-request' : 'publish-request',title:project.name,
+    before:editing ? {publicationRevisionStatus:current.revisionRequest?.status ?? null} : {publicationStatus:current?.status ?? null},
+    after:{[editing ? 'publicationRevisionStatus' : 'publicationStatus']:'pending',selectedCount:draft.taskIds.length}});
+  await recordPublicationNotification(store,{projectId:id,workspaceId:project.workspaceId,kind:'publication-request',requestRevision:request.revision});
+  await updateProjectActivity(store,id);
+  return view(store,{...scope,project:{...project,publication}});
+}
+
+export async function decideProjectPublication(store:Store, actor:Actor, id:string, input:Record<string,unknown>) {
+  const scope = await teamProject(store,actor,id,true);
+  if (!scope.canDecide) throw new ApiError(403,'เฉพาะเจ้าของทีมเท่านั้นที่ตัดสินคำขอเผยแพร่ได้');
+  const {project} = scope;
+  const current = project.publication;
+  const action = choice(input.action,publicationDecisions);
+  const reason = stringField(input.reason,'เหตุผล',500,true);
+  const editing = action !== 'revoke' && current?.status === 'published';
+  const reviewed = editing ? current.revisionRequest : current;
+  if (!current || !reviewed || reviewed.revision !== input.revision || reviewed.status !== (action === 'revoke' ? 'published' : 'pending')) {
+    throw new ApiError(409,'สถานะคำขอเปลี่ยนแล้ว กรุณาโหลดข้อมูลล่าสุด');
+  }
+  if (action === 'approve') {
+    const latest = await snapshotDraft(store,project,reviewed.draft);
+    if (previewRevision(latest) !== previewRevision(reviewed.snapshot)) {
+      throw new ApiError(409,'ข้อมูลที่เลือกเปลี่ยนแล้ว กรุณาปฏิเสธคำขอนี้และให้สมาชิกส่งตัวอย่างล่าสุด');
+    }
+  }
+  const status:PublicationStatus = action === 'approve' ? 'published' : action === 'reject' ? 'rejected' : 'revoked';
+  const {revisionRequest, ...published} = current;
+  const cancelledRevision = action === 'revoke' && revisionRequest?.status === 'pending' ? revisionRequest : undefined;
+  // The public key belongs to the publication. Approval replaces its content in the same write.
+  const requestedBy = await publicationRequester(store,project,reviewed);
+  const decision = {revision:randomUUID(),reason,decisionAt:new Date().toISOString(),...(requestedBy ? {requestedBy} : {})};
+  const publication:Publication = editing && action === 'reject'
+    ? {...published,revisionRequest:{...reviewed,...decision,status:'rejected'}}
+    : {...published,draft:reviewed.draft,snapshot:reviewed.snapshot,submittedAt:reviewed.submittedAt,...decision,status};
+  await projectRows(store).updateOne({_id:id},{$set:{publication}},options(store));
+  const auditAction:AuditAction = action === 'approve' ? (editing ? 'publish-revision-approve' : 'publish-approve')
+    : action === 'reject' ? (editing ? 'publish-revision-reject' : 'publish-reject') : 'publish-revoke';
+  const revisionStatus = editing || Boolean(cancelledRevision);
+  const auditId = await recordProjectAudit(store,{projectId:id,workspaceId:project.workspaceId,actorId:actor.id,entity:'sharing',entityId:id,action:auditAction,
+    privateRecipientId:requestedBy,
+    title:project.name,before:{publicationStatus:current.status,...(revisionStatus ? {publicationRevisionStatus:revisionRequest?.status ?? null} : {})},
+    after:{publicationStatus:publication.status,...(revisionStatus ? {publicationRevisionStatus:editing ? status : 'revoked'} : {}),reason}});
+  if (action !== 'revoke') await recordPublicationNotification(store,{projectId:id,workspaceId:project.workspaceId,
+    kind:action === 'approve' ? 'publication-approved' : 'publication-rejected',requestRevision:reviewed.revision,auditId},requestedBy);
+  else if (cancelledRevision) {
+    const revisionRequester = await publicationRequester(store,project,cancelledRevision);
+    await recordPublicationNotification(store,{projectId:id,workspaceId:project.workspaceId,
+      kind:'publication-cancelled',requestRevision:cancelledRevision.revision,auditId},revisionRequester);
+  }
+  await updateProjectActivity(store,id);
+  return view(store,{...scope,project:{...project,publication}});
+}
+
+export async function readPublicProject(store:Store, key:string):Promise<PublicProject | null> {
+  const project = await projectRows(store).findOne({'publication.key':key,'publication.status':'published'},
+    {...options(store),projection:{workspaceId:1,creatorId:1,donation:1,'publication.snapshot':1}});
+  if (!project) return null;
+  const team = await rows(store,'workspaces').findOne({_id:project.workspaceId,type:'group'},
+    {...options(store),projection:{_id:1}});
+  if (!team) return null;
+  const snapshot = project.publication.snapshot;
+  const items = snapshot.tasks.length ? await currentTasks(store,project,snapshot.tasks.map(task=>task.id),{_id:1}) : [];
+  const donate = publicDonateTarget(project);
+  return {...publicContent(snapshot,new Set(items.map(item=>item._id))),...(donate ? {donate} : {})};
+}

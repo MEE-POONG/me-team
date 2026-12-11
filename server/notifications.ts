@@ -2,11 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { activityPreference, defaultNotificationPreferences, notificationPreferences, notificationRetentionSeconds } from '../shared/notifications.ts';
 import type { ActivityNotification, NotificationFeed, TaskActivity } from '../shared/notifications.ts';
 import { rows, type Store } from './mongo.ts';
+import { readWorkRoles } from './work-visibility.ts';
 import { dueNotificationId, getReminders, setReminderReads } from './reminders.ts';
 import { taskShareRoles } from './task-shares.ts';
 import { projectShareScopes } from './project-share-access.ts';
 import { ApiError } from './task-validation.ts';
 import { collaborationGrantScopes } from './collaboration-access.ts';
+import { visiblePublicationNotifications } from './publication-notifications.ts';
 
 type StoredActivity = TaskActivity & {
   _id: string; taskId: string; actorId: string; createdAt: Date; alreadyRead: boolean;
@@ -42,9 +44,11 @@ async function visibleActivity(store: Store, userId: string, kinds: TaskActivity
     _id: { $in: workspaceIds },
   }, { ...options, projection: { name: 1 } }).toArray();
   const workspaceNames = new Map(workspaces.map(workspace => [workspace._id, workspace.name]));
-  const tasks = await rows(store, 'tasks').find({
+  const candidates = await rows(store, 'tasks').find({
     _id: { $in: [...new Set(activity.map(item => item.taskId))] }, deletedBatch: null,
-  }, { ...options, projection: { title: 1, workspaceId: 1, projectId: 1 } }).toArray();
+  }, { ...options, projection: { title: 1, workspaceId: 1, projectId: 1, workAccessRootId:1 } }).toArray();
+  const {visible:canRead} = await readWorkRoles(store,userId,candidates);
+  const tasks = candidates.filter(canRead);
   const shareRoles = tasks.some(task => !workspaceNames.has(task.workspaceId))
     ? await taskShareRoles(store, userId, workspaceIds) : new Map();
   const projectScopes = tasks.some(task => task.projectId && !workspaceNames.has(task.workspaceId) && !shareRoles.has(task._id))
@@ -88,12 +92,14 @@ async function notificationSnapshot(store: Store, userId: string) {
   }
   const kinds = (Object.keys(activityPreference) as TaskActivity['kind'][]).filter(kind => preferences[activityPreference[kind]]);
   const activity = await visibleActivity(store, userId, kinds);
+  const publication = preferences.publication ? await visiblePublicationNotifications(store,userId) : [];
   const dueItems = due.items.map(item => ({
     id: dueNotificationId(item), taskId: item.taskId, title: item.title, workspaceName: item.workspaceName,
     kind: item.kind, dueDate: item.dueDate, alreadyRead: item.alreadyRead,
   }));
-  const feed: NotificationFeed = { preferences, items: [...dueItems, ...activity] };
-  return { feed, dueItems: due.items, activity };
+  const recent = [...activity,...publication].sort((a,b)=>b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+  const feed: NotificationFeed = { preferences, items: [...dueItems, ...recent] };
+  return { feed, dueItems: due.items, activity, publication };
 }
 
 export async function getNotifications(store: Store, userId: string) {
@@ -114,13 +120,17 @@ export async function updateNotifications(store: Store, userId: string, body: Re
     throw new ApiError(400, 'ข้อมูลการแจ้งเตือนไม่ถูกต้อง');
   }
   const alreadyRead = readAll === true || read === true;
-  const { feed, dueItems, activity } = await notificationSnapshot(store, userId);
+  const { feed, dueItems, activity, publication } = await notificationSnapshot(store, userId);
   const selected = (item: { id: string; alreadyRead: boolean }) => (readAll === true || item.id === id) && item.alreadyRead !== alreadyRead;
   const markingDue = dueItems.filter(item => selected({ id: dueNotificationId(item), alreadyRead: item.alreadyRead }));
   await setReminderReads(store, userId, markingDue, alreadyRead);
   const activityIds = activity.filter(selected).map(item => item.id);
   if (activityIds.length) {
     await rows(store, 'task_notifications').updateMany({ userId, _id: { $in: activityIds } }, { $set: { alreadyRead } }, options);
+  }
+  const publicationIds = publication.filter(selected).map(item=>item.id);
+  if (publicationIds.length) {
+    await rows(store,'project_notifications').updateMany({userId,_id:{$in:publicationIds}},{$set:{alreadyRead}},options);
   }
   for (const item of feed.items.filter(selected)) item.alreadyRead = alreadyRead;
   return feed;

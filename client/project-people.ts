@@ -10,8 +10,7 @@ export function projectPeopleTabs(project: Project, workspace: Workspace | undef
   const leadership = workspace.role !== 'member';
   return [
     project.canManage && {id: 'members', label: 'สมาชิกโปรเจกต์'},
-    (project.canManageManagers || project.canWithdrawResponsibility) && {id: 'responsible', label: 'ผู้รับผิดชอบ'},
-    (project.canInvite || project.canShare) && {id: 'project-invite', label: project.canInvite ? 'เชิญร่วมงาน' : 'แชร์ให้อ่าน'},
+    (project.canManageManagers || project.canWithdrawResponsibility || project.canInvite || project.canShare) && {id: 'responsible', label: 'ผู้รับผิดชอบ'},
     workspace.type === 'group' && !user.demo && (leadership || project.canManage || project.assigneeIds.includes(user.id))
       && {id: 'helper-invite', label: 'เชิญผู้ช่วย'},
   ].filter(Boolean) as {id: string; label: string}[];
@@ -42,14 +41,15 @@ function roleControl(
     <button type="submit" hidden>บันทึกบทบาท</button></form>`;
 }
 
-function memberPanel(panel: HTMLElement, project: Project, workspace: Workspace, people: Person[], userId: string) {
+function memberPanel(panel: HTMLElement, project: Project, workspace: Workspace, people: Person[], userId: string, openInvitations: () => void) {
   const team = workspace.type === 'group';
   const owners = ownerIds(workspace,userId);
   const managers = new Set(project.managerIds);
   const members = new Set(project.memberIds);
   const available = people.filter(person => !members.has(person.id) && person.id !== userId && !owners.has(person.id) &&
     (project.canManageManagers || (person.id !== project.creatorId && !managers.has(person.id))));
-  panel.innerHTML = `${available.length ? `<form class="project-member-picker" data-people-mutation="members">
+  panel.innerHTML = `${team && project.canInvite ? '<button class="secondary" type="button" data-open-invitations>จัดการคำเชิญ</button>' : ''}
+    ${!project.canInvite && available.length ? `<form class="project-member-picker" data-people-mutation="members">
     ${personPicker(team ? 'ค้นหาและเลือกสมาชิกทีม' : 'ค้นหาและเลือกสมาชิกพื้นที่ทำงาน')}
     <label class="field">บทบาท<select name="action"><option value="add">สมาชิกโปรเจกต์</option>
       ${project.canManageManagers ? '<option value="appoint-manager">ผู้ช่วยจัดการโปรเจกต์</option>' : ''}</select></label>
@@ -61,14 +61,16 @@ function memberPanel(panel: HTMLElement, project: Project, workspace: Workspace,
       return personRow(person,label,locked ? '' : roleControl('members',person.id,person.name,role,
         project.canManageManagers ? memberRoles : [],project.canManageManagers || !managers.has(person.id)));
     }).join('') || '<p class="form-help">ยังไม่มีสมาชิกโปรเจกต์</p>'}</div>`;
-  if (available.length) bindPersonPicker(panel.querySelector('[data-person-picker]'),available);
+  panel.querySelector('[data-open-invitations]')?.addEventListener('click',openInvitations);
+  const picker = panel.querySelector<HTMLElement>('[data-person-picker]');
+  if (picker) bindPersonPicker(picker,available);
 }
 
 function responsiblePanel(panel: HTMLElement, project: Project, workspace: Workspace, people: Person[], userId: string) {
   const owners = ownerIds(workspace,userId);
   const active = new Set([...project.assigneeIds, ...(project.guestAssigneeIds ?? [])]);
   const locked = new Set([...owners,project.creatorId]);
-  const candidates = project.canManageManagers
+  const candidates = project.canManageManagers && !project.canInvite
     ? people.filter(person => !locked.has(person.id) && !active.has(person.id)) : [];
   panel.innerHTML = `${candidates.length ? `<form class="project-member-picker" data-people-mutation="assignees">
     <input type="hidden" name="action" value="invite">
@@ -136,20 +138,28 @@ export function openProjectPeople(project: Project, workspace: Workspace, contex
   let mail: Promise<boolean> | undefined;
   const emailAvailable = () => mail ??= api<CollaborationQueue>(collaborationEndpoint).then(queue => queue.emailAvailable);
   const openRead = () => { close(); context.openRead(); };
+  const openInvitations = () => activate(tabs.findIndex(tab => tab.id === 'responsible'));
   function renderTab(id: string, panel: HTMLElement) {
-    if (id === 'members') memberPanel(panel, project, workspace, teamPeople, user.id);
-    if (id === 'responsible') responsiblePanel(panel, project, workspace, people, user.id);
-    if (id === 'project-invite') {
+    if (id === 'members') memberPanel(panel, project, workspace, teamPeople, user.id, openInvitations);
+    if (id === 'responsible') {
+      if (!panel.hasChildNodes()) panel.innerHTML = '<div data-project-responsible></div><div data-project-invitations></div>';
+      responsiblePanel(panel.querySelector('[data-project-responsible]'), project, workspace, people, user.id);
+      const invitations = panel.querySelector<HTMLElement>('[data-project-invitations]');
+      if (invitations.hasChildNodes()) return;
       if (!project.canInvite) {
-        panel.innerHTML = '<button type="button" class="secondary">เปิดการแชร์ให้อ่าน</button>';
-        panel.querySelector('button').onclick = openRead;
+        if (project.canShare) {
+          invitations.innerHTML = '<div class="dialog-actions"><button type="button" class="secondary">แชร์ให้อ่าน</button></div>';
+          invitations.querySelector('button').onclick = openRead;
+        }
         return;
       }
       const leadership = workspace.role !== 'member';
       const roles: CollaborationRole[] = ['responsible'];
       if (leadership || project.canManage) roles.push('member');
       if (leadership || project.canManageManagers) roles.push('manager');
-      mountCollaborationForm(panel, {scopeType: 'project', scopeId: project.id, title: `${workspace.name} › ${project.name}`,
+      invitations.innerHTML = '<h3>เชิญและกำหนดบทบาท</h3><div data-project-invite-form></div>';
+      mountCollaborationForm(invitations.querySelector('[data-project-invite-form]'), {scopeType: 'project', scopeId: project.id,
+        title: `${workspace.name} › ${project.name}`,
         roles, teamCandidates: teamPeople.filter(person => person.id !== user.id && !ownerIds(workspace,user.id).has(person.id) && person.id !== project.creatorId),
         canShareRead: project.canShare, openRead, onChange: context.onInvitation, emailAvailable});
     }
@@ -247,7 +257,7 @@ export function openProjectPeople(project: Project, workspace: Workspace, contex
       for (const id of ['members','responsible','helper-invite']) {
         const view = getPanel(id);
         if (!view || id === 'helper-invite' && kind !== 'guests') continue;
-        if (view.hidden) view.replaceChildren();
+        if (view.hidden && id !== 'responsible') view.replaceChildren();
         else renderTab(id,view);
       }
       if (shownTab === activeId) activeTab.focus();

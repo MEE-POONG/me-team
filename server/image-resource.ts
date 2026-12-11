@@ -82,7 +82,7 @@ export async function request(config: ReturnType<typeof configuration>, path: st
 }
 
 export type UploadedImage = {resourceId: string; filename: string; mimeType: string; size: number; publicUrl?: string; imageId?: string};
-export async function uploadImage(file: File, recordId: string, modelName = 'TaskComment', fieldName = 'image') {
+export async function uploadImage(file: File, recordId: string, modelName = 'TaskComment', fieldName = 'image', visibility: 'PUBLIC' | 'PRIVATE' = 'PUBLIC') {
   if (!file.size) throw new ImageStorageError(400, 'กรุณาเลือกไฟล์รูปภาพที่มีข้อมูล');
   if (file.size > MAX_IMAGE_BYTES) throw new ImageStorageError(413, 'รูปภาพต้องมีขนาดไม่เกิน 20 MB');
   const filename = file.name.trim();
@@ -98,7 +98,7 @@ export async function uploadImage(file: File, recordId: string, modelName = 'Tas
   let upload: Blob = file;
   const { width } = metadata;
   const height = metadata.pageHeight || metadata.height;
-  if (width < 1080 || height < 1080) {
+  if (visibility === 'PUBLIC' && (width < 1080 || height < 1080)) {
     const w = Math.max(width, 1080), h = Math.max(height, 1080);
     if (w * h * (metadata.pages || 1) > 80_000_000) throw new ImageStorageError(413, 'รูปภาพมีจำนวนพิกเซลหรือเฟรมมากเกินไป');
     const resized = await picture.resize(w, h, {fit: 'contain', background: mimeType === 'image/jpeg' ? '#ffffff' : '#00000000'})
@@ -110,15 +110,16 @@ export async function uploadImage(file: File, recordId: string, modelName = 'Tas
   }
   const config = configuration();
   const data = new FormData();
-  for (const [key, value] of Object.entries({ projectCode: config.projectCode, modelName, recordId, fieldName, visibility: 'PUBLIC' })) data.set(key, value);
+  for (const [key, value] of Object.entries({ projectCode: config.projectCode, modelName, recordId, fieldName, visibility })) data.set(key, value);
   data.set('file', upload, 'image' + extension);
   const response = await request(config, 'upload', 'POST', data);
   const result = await response.json().catch(() => null);
   const stored = result?.file;
   if (response.status !== 201 || typeof stored?.id !== 'string' || !providerId.test(stored.id)) throw unavailable();
   try {
-    if (stored.visibility !== 'PUBLIC' || stored.storageProvider !== 'CLOUDFLARE_IMAGES' ||
+    if (stored.visibility !== visibility || stored.storageProvider !== (visibility === 'PRIVATE' ? 'CLOUDFLARE_R2' : 'CLOUDFLARE_IMAGES') ||
         stored.mimeType !== mimeType || stored.size !== upload.size) throw unavailable();
+    if (visibility === 'PRIVATE') return {resourceId:stored.id as string,filename,mimeType,size:upload.size};
     const url = deliveryUrl(stored.url);
     const imageId = url.pathname.split('/').at(-2);
     if (!imageId) throw unavailable();
