@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 import { showNotice } from '../client/notice';
+import { readWorkspaceData } from '../client/workspace-state';
 
 function WorkspaceSkeleton() {
   return <main className="workspace-skeleton" role="status">
@@ -35,16 +36,23 @@ function WorkspaceSkeleton() {
 export default function Workspace() {
   const root = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    const controller = new AbortController();
+    const params = new URLSearchParams(location.search);
+    const initialRead = !location.hash && !params.has('auth') && params.get('forgot') !== '1'
+      ? readWorkspaceData(null, controller.signal)
+      : undefined;
+    // The request may finish before the workspace module is ready to handle an error.
+    void initialRead?.catch(() => {});
     let active = true;
     let unmount: (() => void) | undefined;
     import('../client/workspace').then(({mountWorkspace}) => {
-      if (active && root.current) unmount = mountWorkspace(root.current);
+      if (active && root.current) unmount = mountWorkspace(root.current, initialRead);
     }).catch(() => {
       if (!active || !root.current) return;
       root.current.textContent = 'เปิดพื้นที่ทำงานไม่ได้';
       showNotice('กรุณารีเฟรชหน้าเว็บเพื่อลองอีกครั้ง', 'เปิดพื้นที่ทำงานไม่ได้');
     });
-    return () => { active = false; unmount?.(); };
+    return () => { active = false; controller.abort(); unmount?.(); };
   }, []);
   return <>
     <div id="app" ref={root}><WorkspaceSkeleton/></div>

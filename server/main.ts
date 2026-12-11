@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { atomic, rows, type Store } from './mongo.ts';
+import { atomic, readSnapshot, rows, type Store } from './mongo.ts';
 import { currentUser, startSession, signOut, authenticate, createAccount, registrationCredentials, checkRegistrationAvailability, invite, joinGroup, removeMember, leaveTeam, editProfile, changePassword } from './accounts.ts';
 import { createWorkspace, editTeam, createProject, editProject, editProjectAssignees, editProjectMember, createTask, editTask, editTaskBoard, editChecklist, deleteTask, restoreTask, addComment, taskDetails, undoField, getTask, deleteProject } from './tasks.ts';
 import { createTaskFolder, deleteTaskFolder, renameTaskFolder, setTaskFolder } from './task-folders.ts';
@@ -365,7 +365,9 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
         if (deletedImage) await cleanupAfterCommit(store, service, deletedImage);
         return json(res, 200, { ok: true });
       }
-      const result = await atomic(store, tx => route(tx, req, res, url, body, getShareMail));
+      const stateStarted = method === 'GET' && path === '/api/state' ? performance.now() : null;
+      const result = await (stateStarted === null ? atomic : readSnapshot)(store, tx => route(tx, req, res, url, body, getShareMail));
+      if (stateStarted !== null) res.setHeader('Server-Timing', `state;dur=${(performance.now() - stateStarted).toFixed(1)}`);
       if (method === 'GET' && (path === '/api/state' || path === '/api/notifications' || /^\/api\/tasks\/[\w-]+$/.test(path))) {
         return await readJsonResponse(req, res, result, path === '/api/state');
       }
