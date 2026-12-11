@@ -13,6 +13,7 @@ import { projectShareAccess } from './project-share-access.ts';
 import { setTaskFolder } from './task-folders.ts';
 import { requireJoinedProjectSlot, requireProjectSlot } from './project-quota.ts';
 import { updateProjectActivity } from './project-activity.ts';
+import { recordTaskActivity } from './notifications.ts';
 
 export { ApiError, choice, stringField } from './task-validation.ts';
 export { statusLabel as statusNames } from '../shared/workflow.ts';
@@ -185,6 +186,11 @@ async function addAssignee(s:Store, taskId:string, userId:string) {
   return result.upsertedCount > 0;
 }
 
+async function taskParticipants(s:Store, taskId:string, creatorId:string):Promise<string[]> {
+  const assigned = await rows(s,'assignments').distinct('userId',{taskId},opt(s));
+  return [creatorId, ...assigned];
+}
+
 async function confirmBoardResponsibility(s:Store, actorId:string, task:{id:string;workspaceId:string;projectId?:string;shared:boolean}, confirmed:unknown) {
   if (task.shared) return false;
   const project = await checkedProject(s,task.workspaceId,task.projectId);
@@ -306,6 +312,7 @@ export async function createTask(s:Store, actorId:string, input:Input, options:{
     ...(boardColumn === undefined ? {} : {boardPlacement:{column:boardColumn}})},opt(s));
   await setAssignees(s,id,ids);
   await recordEvent(s,id,actorId,'สร้างงาน');
+  await recordTaskActivity(s,id,actorId,ids,{kind:'assigned'});
   if (input.folderId !== undefined && input.folderId !== null) await setTaskFolder(s,actorId,id,input.folderId);
   await recalculateAncestors(s,workspaceId,parent?.id,true);
   await updateProjectActivity(s,projectId,true);
@@ -395,6 +402,7 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
   const assignOnMove = (fromMainBoard || input.boardMove === true) && fields.status && fields.status!==task.status
     && await confirmBoardResponsibility(s,actorId,{id,workspaceId:task.workspaceId,projectId:task.projectId,shared:task.shared},input.confirmResponsibility);
   const labels:string[] = [];
+  let newAssignees:string[] = [];
   const updates:Input = formattingChanged ? { descriptionHtml } : {};
   if (plan) {
     const label = `${workflowNames[plan.workflow]}${plan.requiresTest ? ' พร้อมขั้นทดสอบ' : ''}`;
@@ -408,6 +416,8 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
     const project = await checkedProject(s,task.workspaceId,fields.projectId===undefined ? task.projectId : fields.projectId);
     const ids = await checkedAssignees(s,task.workspaceId,input.assigneeIds === undefined ? existing.map(row=>row.userId) : input.assigneeIds,project);
     if (JSON.stringify(ids) !== JSON.stringify(existing.map(row => row.userId))) {
+      const previous = new Set(existing.map(row => row.userId));
+      newAssignees = ids.filter(userId => !previous.has(userId));
       await setAssignees(s,id,ids);
       labels.push('ผู้รับผิดชอบ');
     }
@@ -449,6 +459,16 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
     await recordTransition(s,eventId,task.status,fields.status,decision);
     await recalculateAncestors(s,task.workspaceId,task.parentId);
   }
+  await recordTaskActivity(s,id,actorId,newAssignees,{kind:'assigned'});
+  const deadlineChanged = fields.dueDate !== undefined && fields.dueDate !== task.dueDate;
+  if (statusChanged || deadlineChanged) {
+    const recipients = await taskParticipants(s,id,task.creatorId);
+    await recordTaskActivity(s,id,actorId,recipients,{
+      kind:'changed',historyId:eventId,
+      ...(statusChanged ? {status:{from:task.status,to:fields.status}} : {}),
+      ...(deadlineChanged ? {deadline:{from:task.dueDate ?? '',to:fields.dueDate}} : {}),
+    });
+  }
   const moved = changes.some(([key]) => key === 'projectId');
   await updateProjectActivity(s,task.projectId,Boolean(statusChanged || moved));
   if (moved) await updateProjectActivity(s,fields.projectId,true);
@@ -463,7 +483,7 @@ export async function editTaskBoard(s:Store, actorId:string, parentId:string, in
   const statusColumn = statusOrder.find(status => status === columnId);
   const customColumn = columns.find(column => column.id === columnId);
   const visible = taskBoardColumnIds(board);
-  const activeCards = () => collection.find<{id:string;status:Status;boardPlacement?:BoardPlacement}>(
+  const activeCards = () => collection.find<{id:string;creatorId:string;status:Status;boardPlacement?:BoardPlacement}>(
     {parentId:parent.id,deletedBatch:null},opt(s)).sort({seq:1,_id:1}).toArray();
   const inColumn = (cards:Awaited<ReturnType<typeof activeCards>>,id:string) => cards
     .filter(card=>taskBoardColumn(card,visible)===id)
@@ -511,7 +531,11 @@ export async function editTaskBoard(s:Store, actorId:string, parentId:string, in
     const assigned = assignOnMove && await addAssignee(s,task.id,actorId);
     const title = board.names?.[targetColumn] ?? customColumn?.title ?? statusLabel[statusColumn];
     const eventId = await recordEvent(s,task.id,actorId,`ย้ายไปคอลัมน์ “${title}”${assigned ? ' และเพิ่มผู้รับผิดชอบ' : ''}`);
-    if (statusChanged && statusColumn) await recordTransition(s,eventId,task.status,statusColumn,null);
+    if (statusChanged && statusColumn) {
+      await recordTransition(s,eventId,task.status,statusColumn,null);
+      const recipients = await taskParticipants(s,task.id,task.creatorId);
+      await recordTaskActivity(s,task.id,actorId,recipients,{kind:'changed',historyId:eventId,status:{from:task.status,to:statusColumn}});
+    }
     return statusChanged;
   };
   if (input.action === 'move') {
@@ -617,15 +641,19 @@ export async function validateComment(s:Store, actorId:string, taskId:string, in
   const body = stringField(rich ? rich.text : input.body ?? '','ความคิดเห็น',4000,!withImage && !rich?.hasStructure);
   const bodyHtml = rich && (body || rich.hasStructure) ? rich.html : undefined;
   const parentId = input.parentId ? idField(input.parentId) : null;
-  if (parentId && !await rows(s,'comments').findOne({_id:parentId,taskId},opt(s))) throw noAccess();
-  return {body,bodyHtml,parentId,projectId:task.projectId};
+  const parent = parentId ? await rows(s,'comments').findOne({_id:parentId,taskId},opt(s)) : null;
+  if (parentId && !parent) throw noAccess();
+  return {body,bodyHtml,parentId,parentAuthorId:parent?.authorId,projectId:task.projectId,creatorId:task.creatorId};
 }
 
 export async function addComment(s:Store, actorId:string, taskId:string, input:Input, image?:{commentId:string,name:string}) {
-  const {body,bodyHtml,parentId,projectId} = await validateComment(s,actorId,taskId,input,Boolean(image),true);
+  const {body,bodyHtml,parentId,parentAuthorId,projectId,creatorId} = await validateComment(s,actorId,taskId,input,Boolean(image),true);
   const id = image?.commentId ?? randomUUID();
   await rows(s,'comments').insertOne({_id:id,id,taskId,authorId:actorId,body,parentId,createdAt:new Date().toISOString(),
     ...(bodyHtml ? {bodyHtml} : {}),imageName:image?.name ?? null,seq:seq()},opt(s));
+  const recipients = await taskParticipants(s,taskId,creatorId);
+  await recordTaskActivity(s,taskId,actorId,recipients.filter(userId => userId !== parentAuthorId),{kind:'comment',commentId:id});
+  if (parentAuthorId) await recordTaskActivity(s,taskId,actorId,[parentAuthorId],{kind:'reply',commentId:id});
   await updateProjectActivity(s,projectId);
   return id;
 }

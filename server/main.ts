@@ -9,6 +9,7 @@ import { ApiError, choice, stringField } from './tasks.ts';
 import { getState } from './state.ts';
 import { createDemo } from './seed.ts';
 import { getReminders, updateReminders } from './reminders.ts';
+import { getNotifications, updateNotifications } from './notifications.ts';
 import { checkOrigin, readJson } from './request.ts';
 import { attachImage, loadCommentImage, type ImageService } from './comment-files.ts';
 import { ImageStorageError, redirectImage } from './image-resource.ts';
@@ -77,6 +78,8 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, pa
   if (method === 'GET' && path === '/api/state') return getState(store, user);
   if (method === 'GET' && path === '/api/reminders') return getReminders(store, user.id);
   if (method === 'PATCH' && path === '/api/reminders') return updateReminders(store, user.id, body);
+  if (method === 'GET' && path === '/api/notifications') return getNotifications(store, user.id);
+  if (method === 'PATCH' && path === '/api/notifications') return updateNotifications(store, user.id, body);
   if (method === 'PATCH' && path === '/api/settings') {
     const accent = choice(body.accent ?? user.accent, ['green', 'blue']);
     const mode = choice(body.mode ?? user.mode, ['light', 'dark', 'system']);

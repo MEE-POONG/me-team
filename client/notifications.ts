@@ -1,0 +1,109 @@
+import { activityPreference, notificationPreferences } from '../shared/notifications';
+import type { NotificationFeed, NotificationPreference, TaskNotification } from '../shared/notifications';
+import { dateLabel, esc, icon, statusLabel } from './ui';
+
+const timeFormat = new Intl.DateTimeFormat('th-TH', {
+  dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Bangkok',
+});
+const batchSize = 25;
+
+export const notificationCategories = {
+  due: { label: 'กำหนดส่ง', help: 'งานที่มอบหมายให้คุณ ภายใน 3 วันและงานเลยกำหนด' },
+  assignments: { label: 'การมอบหมาย', help: 'เมื่อมีคนมอบหมายงานหรืองานย่อยให้คุณ' },
+  comments: { label: 'ความคิดเห็นและการตอบกลับ', help: 'ความคิดเห็นในงานที่คุณสร้างหรือรับผิดชอบ และการตอบกลับความคิดเห็นของคุณ' },
+  changes: { label: 'การเปลี่ยนแปลงงาน', help: 'การเปลี่ยนสถานะและกำหนดส่งในงานที่คุณสร้างหรือรับผิดชอบ' },
+} satisfies Record<NotificationPreference, { label: string; help: string }>;
+
+export type InboxFilters = {
+  unreadOnly: boolean; category: 'all' | NotificationPreference; limit: number;
+};
+
+export const initialInboxFilters: InboxFilters = { unreadOnly: false, category: 'all', limit: batchSize };
+
+function categoryFor(item: TaskNotification) {
+  return 'createdAt' in item ? activityPreference[item.kind] : 'due';
+}
+
+function itemLabel(item: TaskNotification): [string, string] {
+  switch (item.kind) {
+    case 'upcoming': return ['ใกล้ครบกำหนด', 'calendar-days'];
+    case 'overdue': return ['เลยกำหนดส่ง', 'alarm-clock'];
+    case 'assigned': return ['มอบหมายงานให้คุณ', 'user-round-plus'];
+    case 'comment': return ['แสดงความคิดเห็น', 'message-square'];
+    case 'reply': return ['ตอบกลับความคิดเห็นของคุณ', 'message-circle'];
+    case 'changed':
+      if (item.status && item.deadline) return ['เปลี่ยนสถานะและกำหนดส่ง', 'history'];
+      return item.status ? ['เปลี่ยนสถานะ', 'arrow-left-right'] : ['เปลี่ยนกำหนดส่ง', 'calendar-days'];
+  }
+}
+
+function row(item: TaskNotification) {
+  const [label, glyph] = itemLabel(item);
+  const toggle = item.alreadyRead ? 'ทำเครื่องหมายว่ายังไม่อ่าน' : 'ทำเครื่องหมายว่าอ่านแล้ว';
+  const actor = 'actorName' in item ? item.actorName : '';
+  const meta = [
+    item.workspaceName,
+    'dueDate' in item ? dateLabel(item.dueDate) : '',
+    item.kind === 'changed' && item.status ? `${statusLabel[item.status.from]} → ${statusLabel[item.status.to]}` : '',
+    item.kind === 'changed' && item.deadline ? `${dateLabel(item.deadline.from)} → ${dateLabel(item.deadline.to)}` : '',
+  ].filter(Boolean).map(esc).join(' · ');
+  return `<li class="inbox-row" data-unread="${!item.alreadyRead}">
+    <button class="inbox-open" type="button" data-notification-open="${esc(item.id)}">
+      <span class="utility-icon inbox-icon ${item.kind}">${icon(glyph, 19)}</span>
+      <span class="inbox-description">
+        <span class="inbox-event">${actor ? `<b>${esc(actor)}</b> ` : ''}${label}</span>
+        <span class="inbox-task">${esc(item.title)}</span>
+        ${meta ? `<span class="inbox-meta">${meta}</span>` : ''}
+        ${'createdAt' in item ? `<time class="inbox-time" datetime="${esc(item.createdAt)}">${esc(timeFormat.format(new Date(item.createdAt)))}</time>` : ''}
+      </span>
+      ${item.alreadyRead ? '' : '<i class="unread-dot" aria-label="ยังไม่อ่าน"></i>'}
+    </button>
+    <button type="button" class="icon-btn inbox-toggle" data-notification-toggle="${esc(item.id)}" title="${toggle}" aria-label="${toggle} · ${esc(item.title)}">
+      ${icon(item.alreadyRead ? 'bell' : 'check', 18)}
+    </button>
+  </li>`;
+}
+
+export function notificationItems(feed: NotificationFeed, filters: InboxFilters) {
+  const matching = feed.items.filter(item => (!filters.unreadOnly || !item.alreadyRead)
+    && (filters.category === 'all' || categoryFor(item) === filters.category));
+  if (!matching.length) {
+    const allDisabled = Object.values(feed.preferences).every(enabled => !enabled);
+    const title = allDisabled ? 'ปิดการแจ้งเตือนในเว็บอยู่' : filters.unreadOnly ? 'ไม่มีการแจ้งเตือนที่ยังไม่อ่าน' : 'ยังไม่มีการแจ้งเตือน';
+    return `<div class="utility-list"><div class="empty-panel"><span>${icon(allDisabled ? 'settings' : 'bell', 25)}</span><h2>${title}</h2>
+      ${allDisabled ? '<p>เลือกประเภทการแจ้งเตือนได้ในหน้าตั้งค่า</p>' : ''}</div></div>`;
+  }
+  const groups = [
+    { title: 'กำหนดส่ง', items: matching.filter(item => categoryFor(item) === 'due') },
+    { title: 'กิจกรรมล่าสุด', items: matching.filter(item => categoryFor(item) !== 'due') },
+  ];
+  const more = groups.reduce((count, group) => count + Math.max(0, group.items.length - filters.limit), 0);
+  return groups.filter(group => group.items.length).map(group =>
+    `<section class="inbox-group"><h2>${group.title}</h2><ul class="utility-list inbox-list">${group.items.slice(0, filters.limit).map(row).join('')}</ul></section>`
+  ).join('') + (more
+    ? `<button type="button" class="secondary inbox-more" data-action="inbox-more">ดูเพิ่มเติม <span>(${more})</span></button>`
+    : '');
+}
+
+export function notificationsPage(feed: NotificationFeed, filters: InboxFilters, unread: number) {
+  const options = [
+    '<option value="all">ทุกประเภท</option>',
+    ...notificationPreferences.map(key => `<option value="${key}"${filters.category === key ? ' selected' : ''}>${notificationCategories[key].label}</option>`),
+  ];
+  return `<div class="inbox-page">
+    <div class="heading basic inbox-heading"><div><h1>การแจ้งเตือน</h1><p>กำหนดส่งและกิจกรรมของงานจากทุกพื้นที่ที่คุณเข้าถึงได้</p></div>
+      <div class="heading-actions">
+        <button type="button" class="secondary" data-action="read-all"${unread ? '' : ' disabled'}>${icon('check-check', 17)}อ่านทั้งหมด</button>
+        <button type="button" class="secondary" data-action="settings" aria-haspopup="dialog">${icon('settings', 17)}ตั้งค่า</button>
+      </div>
+    </div>
+    <div class="inbox-filters">
+      <div class="inbox-tabs" role="group" aria-label="สถานะการอ่าน">
+        <button type="button" data-inbox-read="all" aria-pressed="${!filters.unreadOnly}">ทั้งหมด</button>
+        <button type="button" data-inbox-read="unread" aria-pressed="${filters.unreadOnly}">ยังไม่อ่าน${unread ? ` <span>${unread}</span>` : ''}</button>
+      </div>
+      <select class="inbox-category" data-notification-category aria-label="ประเภทการแจ้งเตือน">${options.join('')}</select>
+    </div>
+    <div data-inbox-items>${notificationItems(feed, filters)}</div>
+  </div>`;
+}

@@ -286,3 +286,4 @@
   .td-window-actions .td-fullscreen-btn { justify-content: center; }
   .td-fullscreen-btn > span { display: none; }
 }
+.td-activity-target{outline:2px solid var(--accent);outline-offset:2px;scroll-margin-block:10px}

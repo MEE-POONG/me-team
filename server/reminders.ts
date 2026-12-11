@@ -1,4 +1,4 @@
-import type { Reminder } from '../client/types.ts';
+import type { Reminder, Reminders } from '../client/types.ts';
 import { rows, type Store } from './mongo.ts';
 
 const bangkokDate = new Intl.DateTimeFormat('sv-SE', {
@@ -9,11 +9,15 @@ function reminderKey(userId: string, taskId: string, dueDate: string, kind: Remi
   return JSON.stringify([userId, taskId, dueDate, kind]);
 }
 
-export async function getReminders(store: Store, userId: string, now = new Date()) {
+export function dueNotificationId(item: Reminder) {
+  return JSON.stringify([item.taskId, item.dueDate, item.kind]);
+}
+
+export async function getReminders(store: Store, userId: string, now = new Date()): Promise<Reminders> {
   const options = { session: store.session };
   const preference = await rows(store, 'reminder_settings').findOne({ _id: userId }, options);
-  const enabled = preference ? Boolean(preference.enabled) : true;
-  if (!enabled) return { enabled, items: [] as Reminder[] };
+  const enabled = preference?.enabled === undefined || Boolean(preference.enabled);
+  if (!enabled) return { enabled, items: [] };
 
   const today = bangkokDate.format(now);
   const lastDay = bangkokDate.format(new Date(now.getTime() + 3 * 86400000));
@@ -38,6 +42,20 @@ export async function getReminders(store: Store, userId: string, now = new Date(
   return { enabled, items };
 }
 
+export async function setReminderReads(store: Store, userId: string, items: Reminder[], alreadyRead: boolean) {
+  const changed = items.filter(item => item.alreadyRead !== alreadyRead);
+  if (!changed.length) return;
+  const options = { session: store.session };
+  const workspaceIds = [...new Set(changed.map(item => item.workspaceId))];
+  await rows(store, 'workspaces').updateMany({ _id: { $in: workspaceIds } }, { $inc: { mutationVersion: 1 } }, options);
+  await rows(store, 'reminder_reads').bulkWrite(changed.map(({ taskId, dueDate, kind }) => {
+    const filter = { _id: reminderKey(userId, taskId, dueDate, kind) };
+    return alreadyRead
+      ? { updateOne: { filter, update: { $setOnInsert: { userId, taskId, dueDate, kind } }, upsert: true } }
+      : { deleteOne: { filter } };
+  }), options);
+}
+
 export async function updateReminders(store: Store, userId: string, body: {enabled?: unknown, readAll?: unknown, taskId?: unknown}) {
   const options = { session: store.session };
   if (typeof body?.enabled === 'boolean') {
@@ -47,17 +65,8 @@ export async function updateReminders(store: Store, userId: string, body: {enabl
   }
   const result = await getReminders(store, userId);
   if (body?.readAll !== true && typeof body?.taskId !== 'string') return result;
-  const marking = result.items.filter(item => !item.alreadyRead && (body.readAll === true || item.taskId === body.taskId));
-  if (marking.length) {
-    const workspaceIds = [...new Set(marking.map(item => item.workspaceId))];
-    await rows(store, 'workspaces').updateMany({ _id: { $in: workspaceIds } }, { $inc: { mutationVersion: 1 } }, options);
-    await rows(store, 'reminder_reads').bulkWrite(marking.map(({ taskId, dueDate, kind }) => ({
-      updateOne: {
-        filter: { _id: reminderKey(userId, taskId, dueDate, kind) },
-        update: { $setOnInsert: { userId, taskId, dueDate, kind } }, upsert: true,
-      },
-    })), options);
-    for (const item of marking) item.alreadyRead = true;
-  }
+  const marking = result.items.filter(item => body.readAll === true || item.taskId === body.taskId);
+  await setReminderReads(store, userId, marking, true);
+  for (const item of marking) item.alreadyRead = true;
   return result;
 }

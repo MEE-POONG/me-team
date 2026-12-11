@@ -9,7 +9,9 @@ import { copyTaskLink, copyTaskLinkButton, taskCardId } from './task-links';
 import type { AppState, Task, TaskContext } from './types';
 import type { Status, Workflow } from '../shared/workflow';
 
-type TaskDefaults = Partial<Pick<Task, 'workspaceId' | 'projectId' | 'parentId' | 'title' | 'priority' | 'assigneeIds' | 'startDate' | 'dueDate'>> & { folderId?:string };
+type TaskDefaults = Partial<Pick<Task, 'workspaceId' | 'projectId' | 'parentId' | 'title' | 'priority' | 'assigneeIds' | 'startDate' | 'dueDate'>> & {
+  folderId?:string; activity?: { tab:'comments' | 'history'; id:string };
+};
 type DraftTask = Pick<Task, 'workspaceId' | 'parentId' | 'projectId' | 'title' | 'description' | 'status' | 'workflow' | 'requiresTest' | 'priority' | 'blocked' | 'assigneeIds' | 'startDate' | 'dueDate'> & Partial<Task>;
 type Feedback = { part: string, note: string, stage: Status, authorName: string, createdAt: string };
 type CommentImage = { url: string, name: string };
@@ -125,7 +127,7 @@ function threadHtml(comments: TaskComment[], taskId: string, people: AppState['p
   const html = [];
   while (pending.length) {
     const { comment, depth } = pending.pop();
-    html.push(`<article class="td-comment${depth ? ' td-reply' : ''}" data-depth="${Math.min(3, depth)}">
+    html.push(`<article class="td-comment${depth ? ' td-reply' : ''}" data-depth="${Math.min(3, depth)}" data-task-activity="${esc(comment.id)}" tabindex="-1">
       <header>${avatar(authors.get(comment.authorId) ?? {name:comment.authorName})}<strong>${esc(comment.authorName)}</strong><time>${esc(readableTime(comment.createdAt))}</time></header>
       ${comment.bodyHtml ? `<div class="td-rich-content td-comment-content">${comment.bodyHtml}</div>` : comment.body ? `<p>${linkedText(comment.body)}</p>` : ''}${commentImage(comment, taskId)}
       ${canReply ? `<button type="button" class="td-text-btn td-reply-btn" data-act="reply" data-id="${esc(comment.id)}">ตอบกลับ</button>` : ''}</article>`);
@@ -179,7 +181,8 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   let task: DraftTask;
   let base: DraftTask;
   let details: TaskDetail;
-  let tab = 'comments';
+  let tab: string = initial.activity?.tab ?? 'comments';
+  let initialActivityId = initial.activity?.id;
   let replyId = null;
   let commentDraft = '';
   let commentDraftHtml = '';
@@ -307,6 +310,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     commentDraftHtml = '';
     selectedImage = null;
     replyId = null;
+    initialActivityId = undefined;
     authorizedId = null;
     loadError = '';
     render();
@@ -332,6 +336,15 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     }
     if (opening) render();
     else if (mode === 'detail') { renderActivity(); renderChecklist(); }
+    if (!loadError && initialActivityId) {
+      const item = $(`[data-task-activity="${CSS.escape(initialActivityId)}"]`);
+      initialActivityId = undefined;
+      if (item) {
+        item.classList.add('td-activity-target');
+        item.focus({ preventScroll: true });
+        item.scrollIntoView({ block: 'nearest' });
+      }
+    }
   }
 
   function trail(state: AppState) {
@@ -496,7 +509,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       return;
     }
     if (tab === 'history') {
-      panel.innerHTML = details.history.length ? `<ol class="td-history">${details.history.map(item => `<li><div><strong>${esc(item.authorName)}</strong><time>${esc(readableTime(item.createdAt))}</time></div><p>${esc(item.body)}</p>${feedbackBlock(item.reviewFeedback)}${eventChanges(item)}</li>`).join('')}</ol>` : '<p class="td-empty-mini">ยังไม่มีประวัติการเปลี่ยนแปลง</p>';
+      panel.innerHTML = details.history.length ? `<ol class="td-history">${details.history.map(item => `<li data-task-activity="${esc(item.id)}" tabindex="-1"><div><strong>${esc(item.authorName)}</strong><time>${esc(readableTime(item.createdAt))}</time></div><p>${esc(item.body)}</p>${feedbackBlock(item.reviewFeedback)}${eventChanges(item)}</li>`).join('')}</ol>` : '<p class="td-empty-mini">ยังไม่มีประวัติการเปลี่ยนแปลง</p>';
       return;
     }
     const target = details.comments.find(comment => comment.id === replyId);

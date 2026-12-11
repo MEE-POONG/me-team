@@ -1,0 +1,123 @@
+import { randomUUID } from 'node:crypto';
+import { activityPreference, defaultNotificationPreferences, notificationPreferences, notificationRetentionSeconds } from '../shared/notifications.ts';
+import type { ActivityNotification, NotificationFeed, TaskActivity } from '../shared/notifications.ts';
+import { rows, type Store } from './mongo.ts';
+import { dueNotificationId, getReminders, setReminderReads } from './reminders.ts';
+import { taskShareRoles } from './task-shares.ts';
+import { projectShareScopes } from './project-share-access.ts';
+import { ApiError } from './task-validation.ts';
+
+type StoredActivity = TaskActivity & {
+  _id: string; taskId: string; actorId: string; createdAt: Date; alreadyRead: boolean;
+};
+
+export async function recordTaskActivity(
+  store: Store, taskId: string, actorId: string, recipientIds: string[], activity: TaskActivity,
+) {
+  const recipients = [...new Set(recipientIds.filter(id => id && id !== actorId))];
+  if (!recipients.length) return;
+  const options = { session: store.session };
+  const preference = activityPreference[activity.kind];
+  const muted = new Set(await rows(store, 'reminder_settings').distinct('userId', {
+    _id: { $in: recipients }, [`activity.${preference}`]: false,
+  }, options));
+  const createdAt = new Date();
+  const entries = recipients.filter(id => !muted.has(id)).map(userId => ({
+    _id: randomUUID(), userId, taskId, actorId, ...activity, createdAt, alreadyRead: false,
+  }));
+  if (entries.length) await rows(store, 'task_notifications').insertMany(entries, options);
+}
+
+async function visibleActivity(store: Store, userId: string, kinds: TaskActivity['kind'][]) {
+  if (!kinds.length) return [];
+  const options = { session: store.session };
+  const activity = await rows(store, 'task_notifications').find<StoredActivity>({
+    userId, kind: { $in: kinds }, createdAt: { $gt: new Date(Date.now() - notificationRetentionSeconds * 1000) },
+  }, options).sort({ createdAt: -1, _id: -1 }).toArray();
+  if (!activity.length) return [];
+
+  const workspaceIds: string[] = await rows(store, 'members').distinct('workspaceId', { userId }, options);
+  const workspaces = await rows(store, 'workspaces').find({
+    _id: { $in: workspaceIds },
+  }, { ...options, projection: { name: 1 } }).toArray();
+  const workspaceNames = new Map(workspaces.map(workspace => [workspace._id, workspace.name]));
+  const tasks = await rows(store, 'tasks').find({
+    _id: { $in: [...new Set(activity.map(item => item.taskId))] }, deletedBatch: null,
+  }, { ...options, projection: { title: 1, workspaceId: 1, projectId: 1 } }).toArray();
+  const shareRoles = tasks.some(task => !workspaceNames.has(task.workspaceId))
+    ? await taskShareRoles(store, userId, workspaceIds) : new Map();
+  const projectScopes = tasks.some(task => task.projectId && !workspaceNames.has(task.workspaceId) && !shareRoles.has(task._id))
+    ? await projectShareScopes(store, userId, workspaceIds) : [];
+  const projects = projectScopes.length ? await rows(store, 'projects').find({
+    $or: projectScopes.map(scope => ({ workspaceId: scope.workspaceId, _id: { $in: scope.projectIds } })),
+  }, { ...options, projection: { workspaceId: 1 } }).toArray() : [];
+  const sharedProjects = new Map(projects.map(project => [project._id, project.workspaceId]));
+  const accessibleTasks = new Map(tasks.filter(task => workspaceNames.has(task.workspaceId)
+    || shareRoles.has(task._id) || sharedProjects.get(task.projectId) === task.workspaceId)
+    .map(task => [task._id, task]));
+
+  const visible = activity.filter(item => accessibleTasks.has(item.taskId));
+  if (!visible.length) return [];
+  const people = await rows(store, 'users').find({
+    _id: { $in: [...new Set(visible.map(item => item.actorId))] },
+  }, { ...options, projection: { name: 1 } }).toArray();
+  const names = new Map(people.map(person => [person._id, person.name]));
+  return visible.map(({ _id, actorId, createdAt, taskId, alreadyRead, ...event }): ActivityNotification => {
+    const task = accessibleTasks.get(taskId)!;
+    // Respond with public fields only. Mongo records also contain the recipient account ID.
+    const payload: TaskActivity = event.kind === 'changed'
+      ? { kind: event.kind, historyId: event.historyId, status: event.status, deadline: event.deadline }
+      : event.kind === 'assigned' ? { kind: event.kind } : { kind: event.kind, commentId: event.commentId };
+    return {
+      ...payload, id: _id, taskId, title: task.title, workspaceName: workspaceNames.get(task.workspaceId),
+      actorName: names.get(actorId) ?? 'สมาชิก', createdAt: createdAt.toISOString(), alreadyRead,
+    };
+  });
+}
+
+async function notificationSnapshot(store: Store, userId: string) {
+  const settings = await rows(store, 'reminder_settings').findOne({ _id: userId }, { session: store.session });
+  const due = await getReminders(store, userId);
+  const preferences = { ...defaultNotificationPreferences, due: due.enabled };
+  for (const key of notificationPreferences) {
+    if (key !== 'due' && typeof settings?.activity?.[key] === 'boolean') preferences[key] = settings.activity[key];
+  }
+  const kinds = (Object.keys(activityPreference) as TaskActivity['kind'][]).filter(kind => preferences[activityPreference[kind]]);
+  const activity = await visibleActivity(store, userId, kinds);
+  const dueItems = due.items.map(item => ({
+    id: dueNotificationId(item), taskId: item.taskId, title: item.title, workspaceName: item.workspaceName,
+    kind: item.kind, dueDate: item.dueDate, alreadyRead: item.alreadyRead,
+  }));
+  const feed: NotificationFeed = { preferences, items: [...dueItems, ...activity] };
+  return { feed, dueItems: due.items, activity };
+}
+
+export async function getNotifications(store: Store, userId: string) {
+  return (await notificationSnapshot(store, userId)).feed;
+}
+
+export async function updateNotifications(store: Store, userId: string, body: Record<string, unknown>) {
+  const { preference, enabled, id, read, readAll } = body;
+  const options = { session: store.session };
+  if (typeof enabled === 'boolean' && notificationPreferences.some(key => key === preference)) {
+    const change = preference === 'due' ? { enabled: Number(enabled) } : { [`activity.${preference}`]: enabled };
+    await rows(store, 'reminder_settings').updateOne({ _id: userId }, {
+      $set: { userId, ...change },
+    }, { ...options, upsert: true });
+    return getNotifications(store, userId);
+  }
+  if (readAll !== true && (typeof id !== 'string' || typeof read !== 'boolean' || id.length > 200)) {
+    throw new ApiError(400, 'ข้อมูลการแจ้งเตือนไม่ถูกต้อง');
+  }
+  const alreadyRead = readAll === true || read === true;
+  const { feed, dueItems, activity } = await notificationSnapshot(store, userId);
+  const selected = (item: { id: string; alreadyRead: boolean }) => (readAll === true || item.id === id) && item.alreadyRead !== alreadyRead;
+  const markingDue = dueItems.filter(item => selected({ id: dueNotificationId(item), alreadyRead: item.alreadyRead }));
+  await setReminderReads(store, userId, markingDue, alreadyRead);
+  const activityIds = activity.filter(selected).map(item => item.id);
+  if (activityIds.length) {
+    await rows(store, 'task_notifications').updateMany({ userId, _id: { $in: activityIds } }, { $set: { alreadyRead } }, options);
+  }
+  for (const item of feed.items.filter(selected)) item.alreadyRead = alreadyRead;
+  return feed;
+}

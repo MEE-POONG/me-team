@@ -1,4 +1,5 @@
 import { MongoClient, type ClientSession, type Db, type Collection, type IndexDescription } from 'mongodb';
+import { notificationRetentionSeconds } from '../shared/notifications.ts';
 
 export type Store = {db:Db, session?:ClientSession};
 export const rows = (store:Store,name:string):Collection<any> => store.db.collection<any>(name);
@@ -34,6 +35,8 @@ const indexes:Record<string,IndexDescription[]> = {
   comments:[{key:{taskId:1,seq:1}}], history:[{key:{taskId:1,seq:-1}}],
   history_changes:[{key:{eventId:1,field:1},unique:true}], task_transitions:[],
   reminder_settings:[],reminder_reads:[{key:{userId:1,taskId:1}}],
+  task_notifications:[{key:{userId:1,createdAt:-1,_id:-1}},{key:{taskId:1}},
+    {key:{createdAt:1},expireAfterSeconds:notificationRetentionSeconds}],
   comment_images:[],image_cleanup:[],me_team_migrations:[],
   billing_orders:[{key:{sessionId:1},unique:true,sparse:true},{key:{userId:1,plan:1,workspaceId:1,status:1}}],
   mcp_project_grants:[{key:{issuer:1,subject:1,projectId:1},unique:true}],

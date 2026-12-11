@@ -9,10 +9,12 @@ import { matchesOverviewMetric, overviewMetrics, renderOverview } from './worksp
 import { showDialog, closeDialog, setupDialogs } from './dialogs';
 import { googleContinuation, showAuth, startGoogleAuth } from './auth';
 import { clearNotices, confirmAction, showNotice } from './notice';
+import { initialInboxFilters, notificationItems, notificationsPage } from './notifications';
+import { defaultNotificationPreferences, notificationPreferences, type NotificationFeed } from '../shared/notifications';
 import { statusLabel, statusOrder, workflowNames, type Status, type Plan } from '../shared/workflow';
 import { taskBoardColumn, taskBoardColumnIds } from '../shared/task-board';
 import { googleTaskLinkKey, parseWorkspaceRoute, readTaskLink, taskLinkPath, workspaceRoutePath, type WorkspacePage } from '../shared/routes';
-import type { AppState, Project, Reminders, Task, TaskContext } from './types';
+import type { AppState, Project, Task, TaskContext } from './types';
 
 const demoAccountKey = 'meteam-selected-demo';
 
@@ -63,7 +65,8 @@ export function mountWorkspace(app: HTMLElement): () => void {
     ['timeline', 'route', 'ไทม์ไลน์'], ['gantt', 'chart-gantt', 'แกนต์'],
   ] as const;
   let state: AppState | null = null;
-  let reminders: Reminders = { enabled: true, items: [] };
+  let notifications: NotificationFeed = { preferences: defaultNotificationPreferences, items: [] };
+  const inboxFilters = { ...initialInboxFilters };
   let generation = 0;
   let loading = false;
   let checking = false;
@@ -87,7 +90,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
   const boardTask = () => state.tasks.find(task => task.id === taskBoardPath.at(-1));
   const title = () => ui.page === 'project' ? project()?.name || 'โปรเจกต์' : sharedProject()?.name ?? pageNames[ui.page];
   const workspaceTasks = () => state.tasks.filter(t => t.workspaceId === ui.workspaceId);
-  const unread = () => reminders.items.filter(item => !item.alreadyRead).length;
+  const unread = () => notifications.items.filter(item => !item.alreadyRead).length;
   const hasFilters = () => Boolean(ui.status || ui.priority || ui.metric);
   function clearFilters() { ui.status = ''; ui.priority = ''; ui.metric = ''; }
 
@@ -177,7 +180,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     return `<header class="topbar"><button class="mobile-menu icon-btn" data-action="menu" aria-label="เปิดเมนู" aria-expanded="${ui.menu}">${icon('menu')}</button>
     <div class="breadcrumbs">${navigation}</div>
     <div class="top-actions">${boardTask() || ['overview', 'mine', 'tasks', 'project'].includes(ui.page) ? '' : taskSearch()}
-    <button class="notify icon-btn" data-page="inbox" aria-label="การแจ้งเตือน ${count} รายการที่ยังไม่อ่าน">${icon('bell', 19)}${count ? '<i></i>' : ''}</button>
+    <button type="button" class="notify icon-btn" data-page="inbox" aria-label="การแจ้งเตือน ${count} รายการที่ยังไม่อ่าน"${ui.page === 'inbox' ? ' aria-current="page"' : ''}>${icon('bell', 19)}${count ? `<span class="notify-count" aria-hidden="true">${count > 99 ? '99+' : count}</span>` : ''}</button>
     ${state.user.demo ? '' : `<button type="button" class="icon-btn" data-action="feedback" aria-label="ส่งข้อเสนอแนะ" aria-haspopup="dialog" title="ส่งข้อเสนอแนะ">${icon('message-square', 19)}</button>`}</div></header>`;
   }
   function taskSearch(inList = false) {
@@ -595,16 +598,16 @@ export function mountWorkspace(app: HTMLElement): () => void {
     try { await api(path, 'PATCH', { status, version: t.version, confirmResponsibility: confirmed }); await refresh(); notify('ย้ายไป “' + statusLabel[status] + '” แล้ว'); }
     catch (e) { notify(e.message); await refresh(); }
   }
-  function simplePage() {
-    const inbox = ui.page === 'inbox';
-    const items = inbox ? reminders.items : state.trash.filter(t => t.workspaceId === ui.workspaceId);
-    const intro = inbox ? 'งานที่คุณรับผิดชอบซึ่งใกล้ครบกำหนดหรือเลยกำหนดส่ง' : 'กู้คืนงานที่ลบในพื้นที่ทำงานนี้ได้ภายในวันที่ระบุ';
-    return `<div class="heading basic"><div><h1>${esc(title())}</h1><p>${intro}</p></div>
-    ${inbox && unread() ? `<button class="secondary" data-action="read-all">${icon('check-check', 16)}อ่านทั้งหมด</button>` : ''}</div>
-    <div class="utility-list">${items.length ? items.map(item => inbox ?
-      `<button class="utility-row reminder-row" data-reminder="${esc(item.taskId)}"><span class="utility-icon ${item.kind}">${icon('alarm-clock', 20)}</span><span class="row-text"><b>${esc(item.title)}</b><small>${esc(item.workspaceName)} · ${item.kind === 'overdue' ? 'เลยกำหนด' : 'ครบกำหนด'} ${dateLabel(item.dueDate)}</small></span>${item.alreadyRead ? '' : '<i class="unread-dot"></i>'}${icon('chevron-right', 16)}</button>` :
+  function trashPage() {
+    const items = state.trash.filter(t => t.workspaceId === ui.workspaceId);
+    return `<div class="heading basic"><div><h1>${esc(title())}</h1><p>กู้คืนงานที่ลบในพื้นที่ทำงานนี้ได้ภายในวันที่ระบุ</p></div></div>
+    <div class="utility-list">${items.length ? items.map(item =>
       `<div class="utility-row"><span class="utility-icon">${icon('trash-2', 20)}</span><span class="row-text"><b>${esc(item.title)}</b><small>กู้คืนได้ถึง ${esc(new Date(item.expiresAt).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }))} น. · ${Number(item.deletedCount) || 1} งาน</small></span>${Date.parse(item.expiresAt) <= Date.now() ? '<small>หมดเวลากู้คืน</small>' : `<button class="secondary" data-restore="${esc(item.id)}">${icon('rotate-ccw', 15)}กู้คืน</button>`}</div>`).join('') :
-        `<div class="empty-panel"><span>${icon(inbox ? 'bell' : 'trash-2', 25)}</span><h2>${inbox ? (reminders.enabled ? 'ยังไม่มีการแจ้งเตือน' : 'ปิดการแจ้งเตือนอยู่') : 'ถังขยะว่างอยู่'}</h2><p>${inbox ? 'ปรับการแจ้งเตือนกำหนดส่งได้ในหน้าตั้งค่า' : 'งานที่ย้ายเข้าถังขยะจะปรากฏที่นี่'}</p></div>`}</div>`;
+      `<div class="empty-panel"><span>${icon('trash-2', 25)}</span><h2>ถังขยะว่างอยู่</h2><p>งานที่ย้ายเข้าถังขยะจะปรากฏที่นี่</p></div>`}</div>`;
+  }
+  function drawInboxItems() {
+    const list = app.querySelector<HTMLElement>('[data-inbox-items]');
+    if (list) list.innerHTML = notificationItems(notifications, inboxFilters);
   }
   function render() {
     if (!state) return;
@@ -618,7 +621,8 @@ export function mountWorkspace(app: HTMLElement): () => void {
     const content = parent ? taskBoardPage(parent)
       : ui.page === 'overview' ? renderOverview(workspaceTasks(), state.people, workspace(), selectedDueDate)
         : ui.page === 'shared' ? sharedPageContent()
-          : ['inbox', 'trash'].includes(ui.page) ? simplePage() : taskPage();
+          : ui.page === 'inbox' ? notificationsPage(notifications, inboxFilters, unread())
+            : ui.page === 'trash' ? trashPage() : taskPage();
     setTheme();
     document.title = (parent?.title ?? title()) + ' · MeTeam';
     app.innerHTML = `<div class="shell ${ui.menu ? 'menu-open' : ''}">${sidebar()}${ui.menu ? '<button class="scrim" data-action="menu" aria-label="ปิดเมนู"></button>' : ''}
@@ -633,7 +637,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     if (content) content.inert = narrowScreen.matches && ui.menu;
   }
   narrowScreen.addEventListener('change', () => { if (ui.menu) { ui.menu = false; render(); } else syncNavigation(); }, listeners);
-  function applyState(next, alerts) {
+  function applyState(next: AppState, alerts: NotificationFeed) {
     const differentUser = state && state.user.id !== next.user.id;
     const lostWorkspace = ui.workspaceId && !next.workspaces.some(w => w.id === ui.workspaceId);
     if (shareDialog && (differentUser || lostWorkspace || (shareDialog.projectId
@@ -648,6 +652,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
       selectedDueDate = '';
       ui.page = 'overview'; ui.projectId = null; ui.workspaceId = null; ui.query = ''; ui.menu = false; clearFilters();
       if (differentUser) {
+        Object.assign(inboxFilters, initialInboxFilters);
         boardMoves.length = 0;
         syncTaskAccess(null);
       }
@@ -655,7 +660,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     state = next;
     if (activeTaskFolder && !next.taskFolders?.some(folder => folder.id === activeTaskFolder)) activeTaskFolder = null;
     while (taskBoardPath.length && !boardTask()) taskBoardPath.pop();
-    reminders = alerts;
+    notifications = alerts;
     if (!ui.workspaceId && ui.page === 'project' && ui.projectId) {
       const matchedProject = next.projects.find(p => p.id === ui.projectId);
       if (matchedProject && next.workspaces.some(w => w.id === matchedProject.workspaceId)) {
@@ -699,7 +704,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     const savedMoves = boardMoves.filter(move => move.saved);
     loading = true;
     try {
-      const [next, alerts] = await Promise.all([api<AppState>('/api/state'), api<Reminders>('/api/reminders')]);
+      const [next, alerts] = await Promise.all([api<AppState>('/api/state'), api<NotificationFeed>('/api/notifications')]);
       if (ticket === generation) {
         requireWorkspaceAccess(next, requireAccount);
         savedMoves.forEach(discardBoardMove);
@@ -767,6 +772,8 @@ export function mountWorkspace(app: HTMLElement): () => void {
   async function loginPage(resetToken: string | null = null, message = '', googleSetup = false, forgotPassword = false) {
     ++generation;
     state = null;
+    notifications = { preferences: defaultNotificationPreferences, items: [] };
+    Object.assign(inboxFilters, initialInboxFilters);
     loading = false;
     boardMoves.length = 0;
     boardNeedsDraw = false;
@@ -785,13 +792,13 @@ export function mountWorkspace(app: HTMLElement): () => void {
     if (goHome) location.replace('/');
   }
   setupDialogs({
-    state: () => state, workspace, ui, reminders: () => reminders, refresh, notify, navigate, switchWorkspace,
+    state: () => state, workspace, ui, notifications: () => notifications, refresh, notify, navigate, switchWorkspace,
     boardTask, openSharedBoard, confirmBoardMove,
     selectTaskFolder: (id: string) => { activeTaskFolder = id; render(); },
     signedOut, loginPage, enter, render, focusReturn: () => lastFocus
   });
   app.addEventListener('click', async event => {
-    const b = (event.target as Element).closest<HTMLButtonElement | HTMLAnchorElement>('[data-page],[data-action],[data-project],[data-view],[data-list-mode],[data-list-scope],[data-task-folder],[data-metric],[data-unfilter],[data-restore],[data-reminder],[data-shared-project],[data-shared-task],[data-account-invite]');
+    const b = (event.target as Element).closest<HTMLButtonElement | HTMLAnchorElement>('[data-page],[data-action],[data-project],[data-view],[data-list-mode],[data-list-scope],[data-task-folder],[data-metric],[data-unfilter],[data-restore],[data-notification-open],[data-notification-toggle],[data-inbox-read],[data-shared-project],[data-shared-task],[data-account-invite]');
     if (!b || !state) return;
     if (b instanceof HTMLAnchorElement && (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)) return;
     event.preventDefault();
@@ -894,26 +901,48 @@ export function mountWorkspace(app: HTMLElement): () => void {
         } finally { b.disabled = false; }
         return;
       }
-      if (d.reminder) {
-        if (!(b instanceof HTMLButtonElement) || b.disabled) return;
-        b.disabled = true;
-        try {
-          await withLoading('กำลังโหลดข้อมูล…', async () => {
-            await api('/api/reminders', 'PATCH', { taskId: d.reminder });
-            await refresh();
-          });
-          if (state.tasks.some(t => t.id === d.reminder)) openTask(taskContext, d.reminder);
-        } finally { b.disabled = false; }
+      if (d.inboxRead) {
+        inboxFilters.unreadOnly = d.inboxRead === 'unread';
+        inboxFilters.limit = initialInboxFilters.limit;
+        for (const tab of app.querySelectorAll<HTMLButtonElement>('[data-inbox-read]')) {
+          tab.setAttribute('aria-pressed', String(tab === b));
+        }
+        drawInboxItems();
         return;
       }
-      if (d.action === 'read-all') {
+      if (d.action === 'inbox-more') {
+        const visible = new Set([...app.querySelectorAll<HTMLButtonElement>('[data-notification-open]')].map(button => button.dataset.notificationOpen));
+        inboxFilters.limit += initialInboxFilters.limit;
+        drawInboxItems();
+        [...app.querySelectorAll<HTMLButtonElement>('[data-notification-open]')]
+          .find(button => !visible.has(button.dataset.notificationOpen))?.focus();
+        return;
+      }
+      if (d.notificationOpen || d.notificationToggle || d.action === 'read-all') {
         if (!(b instanceof HTMLButtonElement) || b.disabled) return;
+        const accountId = state.user.id;
+        const item = notifications.items.find(entry => entry.id === (d.notificationOpen ?? d.notificationToggle));
+        if (!item && d.action !== 'read-all') return;
+        const update = item ? { id: item.id, read: Boolean(d.notificationOpen) || !item.alreadyRead } : { readAll: true };
         b.disabled = true;
         try {
-          await withLoading('กำลังบันทึกการแจ้งเตือน…', async () => {
-            await api('/api/reminders', 'PATCH', { readAll: true });
+          await withLoading(d.notificationOpen ? 'กำลังเปิดงาน…' : 'กำลังบันทึกการแจ้งเตือน…', async () => {
+            await api('/api/notifications', 'PATCH', update);
             await refresh();
           });
+          if (ui.page !== 'inbox' || state?.user.id !== accountId) return;
+          const current = notifications.items.find(entry => entry.id === item?.id);
+          const focus = item ? app.querySelector<HTMLElement>(`[${d.notificationOpen ? 'data-notification-open' : 'data-notification-toggle'}="${CSS.escape(item.id)}"]`) : null;
+          (focus ?? app.querySelector<HTMLElement>('.inbox-tabs [aria-pressed="true"]'))?.focus({ preventScroll: true });
+          if (d.notificationOpen) {
+            if (!current || !state.tasks.some(task => task.id === current.taskId)) {
+              notify('รายการนี้ไม่พร้อมใช้งานแล้ว');
+              return;
+            }
+            const activity = 'commentId' in current ? { tab: 'comments' as const, id: current.commentId }
+              : current.kind === 'changed' ? { tab: 'history' as const, id: current.historyId } : undefined;
+            openTask(taskContext, current.taskId, { activity });
+          }
         } finally { b.disabled = false; }
         return;
       }
@@ -952,6 +981,13 @@ export function mountWorkspace(app: HTMLElement): () => void {
       showDialog(d.action);
     } catch (e) { notify(e.message); }
   }, listeners);
+  app.addEventListener('change', event => {
+    const field = event.target;
+    if (!(field instanceof HTMLSelectElement) || !field.hasAttribute('data-notification-category')) return;
+    inboxFilters.category = notificationPreferences.find(key => key === field.value) ?? 'all';
+    inboxFilters.limit = initialInboxFilters.limit;
+    drawInboxItems();
+  }, listeners);
   app.addEventListener('input', event => {
     if (!(event.target instanceof HTMLInputElement) || event.target.id !== 'global-search') return;
     ui.query = event.target.value;
@@ -979,11 +1015,11 @@ export function mountWorkspace(app: HTMLElement): () => void {
     const savedMoves = boardMoves.filter(move => move.saved);
     checking = true;
     try {
-      const [next, alerts] = await Promise.all([api<AppState>('/api/state'), api<Reminders>('/api/reminders')]);
+      const [next, alerts] = await Promise.all([api<AppState>('/api/state'), api<NotificationFeed>('/api/notifications')]);
       if (ticket !== generation || boardTicket !== boardMoveRevision || busy()) return;
       requireWorkspaceAccess(next);
       savedMoves.forEach(discardBoardMove);
-      if (savedMoves.length || boardNeedsDraw || JSON.stringify(next) !== JSON.stringify(state) || JSON.stringify(alerts) !== JSON.stringify(reminders)) {
+      if (savedMoves.length || boardNeedsDraw || JSON.stringify(next) !== JSON.stringify(state) || JSON.stringify(alerts) !== JSON.stringify(notifications)) {
         applyState(next, alerts);
       }
     } catch (e) {

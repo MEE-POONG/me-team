@@ -6,6 +6,8 @@ import { usernameHint, usernamePattern } from '../shared/account';
 import { taskBoardColumn, taskBoardColumnIds } from '../shared/task-board';
 import { billingMarkup, bindBillingPanel, type BillingReturn } from './billing';
 import { confirmAction } from './notice';
+import { notificationCategories } from './notifications';
+import { notificationPreferences } from '../shared/notifications';
 
 let context;
 let modal: HTMLDialogElement | null;
@@ -176,9 +178,16 @@ async function updateWithImage(form: HTMLFormElement, kind: ImageEntity, id: str
 }
 function settings() {
   const u = context.state().user;
+  const alerts = context.notifications().preferences;
   const choices = (key: string, values: Record<string, [string, string?]>) => Object.entries(values).map(([val, [label, glyph]]) => `<button type="button" class="choice ${u[key] === val ? 'selected' : ''}" aria-pressed="${u[key] === val}" data-setting="${key}" data-value="${val}">${glyph ? icon(glyph, 15) : `<i class="color-sample ${val}"></i>`}${label}${u[key] === val ? icon('check', 13) : ''}</button>`).join('');
+  const alertSettings = notificationPreferences.map(key => {
+    const { label, help } = notificationCategories[key];
+    return `<div class="reminder-setting"><span><b id="notification-setting-${key}">${label}</b><small id="notification-help-${key}">${help}</small></span>
+      <button type="button" class="switch" role="switch" aria-labelledby="notification-setting-${key}" aria-describedby="notification-help-${key}" aria-checked="${alerts[key]}" data-alert-setting="${key}"><i></i></button></div>`;
+  }).join('');
   content('ตั้งค่า', `<h3>รูปลักษณ์</h3><p class="form-help">บันทึกตัวเลือกไว้กับบัญชีของคุณ</p><div class="setting-row"><h4>สีหลัก</h4><div class="choices">${choices('accent', { green: ['เขียว'], blue: ['น้ำเงิน'] })}</div></div>
-    <div class="setting-row"><h4>โหมดหน้าจอ</h4><div class="choices">${choices('mode', { system: ['ตามอุปกรณ์', 'monitor'], light: ['สว่าง', 'sun'], dark: ['มืด', 'moon'] })}</div></div><div class="setting-row reminder-setting"><span><b>แจ้งเตือนกำหนดส่งในเว็บ</b><small>งานที่มอบหมายให้คุณ ภายใน 3 วันและงานเลยกำหนด</small></span><button class="switch" role="switch" aria-label="แจ้งเตือนกำหนดส่งในเว็บ" aria-checked="${context.reminders().enabled}" data-alert-setting><i></i></button></div>
+    <div class="setting-row"><h4>โหมดหน้าจอ</h4><div class="choices">${choices('mode', { system: ['ตามอุปกรณ์', 'monitor'], light: ['สว่าง', 'sun'], dark: ['มืด', 'moon'] })}</div></div>
+    <section class="setting-row notification-settings"><h3>การแจ้งเตือนในเว็บ</h3>${alertSettings}</section>
     ${u.demo ? '' : '<div class="dialog-actions"><button type="button" class="secondary" data-panel="billing">แพ็กเกจและโควตาโปรเจกต์</button></div>'}`);
 }
 function countDescendants(rootId: string, tasks: Task[]): number {
@@ -481,14 +490,21 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
       if (d.switch) { context.switchWorkspace(d.switch); return; }
       if ('clear' in d) { Object.assign(context.ui, { status: '', priority: '', metric: '' }); el.close(); context.render(); return; }
       if (d.auth || 'logout' in d) { await context.signedOut({ goHome: 'logout' in d }); return; }
-      if (d.setting || 'alertSetting' in d) {
+      const preference = notificationPreferences.find(key => key === d.alertSetting);
+      if (d.setting || preference) {
         if (el.dataset.saving) return;
         el.dataset.saving = '1';
         setLoadingNotice(el, 'กำลังบันทึกการตั้งค่า…');
         try {
           if (d.setting) await api('/api/settings', 'PATCH', { [d.setting]: d.value });
-          else await api('/api/reminders', 'PATCH', { enabled: !context.reminders().enabled });
-          await context.refresh(); if (el.open) { settings(); el.querySelector<HTMLElement>(d.setting ? '[data-setting="' + d.setting + '"][data-value="' + d.value + '"]' : '[data-alert-setting]')?.focus(); } context.notify('บันทึกการตั้งค่าแล้ว');
+          else await api('/api/notifications', 'PATCH', { preference, enabled: b.getAttribute('aria-checked') !== 'true' });
+          await context.refresh();
+          if (el.open) {
+            settings();
+            const target = d.setting ? `[data-setting="${d.setting}"][data-value="${d.value}"]` : `[data-alert-setting="${preference}"]`;
+            el.querySelector<HTMLElement>(target)?.focus({ preventScroll: true });
+          }
+          if (d.setting) context.notify('บันทึกการตั้งค่าแล้ว');
         } finally { delete el.dataset.saving; setLoadingNotice(el); }
         return;
       }

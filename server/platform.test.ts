@@ -1231,6 +1231,93 @@ test('due reminders respect the account, membership, active status and current d
   assert.deepEqual((await reminders()).items,[]);
 });
 
+test('the notification inbox tracks task activity, read state, and preferences per account', async t => {
+  const createClient = await fixture(t);
+  const owner = createClient(), member = createClient(), unrelated = createClient();
+  await owner.register('inbox-owner@example.test');
+  const {id:memberId} = await member.register('inbox-assignee@example.test');
+  await unrelated.register('inbox-unrelated@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{name:'ทดสอบกล่องแจ้งเตือน',type:'group'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  await member.call('POST','join',{token});
+  const {id:parentId} = await owner.call('POST','tasks',{title:'งานหลัก',workspaceId,workflow:'easy'},201);
+  const {id} = await owner.call('POST','tasks',{title:'งานย่อย',workspaceId,parentId,assigneeIds:[memberId],dueDate:'2020-01-01'},201);
+  const path = 'tasks/'+id;
+  const inbox = (client = member) => client.call('GET','notifications');
+  const update = (body: object) => member.call('PATCH','notifications',body);
+  const changeTask = async (fields: object) => owner.call('PATCH',path,{
+    ...fields, version:(await owner.state()).tasks.find(task => task.id === id).version,
+  });
+  const {items:[due,assignment]} = await inbox();
+  assert.equal(due.kind,'overdue');
+  assert.deepEqual([assignment.kind,assignment.taskId,assignment.workspaceName,assignment.alreadyRead],
+    ['assigned',id,'ทดสอบกล่องแจ้งเตือน',false]);
+  assert.equal(assignment.userId,undefined);
+  assert.deepEqual((await inbox(owner)).items,[]);
+  assert.deepEqual((await unrelated.call('PATCH','notifications',{id:assignment.id,read:true})).items,[]);
+  assert.equal((await inbox()).items[1].alreadyRead,false);
+
+  await update({id:due.id,read:true});
+  assert.equal((await member.call('GET','reminders')).items[0].alreadyRead,true);
+  await update({id:due.id,read:false});
+  assert.equal((await member.call('GET','reminders')).items[0].alreadyRead,false);
+  await changeTask({assigneeIds:[memberId],status:'doing',dueDate:'2020-01-02'});
+  const changed = (await inbox()).items.find(item => item.kind === 'changed');
+  assert.deepEqual(changed.status,{from:'todo',to:'doing'});
+  assert.deepEqual(changed.deadline,{from:'2020-01-01',to:'2020-01-02'});
+  assert.ok((await member.call('GET',path)).history.some(event => event.id === changed.historyId));
+  assert.equal((await inbox()).items.filter(item => item.kind === 'assigned').length,1);
+  await owner.call('PATCH',`tasks/${parentId}/board`,{action:'place',taskId:id,columnId:'done',confirmResponsibility:true});
+  assert.ok((await inbox()).items.some(item => item.kind === 'changed' && item.status?.to === 'done'));
+
+  const {id:commentId} = await owner.call('POST',path+'/comments',{bodyHtml:'<p><strong>ความคิดเห็น</strong></p>'},201);
+  assert.ok((await inbox()).items.some(item => item.kind === 'comment' && item.commentId === commentId));
+  const {id:responseId} = await member.call('POST',path+'/comments',{parentId:commentId,body:'ตอบกลับ'},201);
+  const [reply] = (await inbox(owner)).items;
+  assert.deepEqual([reply.kind,reply.commentId],['reply',responseId]);
+  assert.ok(!(await inbox()).items.some(item => item.commentId === responseId));
+  await update({preference:'comments',enabled:false});
+  assert.deepEqual((await inbox()).preferences,{due:true,assignments:true,comments:false,changes:true});
+  const muted = await owner.call('POST',path+'/comments',{body:'ระหว่างปิดการแจ้งเตือน'},201);
+  await update({preference:'comments',enabled:true});
+  assert.ok(!(await inbox()).items.some(item => item.commentId === muted.id));
+  assert.ok((await update({readAll:true})).items.every(item => item.alreadyRead));
+  await update({id:assignment.id,read:false});
+  assert.deepEqual((await inbox()).items.filter(item => !item.alreadyRead).map(item => item.id),[assignment.id]);
+
+  await update({preference:'assignments',enabled:false});
+  const {id:secondTask} = await owner.call('POST','tasks',{title:'งานอีกชิ้น',workspaceId},201);
+  await owner.call('PATCH','tasks/'+secondTask,{version:1,assigneeIds:[memberId],dueDate:'2099-01-01'});
+  const updates = (await inbox()).items.filter(item => item.taskId === secondTask);
+  assert.deepEqual(updates.map(item => item.kind),['changed']);
+  assert.deepEqual(updates[0].deadline,{from:'',to:'2099-01-01'});
+
+  await owner.call('POST',`workspaces/${workspaceId}/remove-member`,{userId:memberId});
+  assert.deepEqual((await inbox()).items,[]);
+});
+
+test('reply notifications from inherited task shares disappear when the share is revoked', async t => {
+  const createClient = await fixture(t);
+  const owner = createClient(), guest = createClient();
+  await owner.register('inbox-share-owner@example.test');
+  const {id:guestId} = await guest.register('inbox-share-guest@example.test');
+  const {id:workspaceId} = (await owner.state()).workspaces[0];
+  const {id:root} = await owner.call('POST','tasks',{workspaceId,title:'งานที่แชร์'},201);
+  const {id:child} = await owner.call('POST','tasks',{workspaceId,parentId:root,title:'งานย่อยที่แชร์'},201);
+  const shares = `tasks/${root}/shares`;
+  await owner.call('POST',shares,{delivery:'account',recipientId:guestId,role:'edit'});
+  const [invite] = (await guest.state()).taskInvites;
+  await guest.call('POST','task-shares/accept',{inviteId:invite.id});
+  const comments = `tasks/${child}/comments`;
+  const {id:parentId} = await guest.call('POST',comments,{body:'คำถามของผู้ร่วมงาน'},201);
+  const {id:replyId} = await owner.call('POST',comments,{parentId,body:'คำตอบ'},201);
+  const [reply] = (await guest.call('GET','notifications')).items;
+  assert.deepEqual([reply.kind,reply.commentId,reply.taskId,reply.workspaceName],['reply',replyId,child,undefined]);
+  const {shares:[share]} = await owner.call('GET',shares);
+  await owner.call('DELETE',`${shares}/${share.id}`);
+  assert.deepEqual((await guest.call('GET','notifications')).items,[]);
+});
+
 test('a deep subtree propagates mixed results, moves projects, and restores by deletion batch', async t => {
   const store = await testStore(t);
   const owner = 'owner';
