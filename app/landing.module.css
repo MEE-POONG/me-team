@@ -11,6 +11,7 @@
   color-scheme: light;
   color: var(--ink);
   background: #fff;
+  overflow-x: clip;
 }
 
 .landing main {
@@ -311,6 +312,7 @@
 
   .footerInner {
     flex-wrap: wrap;
+    padding-bottom: env(safe-area-inset-bottom);
   }
 
   .footerActions {

@@ -23,6 +23,7 @@
   color: var(--ink);
   background: var(--surface);
   scroll-behavior: smooth;
+  overflow-x: clip;
 }
 
 .guide main {
@@ -1116,6 +1117,53 @@
 }
 
 @media (max-width: 700px) {
+  .heroActions,
+  .ctaActions {
+    width: 100%;
+  }
+
+  .heroActions .button,
+  .ctaActions .button {
+    flex: 1 1 160px;
+  }
+
+  .toc {
+    flex-wrap: nowrap;
+    justify-content: flex-start;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    margin-inline: calc(var(--gutter) * -1);
+    padding: 0 var(--gutter) 4px;
+  }
+
+  .toc::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tocLink {
+    flex: none;
+    min-height: 38px;
+  }
+
+  .tabList {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    padding-bottom: 4px;
+  }
+
+  .tabList::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tabBtn {
+    flex: none;
+    min-height: 42px;
+    font-size: 13.5px;
+  }
+
   .hierarchyGrid,
   .stepsGrid,
   .menuGrid,
@@ -1124,6 +1172,15 @@
   .tipsGrid,
   .mockBoard {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .viewPanel,
+  .workflowCard,
+  .collabCard,
+  .stepCard,
+  .hierarchyCard,
+  .featureCard {
+    padding: 16px;
   }
 
   .mockCalendar {
@@ -1139,8 +1196,23 @@
     gap: 12px;
   }
 
+  .faqTrigger {
+    padding: 15px 16px;
+    font-size: 14.5px;
+    min-height: 52px;
+  }
+
+  .faqBody {
+    padding: 0 16px 16px;
+  }
+
   .ctaBanner {
-    padding: 24px 20px;
+    padding: 24px 18px;
+  }
+
+  .footerInner {
+    flex-wrap: wrap;
+    padding-block: 14px max(14px, env(safe-area-inset-bottom));
   }
 }
 

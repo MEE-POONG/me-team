@@ -117,7 +117,7 @@ input[type="checkbox"]:disabled { opacity: .58; cursor: default; }
 a{color:var(--accent);text-decoration:none}
 svg.icon{display:inline-block;flex:none;vertical-align:middle}
 h1,h2,h3,h4,p{margin:0}
-.shell{min-height:100dvh}
+.shell{min-height:100dvh;overflow-x:clip}
 .shell ::selection{background:var(--accent-soft);color:var(--accent-strong)}
 .sidebar{position:fixed;inset:0 auto 0 0;width:var(--rail-width);background:var(--rail);border-right:1px solid var(--line);display:flex;flex-direction:column;padding:0 16px;z-index:4}
 .brand{color:var(--text);display:flex;gap:10px;align-items:center;font-family:"Noto Thai",sans-serif;font-weight:760;font-size:27px;line-height:1.1;letter-spacing:-1.35px}
@@ -164,7 +164,7 @@ h1,h2,h3,h4,p{margin:0}
 .account b{font-weight:620;font-size:13px}
 .avatar{--avatar:#597a9d;display:inline-flex;vertical-align:middle;align-items:center;justify-content:center;flex:none;background:color-mix(in srgb,var(--avatar) 17%,var(--surface));color:color-mix(in srgb,var(--avatar) 82%,var(--text));width:29px;height:29px;border-radius:50%;font-size:11px;font-weight:650;line-height:1}
 .account>.avatar,.account-summary>.avatar{width:35px;height:35px;font-size:15px}
-.workspace{margin-left:var(--rail-width);min-width:0}
+.workspace{margin-left:var(--rail-width);min-width:0;overflow-x:clip}
 .topbar{height:62px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:16px;padding:0 clamp(22px,2.5vw,42px);background:var(--surface)}
 .breadcrumbs,.breadcrumbs button,.top-actions,.global-search,.day,.icon-btn,.primary,.secondary,.danger-btn,.tabs,.view-tab,.section-title,.viewbar,.member-stack,.filter-tag{display:flex;align-items:center}
 .breadcrumbs{gap:10px;color:var(--muted);font-size:12px;min-width:0}
@@ -597,7 +597,9 @@ button[data-button-loading]::after{
   :root{--rail-width:202px}.sidebar{padding:0 12px}.account{margin:0 -12px}.stat{padding:12px}.stats{gap:9px}.view-tab{padding-right:9px;padding-left:9px}
 }
 @media(max-width:900px){
-  .sidebar{transform:translateX(-101%);width:235px;box-shadow:var(--shadow);transition:transform .18s}
+  .sidebar{transform:translateX(-101%);width:min(86vw,268px);box-shadow:var(--shadow);transition:transform .18s}
+  .sidebar .side-nav{overscroll-behavior:contain}
+  .sidebar .account{padding-bottom:max(15px,env(safe-area-inset-bottom))}
   .menu-open .sidebar{transform:translateX(0)}.menu-open .scrim{display:block;position:fixed;inset:0;z-index:3;background:#182a214f}
   .workspace{margin-left:0}.topbar{padding:0 21px;height:56px;gap:9px}.mobile-menu{display:flex;flex:none}.top-actions{margin-left:auto}
   #main{padding:23px 23px 40px}
@@ -650,9 +652,26 @@ button[data-button-loading]::after{
   .viewbar .view-tab{justify-content:center;padding:6px 2px;min-height:44px;white-space:nowrap}
   .viewbar .view-tab svg{display:block;width:13px;height:13px;flex:none}
   .task-list-toolbar .task-list-search{flex:1 0 100%;height:44px}
+  .task-list-toolbar .task-list-search input{font-size:16px}
+  .task-folder-bar{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;padding-bottom:2px}
+  .task-folder-bar::-webkit-scrollbar{display:none}
+  .task-folder-bar .secondary{flex:none}
+  .task-list-toolbar .task-list-scope{flex:1 1 auto;min-width:0}
+  .task-list-toolbar .task-list-scope button{flex:1 1 0;justify-content:center;padding-inline:6px}
   .task-list-toolbar .list-mode button,.task-list-toolbar .filter-btn,.view-controls .filter-btn,.task-folder-bar .secondary{min-height:44px}
   .task-list-toolbar .list-mode button,.task-list-toolbar .filter-btn,.view-controls .filter-btn{min-width:44px}
   .task-board-heading .heading-actions{justify-content:flex-start}
+  .app-dialog[open]{width:100%;max-width:100%;max-height:92dvh;margin:auto 0 0;border-radius:16px 16px 0 0;display:flex;flex-direction:column}
+  .app-dialog .dialog-head{flex:none;padding:13px 16px}
+  .app-dialog .dialog-head h2{font-size:17px}
+  .app-dialog .dialog-head .icon-btn{width:40px;height:40px}
+  .app-dialog .dialog-body{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:16px 16px max(20px,env(safe-area-inset-bottom))}
+  .app-dialog :is(input,select,textarea){font-size:16px}
+  .app-dialog .form-footer button,.app-dialog .dialog-actions :is(button,a){min-height:44px}
+  .board-move-list{max-height:min(42dvh,280px)}
+  .board-move-item{align-items:center;min-height:46px;padding:10px 12px}
+  .board-move-item input{width:20px;height:20px;margin:0}
+  .share-invite-form{grid-template-columns:minmax(0,1fr)}
 }
 @media(max-width:410px){
   .due-week-label span:first-child{display:none}
