@@ -32,8 +32,9 @@ async function ownedWorkspaceIds(store:Store, userId:string):Promise<string[]> {
 async function ownProjectFilter(store:Store, userId:string, demo:ProjectAccount['demo'], now:number) {
   const options = {session:store.session};
   const owned = await ownedWorkspaceIds(store,userId);
+  const createdIn = await rows(store,'projects').distinct<string>('workspaceId',{creatorId:userId,demoSeed:{$ne:true}},options);
   const groups = await rows(store,'workspaces').find<QuotaWorkspace>({
-    _id:{$in:owned},type:'group',$or:[{teamProLifetime:true},{paidUntil:{$type:'string'}}],
+    _id:{$in:[...new Set([...owned,...createdIn])]},type:'group',$or:[{teamProLifetime:true},{paidUntil:{$type:'string'}}],
   },{...options,projection:{teamProLifetime:1,paidUntil:1}}).toArray();
   const teamIds = groups.filter(group => hasTeamPlan(group,now)).map(group => group._id);
   return {

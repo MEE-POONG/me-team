@@ -84,6 +84,15 @@ test('entity images follow membership and ownership, handle racing replacements 
   assert.equal(await rows(store,'history').countDocuments(),2);
   assert.equal((await rows(store,'tasks').findOne({_id:'child'})).version,2);
 
+  await rows(store,'projects').insertOne({_id:'member-project',id:'member-project',workspaceId:'team',creatorId:'member'});
+  const memberProject = 'projects/member-project';
+  assert.equal((await send('member',memberProject,'DELETE')).status,403);
+  assert.equal((await send('member',memberProject,'PUT','initial cover')).status,200);
+  assert.equal(await (await send('owner',memberProject)).text(),'initial cover');
+  assert.equal((await send('member',memberProject,'PUT','replacement')).status,403);
+  assert.equal((await send('owner',memberProject,'DELETE')).status,200);
+  assert.equal((await send('member',memberProject,'PUT','second cover')).status,403);
+
   const project = 'projects/project';
   const old = (await rows(store,'projects').findOne({_id:'project'})).image.resourceId;
   unavailable = old;

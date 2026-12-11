@@ -15,6 +15,7 @@ import { requireJoinedProjectSlot, requireProjectSlot } from './project-quota.ts
 import { updateProjectActivity } from './project-activity.ts';
 import { recordTaskActivity } from './notifications.ts';
 import { attachmentPath, type Attachment } from '../shared/attachments.ts';
+import { canCreateWorkspaceProject } from '../shared/workspace-permissions.ts';
 
 export { ApiError, choice, stringField } from './task-validation.ts';
 export { statusLabel as statusNames } from '../shared/workflow.ts';
@@ -66,7 +67,11 @@ function projectColor(value:unknown) {
 export async function createProject(s:Store, actorId:string, input:Input) {
   return atomic(s,async tx => {
     const workspaceId = idField(input.workspaceId);
-    if (await workspaceRole(tx,actorId,workspaceId,true) !== 'owner') throw new ApiError(403,'เฉพาะเจ้าของพื้นที่เท่านั้นที่สร้างโปรเจกต์ได้');
+    const role = await workspaceRole(tx,actorId,workspaceId,true);
+    if (role !== 'owner') {
+      const workspace = await rows(tx,'workspaces').findOne({_id:workspaceId},{...opt(tx),projection:{type:1}});
+      if (!canCreateWorkspaceProject(role,workspace?.type)) throw new ApiError(403,'คุณไม่มีสิทธิ์สร้างโปรเจกต์ในพื้นที่นี้');
+    }
     const color = input.color === undefined ? 'green' : projectColor(input.color);
     const plan = resolvePlan(input);
     const name = stringField(input.name,'ชื่อโปรเจกต์',100,true);

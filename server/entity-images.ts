@@ -10,16 +10,19 @@ import { ApiError, getTask, recordEvent } from './tasks.ts';
 import { taskInviteRecipientImage } from './task-invitations.ts';
 import { projectShareAccess } from './project-share-access.ts';
 import { updateProjectActivity } from './project-activity.ts';
+import { canCreateWorkspaceProject } from '../shared/workspace-permissions.ts';
 
 const models = {users:'User', workspaces:'Workspace', projects:'Project', tasks:'Task'} as const;
 type Kind = keyof typeof models;
 type Target = {kind:Kind; id:string};
+type ImageMethod = 'GET' | 'PUT' | 'DELETE';
 type ImageState = {image?:UploadedImage; imageRevision?:string; shared?:boolean; projectId?:string | null};
 
 const missing = () => new ApiError(404,'ไม่พบรายการนี้ในพื้นที่ที่เข้าถึงได้');
 
-async function imageState(store:Store, target:Target, userId:string, edit:boolean, lock = false):Promise<ImageState> {
+async function imageState(store:Store, target:Target, userId:string, method:ImageMethod, lock = false):Promise<ImageState> {
   const {kind,id} = target;
+  const edit = method !== 'GET';
   if (kind === 'tasks') {
     const task = await getTask(store,userId,id,false,lock ? 'write' : edit ? 'edit' : 'read');
     return {image:task.image,imageRevision:task.imageRevision,shared:task.shared,projectId:task.projectId};
@@ -32,7 +35,7 @@ async function imageState(store:Store, target:Target, userId:string, edit:boolea
     if (!await memberships.findOne({userId:id,workspaceId:{$in:shared.map(row => row.workspaceId)}},options)) throw missing();
   }
   const document = await rows(store,kind).findOne({_id:id}, {
-    ...options, projection:{image:1,imageRevision:1,workspaceId:1},
+    ...options, projection:{image:1,imageRevision:1,workspaceId:1,creatorId:1},
   });
   if (!document) throw missing();
   if (kind !== 'users') {
@@ -42,7 +45,12 @@ async function imageState(store:Store, target:Target, userId:string, edit:boolea
       return {image:document.image,shared:true};
     }
     if (!member) throw missing();
-    if (edit && member.role !== 'owner') throw new ApiError(403,'เฉพาะเจ้าของพื้นที่เท่านั้นที่เปลี่ยนรูปนี้ได้');
+    if (edit && member.role !== 'owner') {
+      const addingFirstCover = kind === 'projects' && method === 'PUT' && document.creatorId === userId &&
+        !document.image && !document.imageRevision;
+      const workspace = addingFirstCover ? await rows(store,'workspaces').findOne({_id:workspaceId},{...options,projection:{type:1}}) : null;
+      if (!canCreateWorkspaceProject(member.role,workspace?.type)) throw new ApiError(403,'เฉพาะเจ้าของพื้นที่เท่านั้นที่เปลี่ยนรูปนี้ได้');
+    }
     if (lock && kind === 'projects') await rows(store,'workspaces').updateOne({_id:workspaceId},{$inc:{mutationVersion:1}},options);
   }
   return {image:document.image,imageRevision:document.imageRevision};
@@ -90,7 +98,7 @@ async function persistChange(store:Store, req:IncomingMessage, target:Target, us
       {_id:digest(token),userId,expiresAt:{$gt:Date.now()}},{$set:{lastImageChange:revision}},options,
     );
     if (!session.matchedCount) throw new ApiError(401,'กรุณาเข้าสู่ระบบอีกครั้ง');
-    const current = await imageState(tx,target,userId,true,true);
+    const current = await imageState(tx,target,userId,replacement ? 'PUT' : 'DELETE',true);
     if (before.imageRevision !== current.imageRevision || before.image?.resourceId !== current.image?.resourceId) {
       throw new ApiError(409,'รูปภาพมีการเปลี่ยนแปลง กรุณาโหลดข้อมูลล่าสุดแล้วลองอีกครั้ง');
     }
@@ -130,18 +138,18 @@ export async function handleEntityImage(store:Store,req:IncomingMessage,res:Serv
   const match = /^\/api\/(users|workspaces|projects|tasks)\/([\w-]+)\/image$/.exec(path);
   if (!match) return false;
   const method = req.method;
-  if (!['GET','PUT','DELETE'].includes(method)) throw new ApiError(405,'รูปภาพรองรับ GET, PUT และ DELETE');
+  if (method !== 'GET' && method !== 'PUT' && method !== 'DELETE') throw new ApiError(405,'รูปภาพรองรับ GET, PUT และ DELETE');
   const target:Target = {kind:match[1] as Kind,id:match[2]};
   const {userId,before} = await atomic(store,async tx => {
     const user = await currentUser(tx,req);
     if (!user) throw new ApiError(401,'กรุณาเข้าสู่ระบบ');
-    return {userId:user.id,before:await imageState(tx,target,user.id,method !== 'GET')};
+    return {userId:user.id,before:await imageState(tx,target,user.id,method)};
   });
   if (method === 'GET') {
     await sendImage(res,service,before.image,before.shared ? () => atomic(store,async tx => {
       const user = await currentUser(tx,req);
       if (!user) throw new ApiError(401,'กรุณาเข้าสู่ระบบ');
-      await imageState(tx,target,user.id,false);
+      await imageState(tx,target,user.id,'GET');
     }) : undefined);
     return true;
   }

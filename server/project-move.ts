@@ -50,13 +50,14 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
     revokedShares:shareIds.length+codeIds.length+projectShareIds.length,
   };
   if (confirmation!==review) throw new ApiError(409,'ข้อมูลเปลี่ยนไป กรุณาเปิดหน้าตรวจสอบการย้ายอีกครั้ง');
-  await requireProjectSlot(store,actorId,destinationId,projectId);
+  const creatorId = project.creatorId ?? actorId;
+  await requireProjectSlot(store,creatorId,destinationId,projectId);
   await assignments.deleteMany(removedAssignment,options);
   await shares.deleteMany(linked,options);
   await codes.deleteMany(linked,options);
   await projectShares.deleteMany({projectId},options);
   await tasks.updateMany(source,{$set:{workspaceId:destinationId},$inc:{version:1}},options);
-  await projects.updateOne({_id:projectId,workspaceId:sourceId},{$set:{workspaceId:destinationId,memberIds,
-    creatorId:project.creatorId ?? actorId},$max:{lastActivityAt:new Date().toISOString()}},options);
+  await projects.updateOne({_id:projectId,workspaceId:sourceId},{$set:{workspaceId:destinationId,memberIds,creatorId},
+    $max:{lastActivityAt:new Date().toISOString()}},options);
   return {ok:true};
 }

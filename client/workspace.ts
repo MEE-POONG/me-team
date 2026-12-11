@@ -16,6 +16,7 @@ import { defaultNotificationPreferences, notificationPreferences, type Notificat
 import { statusLabel, statusOrder, workflowNames, type Status, type Plan } from '../shared/workflow';
 import { taskBoardColumn, taskBoardColumnIds } from '../shared/task-board';
 import { googleTaskLinkKey, parseWorkspaceRoute, readTaskLink, taskLinkPath, workspaceRoutePath, type WorkspacePage } from '../shared/routes';
+import { canCreateWorkspaceProject } from '../shared/workspace-permissions';
 import type { AppState, Project, Task, TaskContext } from './types';
 
 const demoAccountKey = 'meteam-selected-demo';
@@ -174,16 +175,17 @@ export function mountWorkspace(app: HTMLElement): () => void {
   }
   function sidebar() {
     const ws = workspace();
+    const canCreateProject = canCreateWorkspaceProject(ws.role, ws.type);
     const logo = entityImageSrc('workspaces', ws.id, ws.imageUrl);
     return `<aside class="sidebar" id="sidebar"><a class="brand" href="${workspaceRoutePath('overview')}" data-page="overview"><img width="36" height="36" src="/api/branding/logo" alt=""><span>MeTeam</span></a>
     <button class="ws-picker" data-action="workspaces" aria-haspopup="dialog" aria-label="พื้นที่ทำงานปัจจุบัน: ${esc(ws.name)} เปิดรายการพื้นที่ทำงาน"><span class="ws-symbol">${logo ? `<img src="${esc(logo)}" alt="">` : icon(ws.type === 'personal' ? 'user-round' : ws.type === 'organization' ? 'building-2' : 'layers', 18)}</span><span class="ws-lines"><b>${esc(ws.name)}</b></span>${icon('chevrons-up-down', 15)}</button>
     <nav class="side-nav" aria-label="เมนูหลัก"><div class="nav-label">พื้นที่ทำงาน</div>
     ${navButton('overview', 'ภาพรวมงาน', 'layout-dashboard')}${navButton('mine', 'งานของฉัน', 'circle-check-big')}${state.user.demo ? '' : navButton('shared', sharedPage, 'user-round-plus', (state.taskInvites?.length ?? 0) + (state.projectInvites?.length ?? 0))}${navButton('inbox', 'การแจ้งเตือน', 'bell', unread())}
-    <div class="nav-section"><div class="nav-label">โปรเจกต์ ${ws.role === 'owner' ? `<button class="icon-btn small" data-action="project" aria-label="เพิ่มโปรเจกต์">${icon('plus', 15)}</button>` : ''}</div>
+    <div class="nav-section"><div class="nav-label">โปรเจกต์ ${canCreateProject ? `<button class="icon-btn small" data-action="project" aria-label="เพิ่มโปรเจกต์">${icon('plus', 15)}</button>` : ''}</div>
     ${state.projects.filter(p => p.workspaceId === ws.id).map(p => {
       const current = ui.page === 'project' && ui.projectId === p.id;
       return `<div class="project-nav-item${current ? ' active' : ''}"><button class="nav-link project-link${current ? ' active' : ''}" data-project="${esc(p.id)}"${current ? ' aria-current="page"' : ''}><i style="--project:${projectColor(p.color)}"></i><span>${esc(p.name)}</span></button>${ws.role === 'owner' ? `<button type="button" class="icon-btn small project-nav-delete" data-action="project-delete" data-project-id="${esc(p.id)}" aria-label="ลบโปรเจกต์ ${esc(p.name)}" title="ลบโปรเจกต์">${icon('trash-2', 14)}</button>` : ''}</div>`;
-    }).join('') || (ws.role === 'owner' ? '<button class="quiet-action" data-action="project">เพิ่มโปรเจกต์แรก</button>' : '')}</div></nav>
+    }).join('') || (canCreateProject ? '<button class="quiet-action" data-action="project">เพิ่มโปรเจกต์แรก</button>' : '')}</div></nav>
     <div class="side-bottom">${ws.type === 'group' ? `<button class="nav-link" data-action="members">${icon('users', 19)}<span>ทีมและสมาชิก</span></button>` : ''}${navButton('trash', 'ถังขยะ', 'trash-2')}<a class="nav-link" href="/guide">${icon('book-open', 19)}<span>คู่มือการใช้งาน</span></a><button class="nav-link" data-action="settings">${icon('settings', 19)}<span>ตั้งค่า</span></button></div>
     <button class="account" data-action="account">${avatar(state.user)}<span><b>${esc(state.user.name)}</b><small>${state.user.demo ? 'บัญชีทดลอง' : 'บัญชีส่วนตัว'}</small></span>${icon('chevrons-up-down', 15)}</button>
   </aside>`;

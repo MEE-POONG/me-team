@@ -8,6 +8,7 @@ import { billingMarkup, bindBillingPanel, type BillingReturn } from './billing';
 import { confirmAction } from './notice';
 import { notificationCategories } from './notifications';
 import { notificationPreferences } from '../shared/notifications';
+import { canCreateWorkspaceProject } from '../shared/workspace-permissions';
 import { themeName } from './theme-editor';
 
 let context;
@@ -136,8 +137,10 @@ async function copyText(field: HTMLInputElement | HTMLTextAreaElement) {
 async function openCreated(form: HTMLFormElement) {
   setLoadingNotice(form.closest('dialog'), 'กำลังโหลดข้อมูลล่าสุด…');
   await context.refresh();
-  if (form.dataset.form === 'project') context.navigate('project', form.dataset.createdId);
-  else context.switchWorkspace(form.dataset.createdId);
+  if (form.dataset.form === 'project') {
+    if (context.workspace()?.id !== form.dataset.workspaceId) context.switchWorkspace(form.dataset.workspaceId);
+    context.navigate('project', form.dataset.createdId);
+  } else context.switchWorkspace(form.dataset.createdId);
 }
 
 async function createWithImage(form: HTMLFormElement, data: Record<string, FormDataEntryValue>) {
@@ -145,20 +148,28 @@ async function createWithImage(form: HTMLFormElement, data: Record<string, FormD
   const noun = project ? 'โปรเจกต์' : form.dataset.form === 'team' ? 'ทีม' : 'พื้นที่ทำงาน';
   const kind = project ? 'projects' : 'workspaces';
   if (!form.dataset.createdId) {
-    const payload = project ? { workspaceId: context.workspace().id, ...data, requiresTest: data.requiresTest === 'true' } :
+    const payload = project ? { ...data, workspaceId: form.dataset.workspaceId, requiresTest: data.requiresTest === 'true' } :
       form.dataset.form === 'team' ? { ...data, type: 'group' } : data;
     const { id } = await api('/api/' + kind, 'POST', payload);
     form.dataset.createdId = id;
     for (const field of form.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | HTMLButtonElement>('[name], [data-project-color]')) field.disabled = true;
   }
-  try { await saveEntityImage(kind, form.dataset.createdId, form); }
-  catch (error) {
-    const footer = form.querySelector('.form-footer');
-    footer.querySelector<HTMLElement>('[type=submit]').textContent = 'ลองบันทึกรูปอีกครั้ง';
-    if (!footer.querySelector('[data-open-created]')) footer.insertAdjacentHTML('afterbegin', `<button type="button" data-open-created class="secondary">เปิด${noun}</button>`);
-    throw new Error(`สร้าง${noun}แล้ว แต่ยังบันทึกรูปไม่ได้ · ${error.message}`);
+  if (!form.dataset.imageSaved) {
+    try {
+      await saveEntityImage(kind, form.dataset.createdId, form);
+      form.dataset.imageSaved = '1';
+    } catch (error) {
+      const footer = form.querySelector('.form-footer');
+      footer.querySelector<HTMLElement>('[type=submit]').textContent = 'ลองบันทึกรูปอีกครั้ง';
+      if (!footer.querySelector('[data-open-created]')) footer.insertAdjacentHTML('afterbegin', `<button type="button" data-open-created class="secondary">เปิด${noun}</button>`);
+      throw new Error(`สร้าง${noun}แล้ว แต่ยังบันทึกรูปไม่ได้ · ${error.message}`);
+    }
   }
-  await openCreated(form);
+  try { await openCreated(form); }
+  catch (error) {
+    form.querySelector<HTMLElement>('.form-footer [type=submit]').textContent = `ลองเปิด${noun}อีกครั้ง`;
+    throw new Error(`สร้าง${noun}แล้ว แต่ยังโหลดข้อมูลล่าสุดไม่ได้ · ${error.message}`);
+  }
 }
 
 async function updateWithImage(form: HTMLFormElement, kind: ImageEntity, id: string, path: string, label: string) {
@@ -232,7 +243,7 @@ function projectDelete(projectId?: string | null) {
       <div class="form-footer"><button type="button" class="secondary" data-close>ยกเลิก</button><button class="danger-btn" type="submit">${icon('trash-2', 15)}ลบโปรเจกต์</button></div>
     </form>`);
 }
-function panel(type, returned?: BillingReturn) {
+function panel(type, returned?: BillingReturn, projectWorkspaceId?: string) {
   const ui = context.ui;
   const user = context.state().user;
   if (type === 'account') return account();
@@ -287,8 +298,13 @@ function panel(type, returned?: BillingReturn) {
     return content('ออกจากทีม', `<form data-form="leave" data-id="${esc(ws.id)}"><p>ยืนยันการออกจาก ${esc(ws.name)}? คุณจะเข้าถึงงานของทีมนี้ได้อีกครั้งเมื่อเข้าร่วมด้วยรหัสเชิญใหม่</p>${footer('ยืนยันออกจากทีม')}</form>`);
   }
   if (type === 'workspace') return content('สร้างพื้นที่ทำงาน', `<form data-form="workspace">${input('ชื่อพื้นที่ทำงาน', 'name', 'required maxlength="100" autocomplete="off" autofocus')}<label class="field">ประเภทพื้นที่<select name="type">${options({ personal: 'ส่วนตัว', organization: 'องค์กร' }, 'personal')}</select></label>${imageEditor('โลโก้พื้นที่ทำงาน')}${footer('สร้างพื้นที่')}</form>`);
-  if (type === 'project') return content('สร้างโปรเจกต์', `<form data-form="project">${input('ชื่อโปรเจกต์', 'name', 'required maxlength="100" autocomplete="off" autofocus')}${projectColorFields(defaultProjectColor)}${planFields()}${imageEditor('ภาพปกโปรเจกต์')}${footer('สร้างโปรเจกต์')}</form>
-    ${user.demo ? '' : '<div class="dialog-actions"><button type="button" class="text-btn" data-panel="billing">ดูแพ็กเกจและโควตาโปรเจกต์</button></div>'}`);
+  if (type === 'project') {
+    const ws: Workspace | undefined = projectWorkspaceId
+      ? context.state().workspaces.find((item: Workspace) => item.id === projectWorkspaceId) : context.workspace();
+    if (!ws || !canCreateWorkspaceProject(ws.role, ws.type)) return;
+    return content('สร้างโปรเจกต์', `<form data-form="project" data-workspace-id="${esc(ws.id)}">${input('ชื่อโปรเจกต์', 'name', 'required maxlength="100" autocomplete="off" autofocus')}${projectColorFields(defaultProjectColor)}${planFields()}${imageEditor('ภาพปกโปรเจกต์')}${footer('สร้างโปรเจกต์')}</form>
+      ${user.demo ? '' : '<div class="dialog-actions"><button type="button" class="text-btn" data-panel="billing">ดูแพ็กเกจและโควตาโปรเจกต์</button></div>'}`);
+  }
   if (type === 'project-plan') {
     const project = findOwnedProject(ui.projectId);
     if (!project) return;
@@ -328,6 +344,10 @@ function panel(type, returned?: BillingReturn) {
 }
 export function showDialog(type, itemId?: string, returned?: BillingReturn) {
   if (!['account', 'settings', 'billing', 'feedback', 'workspaces', 'workspace', 'team', 'team-settings', 'profile', 'project', 'project-plan', 'project-delete', 'join', 'filters', 'members', 'task-folder-create', 'task-folder-move', 'task-folder-manage', 'task-project-move', 'task-delete', 'task-board-column-delete', 'task-board-card-move', 'task-board-column-move'].includes(type)) return;
+  if (type === 'project') {
+    const ws: Workspace | undefined = context.workspace();
+    if (!canCreateWorkspaceProject(ws?.role, ws?.type)) return;
+  }
   const targetProject = type === 'project-delete' ? findOwnedProject(itemId ?? context.ui.projectId)
     : type === 'project-plan' ? findOwnedProject(context.ui.projectId) : null;
   if ((type === 'project-delete' || type === 'project-plan') && !targetProject) return;
@@ -398,7 +418,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
     const ws = state.workspaces.find((w: Workspace) => w.id === task.workspaceId);
     if (!projects.length) {
       content('ย้ายงานเข้าโปรเจกต์', `<p class="form-help">${esc(task.title)}</p><p>ยังไม่มีโปรเจกต์ในพื้นที่ทำงานนี้</p>
-        <div class="dialog-actions">${ws?.role === 'owner' ? `<button type="button" class="primary" data-panel="project">${icon('plus', 16)}สร้างโปรเจกต์</button>` : ''}<button type="button" class="secondary" data-close>ปิด</button></div>`);
+        <div class="dialog-actions">${ws && canCreateWorkspaceProject(ws.role, ws.type) ? `<button type="button" class="primary" data-panel="project" data-workspace-id="${esc(ws.id)}">${icon('plus', 16)}สร้างโปรเจกต์</button>` : ''}<button type="button" class="secondary" data-close>ปิด</button></div>`);
     } else {
       const selected = task.projectId ?? '';
       const destinations = Object.fromEntries([['', 'ไม่ระบุโปรเจกต์'], ...projects.map((p: Project) => [p.id, p.name])]);
@@ -487,7 +507,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
         const download = document.createElement('a'); download.href = url; download.download = 'meteam-recovery-codes.txt';
         el.append(download); download.click(); download.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); return;
       }
-      if (d.panel) { panel(d.panel); el.setAttribute('aria-label', el.querySelector('h2').textContent); el.querySelector<HTMLElement>(['project-delete', 'billing'].includes(d.panel) ? '[data-close]' : '[autofocus]')?.focus(); return; }
+      if (d.panel) { panel(d.panel, undefined, d.workspaceId); el.setAttribute('aria-label', el.querySelector('h2').textContent); el.querySelector<HTMLElement>(['project-delete', 'billing'].includes(d.panel) ? '[data-close]' : '[autofocus]')?.focus(); return; }
       if (d.switch) { context.switchWorkspace(d.switch); return; }
       if ('clear' in d) { Object.assign(context.ui, { status: '', priority: '', metric: '' }); el.close(); context.render(); return; }
       if (d.auth || 'logout' in d) { await context.signedOut({ goHome: 'logout' in d }); return; }
@@ -549,7 +569,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn) {
     el.dataset.saving = '1'; f.inert = true; f.setAttribute('aria-busy', 'true');
     const button = f.querySelector<HTMLButtonElement>('[type="submit"]'); button.disabled = true;
     const closeButton = el.querySelector<HTMLButtonElement>('.dialog-head [data-close]'); closeButton.disabled = true;
-    if (!waitingForConfirmation) setLoadingNotice(el, f.dataset.deleted ? 'กำลังโหลดข้อมูลล่าสุด…' : f.dataset.createdId ? 'กำลังบันทึกรูป…' : formLoadingLabels[f.dataset.form] ?? 'กำลังบันทึกข้อมูล…');
+    if (!waitingForConfirmation) setLoadingNotice(el, f.dataset.deleted || f.dataset.imageSaved ? 'กำลังโหลดข้อมูลล่าสุด…' : f.dataset.createdId ? 'กำลังบันทึกรูป…' : formLoadingLabels[f.dataset.form] ?? 'กำลังบันทึกข้อมูล…');
     try {
       await validateImageSelection(f);
       switch (f.dataset.form) {
