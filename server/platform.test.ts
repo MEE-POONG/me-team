@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { nextStatus } from '../shared/workflow.ts';
 import { taskBoardColumn, taskBoardColumnIds } from '../shared/task-board.ts';
-import { parseWorkspaceRoute, readTaskLink, workspaceRoutePath } from '../shared/routes.ts';
+import { parseWorkspaceRoute, readTaskBoardLink, readTaskLink, taskBoardLinkPath, workspaceRoutePath } from '../shared/routes.ts';
 import { openDatabase } from './database.ts';
 import { atomic, rows } from './mongo.ts';
 import { createServer } from 'node:http';
@@ -2022,6 +2022,13 @@ test('workspace route helpers map each section and project to its own path', () 
   assert.equal(readTaskLink(url('/workspace/shared/projects/proj-123?task=task-42')),'task-42');
   assert.equal(readTaskLink(url('/guide?task=task-42')),null);
   assert.equal(readTaskLink(url('/workspace/tasks?task=%2Fbad')),null);
+  assert.equal(readTaskBoardLink(url('/workspace/tasks?board=task-42')),'task-42');
+  assert.equal(readTaskLink(url('/workspace/tasks?board=task-42')),null);
+  assert.equal(taskBoardLinkPath(url('/workspace/projects/proj-123?board=task-42&task=task-43&auth=google-success')),
+    '/workspace/projects/proj-123?board=task-42&task=task-43');
+  assert.equal(taskBoardLinkPath(url('/workspace/shared?board=task-42&task=%2Fbad')),'/workspace/shared?board=task-42');
+  assert.equal(taskBoardLinkPath(url('/workspace/tasks?board=%2Fbad')),null);
+  assert.equal(taskBoardLinkPath(url('/guide?board=task-42')),null);
 });
 
 test('signed-in real accounts redirect from / and /register to /workspace while guests and demo visitors stay', async t => {

@@ -2,7 +2,7 @@ import { api, contentSkeleton, esc, icon, setButtonLoading } from './ui';
 import { showNotice } from './notice';
 import { renderRecovery } from './recovery';
 import type { ShareInvite } from './task-shares';
-import { googleTaskLinkKey, readTaskLink, taskLinkPath, workspacePath } from '../shared/routes';
+import { googleTaskBoardLinkKey, googleTaskLinkKey, readTaskLink, taskBoardLinkPath, taskLinkPath, workspacePath } from '../shared/routes';
 import { brandingImagePath } from '../shared/branding';
 import { googleSetupPath, signupCodeLength, usernameHint, usernamePattern } from '../shared/account';
 import { collaborationQuery, googleCollaborationKey, readCollaborationId } from './collaboration';
@@ -19,6 +19,9 @@ export function startGoogleAuth(invite:ShareInvite | null) {
   const taskId = readTaskLink(url);
   if (taskId) sessionStorage.setItem(googleTaskLinkKey, taskId);
   else sessionStorage.removeItem(googleTaskLinkKey);
+  const boardPath = taskBoardLinkPath(url);
+  if (boardPath) sessionStorage.setItem(googleTaskBoardLinkKey, boardPath);
+  else sessionStorage.removeItem(googleTaskBoardLinkKey);
   location.assign('/api/auth/google');
 }
 
@@ -228,7 +231,7 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
         if(!googleOrigin) return startGoogleAuth(invite);
         const url = new URL(location.href);
         const taskId = readTaskLink(url);
-        const target=new URL(taskId ? taskLinkPath(taskId) : workspacePath,googleOrigin);
+        const target=new URL(taskBoardLinkPath(url) ?? (taskId ? taskLinkPath(taskId) : workspacePath),googleOrigin);
         const collaborationId = readCollaborationId(url);
         if (collaborationId) target.searchParams.set(collaborationQuery, collaborationId);
         const fragment=new URLSearchParams({[googleContinuation]:'1'});

@@ -518,8 +518,9 @@ h1,h2,h3,h4,p{margin:0}
 .project-person-role select:not([hidden]){max-width:100%;min-height:38px;border:1px solid var(--line);border-radius:7px;background:var(--surface)}
 .project-people-dialog [data-project-guests]{margin-top:8px}
 .project-people-dialog [data-helper-form]{margin:12px 0 18px}
-.person-picker{width:100%;min-width:0}
-.person-picker-options{margin:4px 0 0;padding:3px;border:1px solid var(--line);border-radius:8px;background:var(--surface);max-height:min(27dvh,175px);overflow:auto;list-style:none}
+.person-picker{position:relative;width:100%;min-width:0}
+.person-picker-options{position:absolute;inset:auto 0 auto;z-index:5;margin:4px 0 0;padding:3px;border:1px solid var(--line);border-radius:8px;background:var(--surface);color:var(--text);max-height:min(27dvh,175px);overflow:auto;overscroll-behavior:contain;list-style:none}
+.person-picker-options:popover-open{position:fixed;inset:auto;width:max-content;max-width:calc(100vw - 16px);margin:0;box-shadow:var(--shadow)}
 .person-picker-options li{display:flex;align-items:center;gap:9px;padding:6px 9px;border-radius:5px;cursor:pointer;overflow-wrap:anywhere}
 .person-picker-options .avatar{width:26px;height:26px}
 .person-picker-options li:hover,.person-picker-options li[aria-selected="true"]{background:var(--accent-soft);color:var(--accent-strong)}

@@ -1,5 +1,6 @@
 import type { Person } from './types';
 import { avatar, esc } from './ui';
+import { positionFieldPopover } from './dropdown';
 
 let sequence = 0;
 
@@ -10,7 +11,7 @@ export function personPicker(label: string, allowIdentifier = false) {
       role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="${listId}"
       autocomplete="off" autocapitalize="none" spellcheck="false"></label>
     <input type="hidden" name="${allowIdentifier ? 'recipientId' : 'userId'}">
-    <ul class="person-picker-options" id="${listId}" role="listbox" aria-label="${esc(label)}" hidden></ul>
+    <ul class="person-picker-options" id="${listId}" role="listbox" aria-label="${esc(label)}" popover="manual" hidden></ul>
     <p class="form-help person-picker-empty" role="status"></p>
   </div>`;
 }
@@ -23,13 +24,21 @@ export function bindPersonPicker(root: HTMLElement, people: Person[], allowIdent
   let candidates = people;
   let matches: Person[] = [];
   let active = -1;
+  let placement: AbortController | undefined;
+  const supportsPopover = typeof list.showPopover === 'function';
 
   function close() {
+    placement?.abort();
+    placement = undefined;
+    if (supportsPopover && list.matches(':popover-open')) list.hidePopover();
     active = -1;
     list.hidden = true;
     input.setAttribute('aria-expanded', 'false');
     input.removeAttribute('aria-activedescendant');
-    status.textContent = '';
+  }
+  function position() {
+    if (!input.isConnected || !input.getClientRects().length) return close();
+    positionFieldPopover(input, list, 0, Math.min(175, document.documentElement.clientHeight * 0.27));
   }
   function validate() {
     input.setCustomValidity(input.value && !selected.value && !allowIdentifier ? 'เลือกสมาชิกจากรายการ' : '');
@@ -37,16 +46,31 @@ export function bindPersonPicker(root: HTMLElement, people: Person[], allowIdent
   function open() {
     const query = selected.value ? '' : input.value.trim().toLocaleLowerCase('th');
     matches = candidates.filter(person => person.name.toLocaleLowerCase('th').includes(query));
-    close();
-    list.innerHTML = matches.map((person, index) => `<li id="${list.id}-${index}" role="option" aria-selected="false" data-person-index="${index}">
-      <span aria-hidden="true">${avatar(person)}</span><span>${esc(person.name)}</span>
-    </li>`).join('');
+    active = -1;
+    input.removeAttribute('aria-activedescendant');
     if (!matches.length) {
+      close();
       status.textContent = allowIdentifier ? 'พิมพ์อีเมลหรือชื่อผู้ใช้เพื่อเชิญ' : 'ไม่พบสมาชิกที่เลือกได้';
       return;
     }
+    status.textContent = '';
+    list.innerHTML = matches.map((person, index) => `<li id="${list.id}-${index}" role="option" aria-selected="false" data-person-index="${index}">
+      <span aria-hidden="true">${avatar(person)}</span><span>${esc(person.name)}</span>
+    </li>`).join('');
     list.hidden = false;
     input.setAttribute('aria-expanded', 'true');
+    if (!supportsPopover) return;
+    if (!list.matches(':popover-open')) list.showPopover();
+    if (!placement) {
+      placement = new AbortController();
+      const options = {signal:placement.signal};
+      document.addEventListener('scroll', event => {
+        if (event.target !== list) position();
+      }, {...options,capture:true});
+      window.addEventListener('resize', position, options);
+      root.closest('dialog')?.addEventListener('close', close, options);
+    }
+    position();
   }
   function select(index: number) {
     const person = matches[index];
@@ -85,6 +109,6 @@ export function bindPersonPicker(root: HTMLElement, people: Person[], allowIdent
     const option = (event.target as Element).closest<HTMLElement>('[data-person-index]');
     if (option) select(Number(option.dataset.personIndex));
   });
-  function reset() { selected.value = ''; input.value = ''; validate(); close(); }
+  function reset() { selected.value = ''; input.value = ''; status.textContent = ''; validate(); close(); }
   return { setPeople(next: Person[]) { candidates = next; reset(); }, reset };
 }

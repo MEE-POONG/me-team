@@ -8,10 +8,12 @@ async page => {
   const browser = page.context().browser();
   const adminContext = await browser.newContext({ viewport: { width: 1366, height: 850 } });
   const memberContext = await browser.newContext({ viewport: { width: 340, height: 660 }, reducedMotion: 'reduce' });
+  const advisorContext = await browser.newContext({ viewport: { width: 340, height: 660 }, reducedMotion: 'reduce' });
   const admin = await adminContext.newPage();
   const member = await memberContext.newPage();
+  const advisor = await advisorContext.newPage();
   const errors = [];
-  for (const screen of [page, admin, member]) {
+  for (const screen of [page, admin, member, advisor]) {
     screen.setDefaultTimeout(14000);
     screen.on('pageerror', error => errors.push(error.message));
   }
@@ -30,6 +32,40 @@ async page => {
     const dialog = screen.locator('.td-dialog[open]');
     await dialog.getByRole('heading',{name:title,exact:true}).waitFor();
     return dialog;
+  }
+  async function verifyBoardNavigation(projectId, projectName, parentId, parentTitle, childId, childTitle) {
+    const projectHeading = member.getByRole('main').getByRole('heading',{name:projectName,exact:true});
+    const boardHeading = member.getByRole('main').getByRole('heading',{name:parentTitle,exact:true});
+    const boardButton = member.locator(`button[data-action="open"][data-id="${parentId}"]`);
+    await boardButton.press('Enter');
+    await boardHeading.waitFor();
+    const boardUrl = member.url();
+    const params = () => new URL(member.url()).searchParams;
+    assert(params().get('board') === parentId, 'Opening a board did not update the URL');
+    await member.goBack();
+    await projectHeading.waitFor();
+    assert(await boardButton.evaluate(element=>element === document.activeElement), 'Back lost focus on the board opener');
+    await member.goForward();
+    await boardHeading.waitFor();
+    await member.reload();
+    await boardHeading.waitFor();
+    assert(member.url() === boardUrl, 'Reload did not restore the board address');
+    await member.locator(`button[data-action="open"][data-id="${childId}"]`).click();
+    const detail = member.getByRole('dialog',{name:childTitle,exact:true});
+    await detail.waitFor();
+    assert(params().get('board') === parentId && params().get('task') === childId, 'Details discarded the board address');
+    await member.reload();
+    await detail.getByRole('heading',{name:childTitle,exact:true}).waitFor();
+    await detail.getByRole('button',{name:'ปิดหน้าต่าง',exact:true}).click();
+    await boardHeading.waitFor();
+    assert(member.url() === boardUrl, 'Closing details did not restore the board address');
+    const desktop = await page.context().newPage({viewport:{width:1366,height:850}});
+    desktop.on('pageerror', error => errors.push(error.message));
+    try {
+      await desktop.goto(boardUrl);
+      await desktop.getByRole('main').getByRole('heading',{name:parentTitle,exact:true}).waitFor();
+      assert(new URL(desktop.url()).pathname === `/workspace/projects/${projectId}`, 'New tab opened the board under the wrong project');
+    } finally { await desktop.close(); }
   }
   async function editField(dialog, label) {
     await dialog.getByRole('button',{name:`แก้ไข${label}`,exact:true}).click();
@@ -60,6 +96,76 @@ async page => {
     await screen.waitForURL(/\/workspace(?:\/|$)/);
     const session = await screen.request.get(main+'/api/state?view=summary');
     assert(session.ok() && (await session.json()).user.emailVerified === true, 'Session has no verified email');
+    return email;
+  }
+  async function verifyAdvisorInvitation(team, projectId, projectName, originalId) {
+    const email = await register(advisor,'advisor');
+    const invitations = `${main}/api/collaboration/invitations`;
+    const shared = `${main}/workspace/shared`;
+    const project = `${main}/api/projects/${projectId}`;
+    const state = async () => (await advisor.request.get(`${main}/api/state?view=summary`)).json();
+    await member.getByRole('button',{name:'จัดการคน',exact:true}).click();
+    const people = member.getByRole('dialog',{name:`จัดการคน · ${projectName}`,exact:true});
+    await people.getByRole('tab',{name:'เชิญผู้ช่วย',exact:true}).click();
+    const panel = people.getByRole('tabpanel',{name:'เชิญผู้ช่วย',exact:true});
+    const recipient = panel.getByRole('combobox',{name:/ค้นหาสมาชิกทีม/});
+    await recipient.fill('Release QA owner');
+    const suggestion = panel.getByRole('option',{name:'Release QA owner',exact:true});
+    await suggestion.waitFor();
+    assert(await suggestion.locator('.avatar').count() === 1, 'The person suggestion had no avatar or initials');
+    assert(await people.evaluate(dialog=>dialog.getBoundingClientRect().height <= window.innerHeight * 0.96 + 1),
+      'Person suggestions exceeded the modal height limit');
+    await recipient.fill(email);
+    const role = panel.getByRole('button',{name:'บทบาท',exact:true});
+    const rolePosition = await role.evaluate(button=>button.getBoundingClientRect().top);
+    await role.click();
+    await panel.getByRole('option',{name:'ที่ปรึกษา',exact:true}).click();
+    assert(Math.abs(rolePosition - await role.evaluate(button=>button.getBoundingClientRect().top)) <= 1,
+      'The role button shifted after leaving the person search');
+    const sent = member.waitForResponse(response=>response.url()===invitations && response.request().method()==='POST');
+    await panel.getByRole('button',{name:'ส่งคำเชิญ',exact:true}).click();
+    const sentResponse = await sent;
+    assert(sentResponse.ok(), 'Could not send advisor invitation');
+    const {id,status} = await sentResponse.json();
+    assert(id && status === 'pending_approval', 'Advisor invitation did not require team approval');
+    await panel.getByText('รอหัวหน้าทีมอนุมัติ',{exact:true}).waitFor();
+    await people.getByRole('button',{name:'ปิด',exact:true}).click();
+    const received = (await (await advisor.request.get(invitations)).json()).received;
+    assert(!received.some(item=>item.id === id), 'Advisor saw the unapproved invitation');
+    await page.goto(shared);
+    await page.getByRole('button',{name:`อนุมัติ · ${projectName}`,exact:true}).click();
+    await settleNotice(page,'บันทึกสถานะคำเชิญแล้ว');
+    assert(!(await state()).sharedProjects.some(item=>item.id === projectId), 'Approval alone granted access to the project');
+    await advisor.goto(shared);
+    await advisor.getByRole('button',{name:`ยอมรับ · ${projectName}`,exact:true}).click();
+    await settleNotice(advisor,'ตอบรับคำเชิญแล้ว');
+    await advisor.getByRole('main').getByRole('heading',{name:projectName,exact:true}).waitFor();
+    const accepted = await state();
+    assert(accepted.sharedProjects.some(item=>item.id === projectId && item.advisor), 'Advisor could not open the accepted project');
+    assert(!accepted.workspaces.some(item=>item.id === team), 'Accepting an advisor invitation added the guest to the team');
+    assert(accepted.tasks.some(task=>task.id === originalId && task.canEdit === false), 'Advisor could edit an existing task');
+
+    await advisor.getByRole('button',{name:'สร้างงาน',exact:true}).click();
+    const create = advisor.getByRole('dialog',{name:'สร้างงาน · ที่ปรึกษา',exact:true});
+    await create.getByRole('textbox',{name:'ชื่องาน',exact:true}).fill(`${subject} advisor task`);
+    const description = 'รายละเอียดงานทดสอบสำหรับที่ปรึกษา';
+    await create.getByRole('textbox',{name:'รายละเอียด',exact:true}).fill(description);
+    const write = advisor.waitForResponse(response=>response.url()===`${project}/advisor-tasks` && response.request().method()==='POST');
+    await create.getByRole('button',{name:'สร้างงาน',exact:true}).click();
+    const created = await write;
+    assert(created.status() === 201, 'Advisor could not create a task');
+    const {id:createdId} = await created.json();
+    const endpoint = `${main}/api/tasks/${createdId}`;
+    const task = await (await page.request.get(endpoint)).json();
+    assert(task.description === description && (await state()).tasks.some(item=>item.id === createdId && item.canEditAsAdvisor),
+      'Advisor task details did not persist');
+    assert((await advisor.request.patch(`${endpoint}/advisor-details`,{headers:{Origin:main},data:{version:task.version,status:'doing'}})).status() === 403,
+      'Advisor could change workflow status');
+    const revoked = await page.request.patch(`${invitations}/${id}`,{headers:{Origin:main},data:{action:'revoke'}});
+    assert(revoked.ok() && (await advisor.request.get(endpoint)).status() === 404, 'Revocation left the advisor task accessible');
+    await advisor.goto(`${shared}/projects/${projectId}?task=${createdId}`);
+    await settleNotice(advisor,'ไม่พบงานนี้ หรือบัญชีนี้ไม่มีสิทธิ์เข้าถึง');
+    assert(advisor.url() === shared, 'Revoked advisor link retained a protected project or task');
   }
 
   try {
@@ -150,6 +256,7 @@ async page => {
     assert(savedProject.ok() && (await savedProject.json()).tasks.some(task=>task.id === childId && task.parentId === parentId),
       'Subtask was not saved under the parent');
     await parent.getByRole('button',{name:'ปิดหน้าต่าง',exact:true}).click();
+    await verifyBoardNavigation(projectId,projectName,parentId,parentTitle,childId,childTitle);
 
     const [ownerTask, memberTask] = await Promise.all([
       openTask(page,projectId,parentId,parentTitle), openTask(member,projectId,parentId,parentTitle),
@@ -183,6 +290,7 @@ async page => {
     await memberDraft.getByRole('button',{name:'ยกเลิก',exact:true}).click();
     assert((await latest()).title === committed, 'Review or cancellation changed the committed title');
     await currentMemberTask.getByRole('button',{name:'ปิดหน้าต่าง',exact:true}).click();
+    await verifyAdvisorInvitation(team,projectId,projectName,parentId);
 
     await member.getByRole('button',{name:'ส่งข้อเสนอแนะ',exact:true}).click();
     const feedbackForm = member.getByRole('dialog',{name:'ส่งข้อเสนอแนะ',exact:true});
@@ -231,10 +339,12 @@ async page => {
     await page.goto(main+'/workspace/projects/'+projectId);
     await page.getByRole('heading',{name:projectName,exact:true}).waitFor();
     assert(!errors.length,errors.join('\n'));
-    return {smtpVerifiedAccounts:2,joinedTeam:true,createdProject:true,subtaskSaved:true,differentFieldsPreserved:true,sameFieldDraftPreserved:true,
+    return {smtpVerifiedAccounts:3,joinedTeam:true,createdProject:true,subtaskSaved:true,boardNavigation:true,differentFieldsPreserved:true,sameFieldDraftPreserved:true,
+      advisorApprovedWithoutTeamMembership:true,advisorPermissionsChecked:true,advisorRevoked:true,
       officeMatchedReceipt:true,officeReferenceLookup:true,memberDenied:401,
       skeletonHeight,rowHeight,emptyAndErrorDistinct:true,retainedDuringRefresh:true,viewports:[1366,340],pageErrors:errors.length};
   } finally {
+    await advisorContext.close();
     await memberContext.close();
     await adminContext.close();
   }

@@ -1,5 +1,7 @@
 export const workspacePath = '/workspace';
 export const googleTaskLinkKey = 'meteam-google-task-link';
+export const googleTaskBoardLinkKey = 'meteam-google-task-board-link';
+export const taskBoardQuery = 'board';
 
 export type WorkspacePage = 'overview' | 'tasks' | 'mine' | 'shared' | 'inbox' | 'trash' | 'profile' | 'project';
 export type WorkspaceRoute = { page: WorkspacePage; projectId: string | null };
@@ -24,10 +26,28 @@ export function taskLinkPath(id: string): string {
   return `${pagePaths.tasks}?${new URLSearchParams({task: id})}`;
 }
 
-export function readTaskLink(url: URL): string | null {
+function readTaskLocationId(url: URL, key: string): string | null {
   if (!parseWorkspaceRoute(url.pathname)) return null;
-  const id = url.searchParams.get('task') ?? '';
+  const id = url.searchParams.get(key) ?? '';
   return /^[\w-]{1,128}$/.test(id) ? id : null;
+}
+
+export function readTaskLink(url: URL): string | null {
+  return readTaskLocationId(url, 'task');
+}
+
+export function readTaskBoardLink(url: URL): string | null {
+  return readTaskLocationId(url, taskBoardQuery);
+}
+
+export function taskBoardLinkPath(url: URL): string | null {
+  const id = readTaskBoardLink(url);
+  const route = parseWorkspaceRoute(url.pathname);
+  if (!id || !route) return null;
+  const params = new URLSearchParams({[taskBoardQuery]:id});
+  const taskId = readTaskLink(url);
+  if (taskId) params.set('task',taskId);
+  return `${workspaceRoutePath(route.page,route.projectId)}?${params}`;
 }
 
 export function parseWorkspaceRoute(pathname: string): WorkspaceRoute | null {
