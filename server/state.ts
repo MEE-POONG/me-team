@@ -23,7 +23,7 @@ function groupUsers(links: Document[], key: 'taskId' | 'workspaceId') {
   return groups;
 }
 
-export async function getState(store: Store, user: { id: string, demo?: boolean }) {
+export async function getState(store: Store, user: { id: string, demo?: boolean }, summary = false) {
   const options = { session: store.session };
   const byCreation = workspaceOrder;
   const memberships = await rows(store, 'members').find({ userId: user.id }, options).toArray();
@@ -107,7 +107,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   const data = await rows(store, 'tasks').find(taskScope, {
     ...options, projection: {
       _id: 0, id: 1, workspaceId: 1, projectId: 1, parentId: 1, creatorId: 1, title: 1,
-      description: 1, descriptionHtml: 1, status: 1, blocked: 1, priority: 1, startDate: 1, dueDate: 1, version: 1,
+      description: 1, ...(!summary && {descriptionHtml: 1}), status: 1, blocked: 1, priority: 1, startDate: 1, dueDate: 1, version: 1,
       expiresAt: 1, deletedRoot: 1, deletedBatch: 1, workflow: 1, requiresTest: 1, imageUrl:imageUrlFor('tasks'),
       board: 1, boardPlacement: 1,
       checklistProgress: {$let:{

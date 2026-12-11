@@ -1,4 +1,4 @@
-import { api, ApiError, avatar, dateLabel, entityImageSrc, esc, icon, projectColor, setButtonLoading, setLoadingNotice, shiftDate, terminal, todayKey } from './ui';
+import { api, apiJson, ApiError, avatar, dateLabel, entityImageSrc, esc, icon, projectColor, setButtonLoading, setLoadingNotice, shiftDate, terminal, todayKey } from './ui';
 import { readResetToken } from './recovery';
 import { openTask, syncTaskAccess } from './task';
 import { copyTaskLink, copyTaskLinkButton, taskCardId } from './task-links';
@@ -42,6 +42,16 @@ function writeWorkspaceCookie(value?: string) {
   } catch {
     // Workspace switching still works when the browser blocks cookies.
   }
+}
+
+async function readWorkspaceState(tag: string | null = null) {
+  const response = await fetch('/api/state?view=summary', {
+    credentials: 'same-origin', cache: 'no-store', headers: tag ? { 'If-None-Match': tag } : undefined,
+  });
+  return {
+    next: response.status === 304 ? null : await apiJson<AppState>(response),
+    tag: response.headers.get('etag'),
+  };
 }
 
 type PendingBoardMove = BoardCardMove & { parentId: string; userId: string; saved?: boolean };
@@ -91,6 +101,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     ['timeline', 'route', 'ไทม์ไลน์'], ['gantt', 'chart-gantt', 'แกนต์'],
   ] as const;
   let state: AppState | null = null;
+  let stateTag: string | null = null;
   let notifications: NotificationFeed = { preferences: defaultNotificationPreferences, items: [] };
   const inboxFilters = { ...initialInboxFilters };
   let generation = 0;
@@ -151,6 +162,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
     closeThemeEditor = openThemeEditor(state.user, async result => {
       if (state?.user.id !== accountId) return;
       state.user = { ...state.user, theme: result.theme, mode: result.theme.mode, themeVersion: result.version, themeImageUrl: result.themeImageUrl };
+      stateTag = null;
       setTheme();
       try { await refresh(); }
       catch { notify('บันทึกธีมแล้ว แต่โหลดข้อมูลล่าสุดไม่ได้ กรุณาลองรีเฟรช'); }
@@ -881,11 +893,12 @@ export function mountWorkspace(app: HTMLElement): () => void {
     const savedMoves = boardMoves.filter(move => move.saved);
     loading = true;
     try {
-      const [next, alerts] = await Promise.all([api<AppState>('/api/state'), api<NotificationFeed>('/api/notifications')]);
-      if (ticket === generation) {
+      const [{ next, tag }, alerts] = await Promise.all([readWorkspaceState(), api<NotificationFeed>('/api/notifications')]);
+      if (ticket === generation && next) {
         requireWorkspaceAccess(next, requireAccount);
         savedMoves.forEach(discardBoardMove);
         applyState(next, alerts);
+        stateTag = tag;
       }
     } finally { if (ticket === generation) loading = false; }
   }
@@ -950,6 +963,7 @@ export function mountWorkspace(app: HTMLElement): () => void {
   async function loginPage(resetToken: string | null = null, message = '', googleSetup = false, forgotPassword = false) {
     ++generation;
     state = null;
+    stateTag = null;
     collaborationQueue = null;
     collaborationError = false;
     collaborationLoading = false;
@@ -1168,9 +1182,10 @@ export function mountWorkspace(app: HTMLElement): () => void {
         };
         if (d.action === 'project-collaboration' && selected?.canInvite) {
           const roles = ['responsible'] as Array<'responsible' | 'helper' | 'member' | 'manager'>;
-          if (selected.canManage || selected.assigneeIds.includes(state.user.id)) roles.push('helper');
-          if (selected.canManage) roles.push('member');
-          if (selected.canManageManagers) roles.push('manager');
+          const teamLeader = workspace().role !== 'member';
+          if (teamLeader || selected.canManage || selected.assigneeIds.includes(state.user.id)) roles.push('helper');
+          if (teamLeader || selected.canManage) roles.push('member');
+          if (teamLeader || selected.canManageManagers) roles.push('manager');
           closeShareDialog();
           shareDialog = { projectId: selected.id, collaboration: true, close: openCollaborationInvite({ scopeType: 'project', scopeId: selected.id,
             title: `${workspace().name} › ${selected.name}`, roles, canShareRead: selected.canShare, openRead, onChange: taskContext.onCollaborationChange }) };
@@ -1254,13 +1269,16 @@ export function mountWorkspace(app: HTMLElement): () => void {
     const savedMoves = boardMoves.filter(move => move.saved);
     checking = true;
     try {
-      const [next, alerts] = await Promise.all([api<AppState>('/api/state'), api<NotificationFeed>('/api/notifications')]);
+      const [snapshot, alerts] = await Promise.all([readWorkspaceState(stateTag), api<NotificationFeed>('/api/notifications')]);
       if (ticket !== generation || boardTicket !== boardMoveRevision || busy()) return;
+      const next = snapshot.next ?? state;
       requireWorkspaceAccess(next);
       savedMoves.forEach(discardBoardMove);
-      if (savedMoves.length || boardNeedsDraw || JSON.stringify(next) !== JSON.stringify(state) || JSON.stringify(alerts) !== JSON.stringify(notifications)) {
+      const stateChanged = snapshot.next && (snapshot.tag ? snapshot.tag !== stateTag : JSON.stringify(next) !== JSON.stringify(state));
+      if (savedMoves.length || boardNeedsDraw || stateChanged || JSON.stringify(alerts) !== JSON.stringify(notifications)) {
         applyState(next, alerts);
       }
+      if (snapshot.next) stateTag = snapshot.tag;
       if (!changingInvitations.size) void loadCollaborations();
     } catch (e) {
       if (e.status === 401 && ticket === generation && boardTicket === boardMoveRevision && !busy()) await loginPage();

@@ -3,6 +3,7 @@ import { Binary } from 'mongodb';
 import { nextSeq, rows, type Store } from './mongo.ts';
 import { ApiError, noAccess } from './task-validation.ts';
 import { maxAttachmentUploadBytes, type Attachment } from '../shared/attachments.ts';
+import { matchesEntityTag } from './read-response.ts';
 
 // Each chunk stays well below MongoDB's per-document size limit.
 const chunkSize = 1024 * 1024;
@@ -30,22 +31,41 @@ export async function storeAttachments(tx: Store, taskId: string, commentId: str
   ), options);
 }
 
-export async function readAttachment(tx: Store, taskId: string, commentId: string | null, fileId: string) {
+function singleByteRange(header: string | undefined, size: number) {
+  const match = header && /^bytes=(\d*)-(\d*)$/i.exec(header.trim());
+  if (!match) return;
+  const [, start, end] = match;
+  if (!start && !end) return;
+  const first = start ? Number(start) : Math.max(0, size - Number(end));
+  const last = start && end ? Math.min(Number(end), size - 1) : size - 1;
+  return first >= size || first > last ? false : { first, last };
+}
+
+export async function readAttachment(tx: Store, taskId: string, commentId: string | null, fileId: string, headers: import('node:http').IncomingHttpHeaders) {
   const options = { session: tx.session };
   const file = await rows(tx, 'attachments').findOne({ _id: fileId, taskId, commentId }, options);
   if (!file) throw noAccess();
   const invalid = () => new ApiError(502, 'ข้อมูลไฟล์แนบไม่ครบถ้วน');
   if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > maxAttachmentUploadBytes) throw invalid();
-  const count = Math.ceil(file.size / chunkSize);
-  const chunks = await rows(tx, 'attachment_chunks').find<{ index: number; data: Binary }>({ taskId, fileId }, options)
+  const info = { name: file.name as string, size: file.size as number, tag: `"${fileId}"` };
+  if (matchesEntityTag(headers['if-none-match'], info.tag)) return { ...info, status: 304 as const };
+  const range = !headers['if-range'] || headers['if-range'] === info.tag ? singleByteRange(headers.range, info.size) : undefined;
+  if (range === false) return { ...info, status: 416 as const };
+  const { first, last } = range ?? { first: 0, last: info.size - 1 };
+  const startIndex = Math.floor(first / chunkSize);
+  const endIndex = Math.floor(last / chunkSize);
+  const count = endIndex - startIndex + 1;
+  const filter = range ? { taskId, fileId, index: { $gte: startIndex, $lte: endIndex } } : { taskId, fileId };
+  const chunks = await rows(tx, 'attachment_chunks').find<{ index: number; data: Binary }>(filter, options)
     .sort({ index: 1 }).limit(count + 1).toArray();
   if (chunks.length !== count) throw invalid();
   const parts = chunks.map(({ index, data }, position) => {
-    const expected = Math.min(chunkSize, file.size - position * chunkSize);
-    if (index !== position || !(data instanceof Binary) || data.length() !== expected) throw invalid();
-    return data.value();
+    const offset = (startIndex + position) * chunkSize;
+    const expected = Math.min(chunkSize, info.size - offset);
+    if (index !== startIndex + position || !(data instanceof Binary) || data.length() !== expected) throw invalid();
+    return data.value().subarray(Math.max(0, first - offset), Math.min(expected, last - offset + 1));
   });
-  return { name: file.name as string, bytes: Buffer.concat(parts, file.size) };
+  return { ...info, status: range ? 206 as const : 200 as const, parts, first, last };
 }
 
 export function downloadFileHeader(name: string) {

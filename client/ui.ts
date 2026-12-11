@@ -104,6 +104,10 @@ export async function api<T = any>(path: string, method = 'GET', data?: unknown)
     method, credentials:'same-origin', headers: data === undefined || multipart ? {} : {'Content-Type':'application/json'},
     body: multipart ? data : JSON.stringify(data),
   });
+  return apiJson<T>(response);
+}
+
+export async function apiJson<T>(response: Response): Promise<T> {
   const result = await response.json();
   if (!response.ok) {
     throw new ApiError(result.error || 'ไม่สามารถบันทึกข้อมูลได้', response.status);

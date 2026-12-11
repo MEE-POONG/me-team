@@ -14,6 +14,7 @@ import { loadThemeImage, saveTheme } from './theme.ts';
 import { checkOrigin, readJson } from './request.ts';
 import { addTaskAttachments, loadCommentImage, loadFileAttachment, postCommentWithAttachments, removeTaskAttachment, saveTaskWithAttachments, type ImageService } from './comment-files.ts';
 import { downloadFileHeader } from './attachments.ts';
+import { readJsonResponse } from './read-response.ts';
 import { ImageStorageError, redirectImage } from './image-resource.ts';
 import * as resource from './resource.ts';
 import { cleanupAfterCommit, cleanupQueuedImages, handleEntityImage } from './entity-images.ts';
@@ -63,7 +64,8 @@ async function completeRegistration(store: Store, req: IncomingMessage, res: Ser
   return { id };
 }
 
-async function route(store: Store, req: IncomingMessage, res: ServerResponse, path: string, body: Record<string, any>, getShareMail: typeof taskShareMail) {
+async function route(store: Store, req: IncomingMessage, res: ServerResponse, url: URL, body: Record<string, any>, getShareMail: typeof taskShareMail) {
+  const path = url.pathname;
   const method = req.method;
   const user = await currentUser(store, req);
   if (method === 'POST' && ['/api/demo', '/api/login'].includes(path)) {
@@ -80,7 +82,7 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, pa
     await startSession(store, req, res, user.id);
     return { ok: true, recoveryCodes: await issueRecoveryCodes(store, user.id) };
   }
-  if (method === 'GET' && path === '/api/state') return getState(store, user);
+  if (method === 'GET' && path === '/api/state') return getState(store, user, url.searchParams.get('view') === 'summary');
   if (method === 'GET' && path === collaborationInvitationsPath) return listCollaborationInvitations(store,user,Boolean(getShareMail()));
   if (method === 'GET' && path === '/api/reminders') return getReminders(store, user.id);
   if (method === 'PATCH' && path === '/api/reminders') return updateReminders(store, user.id, body);
@@ -256,13 +258,19 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
         const [, taskId, commentId, fileId] = fileRoute;
         if (method === 'GET' && fileId) {
           const file = await loadFileAttachment(store, req, taskId, commentId ?? null, fileId);
-          res.writeHead(200, {
-            'Content-Type': 'application/octet-stream', 'Content-Length': file.bytes.length,
-            'Content-Disposition': downloadFileHeader(file.name), 'Cache-Control': 'private, no-store',
+          const headers = { 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-store', ETag: file.tag };
+          if (file.status === 304 || file.status === 416) {
+            res.writeHead(file.status, { ...headers, ...(file.status === 416 ? { 'Content-Range': `bytes */${file.size}` } : {}) });
+            return res.end();
+          }
+          res.writeHead(file.status, {
+            ...headers, 'Content-Type': 'application/octet-stream', 'Content-Length': file.last - file.first + 1,
+            ...(file.status === 206 ? { 'Content-Range': `bytes ${file.first}-${file.last}/${file.size}` } : {}),
+            'Content-Disposition': downloadFileHeader(file.name),
             'Content-Security-Policy': "sandbox; default-src 'none'",
           });
-          res.end(file.bytes);
-          return;
+          for (const part of file.parts) res.write(part);
+          return res.end();
         }
         if (!commentId && method === 'POST' && !fileId) return json(res, 201, await addTaskAttachments(store, req, taskId));
         if (!commentId && method === 'DELETE' && fileId) return json(res, 200, await removeTaskAttachment(store, req, taskId, fileId));
@@ -357,7 +365,10 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
         if (deletedImage) await cleanupAfterCommit(store, service, deletedImage);
         return json(res, 200, { ok: true });
       }
-      const result = await atomic(store, tx => route(tx, req, res, path, body, getShareMail));
+      const result = await atomic(store, tx => route(tx, req, res, url, body, getShareMail));
+      if (method === 'GET' && (path === '/api/state' || path === '/api/notifications' || /^\/api\/tasks\/[\w-]+$/.test(path))) {
+        return await readJsonResponse(req, res, result, path === '/api/state');
+      }
       const created = method === 'POST' && (comments || ['/api/workspaces', '/api/projects', '/api/tasks'].includes(path));
       json(res, created ? 201 : 200, result);
     } catch (error) {

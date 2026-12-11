@@ -938,7 +938,8 @@ export async function taskDetails(s:Store, actorId:string, taskId:string) {
     if (transition && terminal.has(transition.fromStatus) && !terminal.has(transition.toStatus)) currentCycle = false;
     return {id,authorName,body,createdAt,reviewFeedback:feedback,changes:byEvent.get(id) ?? []};
   });
-  return {comments,history,reviewFeedback,checklist:task.checklist ?? [],attachments:taskFiles};
+  return {comments,history,reviewFeedback,checklist:task.checklist ?? [],attachments:taskFiles,
+    description:task.description ?? '',descriptionHtml:task.descriptionHtml ?? null,version:task.version};
 }
 
 export async function undoField(s:Store, actorId:string, id:string, {version,historyId,field}:Input) {

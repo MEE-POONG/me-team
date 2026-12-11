@@ -11,7 +11,7 @@ import type { AppState, Task, TaskContext } from './types';
 import type { Status, Workflow } from '../shared/workflow';
 import { attachmentSelectionError } from '../shared/attachments';
 import { attachmentDraftList, attachmentList, fileUploadForm, taskUploadPayload, type ListedAttachment } from './task-attachments';
-import { openAttachmentPreview } from './attachment-preview';
+import { openAttachmentPreview, type AttachmentPreviewCache } from './attachment-preview';
 
 type TaskDefaults = Partial<Pick<Task, 'workspaceId' | 'projectId' | 'parentId' | 'title' | 'priority' | 'assigneeIds' | 'startDate' | 'dueDate'>> & {
   folderId?:string; activity?: { tab:'comments' | 'history'; id:string };
@@ -23,7 +23,7 @@ type TaskComment = { id: string, authorId?: string, authorName: string, body: st
 type FieldChange = {field: string, before: string | boolean, after: string | boolean, beforeHtml?: string, afterHtml?: string, canUndo: boolean};
 type HistoryEvent = {id: string, authorName: string, body: string, createdAt: string, changes?: FieldChange[], reviewFeedback?: Feedback};
 type ChecklistItem = {id:string;title:string;done:boolean};
-type TaskDetail = {comments: TaskComment[], history: HistoryEvent[], reviewFeedback?: Feedback, checklist?: ChecklistItem[], attachments?: ListedAttachment[]};
+type TaskDetail = {comments: TaskComment[], history: HistoryEvent[], reviewFeedback?: Feedback, checklist?: ChecklistItem[], attachments?: ListedAttachment[], description?: string, descriptionHtml?: string | null, version?: number};
 
 const priorities = ['low', 'normal', 'high'];
 const fieldNames = { title: 'ชื่องาน', description: 'รายละเอียด', startDate: 'วันที่เริ่ม', dueDate: 'กำหนดส่ง', priority: 'ความสำคัญ', blocked: 'ป้ายติดปัญหา' };
@@ -206,6 +206,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   let authorizedId = null;
   let closeShares: (() => void) | undefined;
   let closePreview: (() => void) | undefined;
+  const previewCache: AttachmentPreviewCache = {};
   const accountId = ctx.getState().user?.id;
   const originalWorkspaceId = initial.workspaceId || ctx.getWorkspaceId();
   const protectedId = () => mode === 'create' ? defaults.parentId : taskId;
@@ -218,6 +219,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   function closeForAccessChange() {
     closeShares?.();
     closePreview?.();
+    previewCache.current = undefined;
     destroyDescriptionEditor();
     destroyCommentEditor();
     loadEpoch++;
@@ -313,6 +315,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   }
 
   function resetDetail(nextId: string, nextTab = 'comments') {
+    if (taskId !== nextId) previewCache.current = undefined;
     taskId = nextId;
     mode = 'detail';
     tab = nextTab;
@@ -694,7 +697,12 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       dialog.close();
       return;
     }
-    base = task;
+    if (mode !== 'create' && details?.description !== undefined) {
+      task = { ...task, description: details.description, descriptionHtml: details.descriptionHtml };
+    }
+    // A write must still conflict if either the list or the description is older.
+    base = mode !== 'create' && Number.isSafeInteger(details?.version)
+      ? { ...task, version: Math.min(task.version, details.version) } : task;
     const isDetail = mode === 'detail';
     const isDelete = mode === 'delete';
     dialog.dataset.mode = mode;
@@ -771,6 +779,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   dialog.addEventListener('close', () => {
     closeShares?.();
     closePreview?.();
+    previewCache.current = undefined;
     destroyDescriptionEditor();
     destroyCommentEditor();
     loadEpoch++;
@@ -872,13 +881,13 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         const comment = button.dataset.commentId;
         const files = comment ? details?.comments.find(item => item.id === comment)?.attachments : details?.attachments;
         const file = files?.find(item => item.id === button.dataset.id);
-        if (file) closePreview = openAttachmentPreview(file);
+        if (file) closePreview = openAttachmentPreview(file, previewCache);
         break;
       }
       case 'preview-file-draft': {
         const files = button.dataset.scope === 'comment' ? commentFiles : taskFileDraft;
         const file = files[Number(button.dataset.index)];
-        if (file) closePreview = openAttachmentPreview(file);
+        if (file) closePreview = openAttachmentPreview(file, previewCache);
         break;
       }
       case 'delete-task-file': await deleteTaskFile(button.dataset.id); break;
@@ -939,7 +948,21 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         } else openRead();
         break;
       }
-      case 'edit': mode = 'edit'; render(); break;
+      case 'edit': {
+        const entry = ctx.getState().tasks.find(item => item.id === taskId);
+        if (entry && Number.isSafeInteger(details?.version) && details.version !== entry.version) {
+          setBusy(true, 'กำลังโหลดรายละเอียดงานล่าสุด…');
+          try {
+            if (details.version > entry.version) await ctx.refresh();
+            if (current()) await loadDetail();
+          } catch (error) {
+            handleError(error);
+            break;
+          } finally { setBusy(false); }
+        }
+        if (current() && !loadError && task.canEdit !== false) { mode = 'edit'; render(); }
+        break;
+      }
       case 'delete': mode = 'delete'; render(); break;
       case 'reload':
         setBusy(true, 'กำลังโหลดข้อมูลล่าสุด…');
