@@ -1,5 +1,5 @@
 import type { Person } from './types';
-import { esc } from './ui';
+import { avatar, esc } from './ui';
 
 let sequence = 0;
 
@@ -38,7 +38,9 @@ export function bindPersonPicker(root: HTMLElement, people: Person[], allowIdent
     const query = selected.value ? '' : input.value.trim().toLocaleLowerCase('th');
     matches = candidates.filter(person => person.name.toLocaleLowerCase('th').includes(query));
     close();
-    list.innerHTML = matches.map((person, index) => `<li id="${list.id}-${index}" role="option" aria-selected="false" data-person-index="${index}">${esc(person.name)}</li>`).join('');
+    list.innerHTML = matches.map((person, index) => `<li id="${list.id}-${index}" role="option" aria-selected="false" data-person-index="${index}">
+      <span aria-hidden="true">${avatar(person)}</span><span>${esc(person.name)}</span>
+    </li>`).join('');
     if (!matches.length) {
       status.textContent = allowIdentifier ? 'พิมพ์อีเมลหรือชื่อผู้ใช้เพื่อเชิญ' : 'ไม่พบสมาชิกที่เลือกได้';
       return;

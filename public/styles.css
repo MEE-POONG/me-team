@@ -432,6 +432,15 @@ h1,h2,h3,h4,p{margin:0}
 .project-member-picker{display:grid;gap:8px;margin-block:12px;justify-items:start}
 .project-member-picker .field{width:100%;margin:0}
 .project-people-dialog{width:min(680px,calc(100vw - 28px))}
+.app-dialog.project-people-dialog[open]{
+  max-height:96vh;
+  max-height:96dvh;
+  display:flex;
+  flex-direction:column;
+  overflow:hidden;
+}
+.project-people-dialog>.dialog-head{flex:none}
+.project-people-dialog>.dialog-body{min-height:0;overflow:auto;overscroll-behavior:contain}
 .project-people-tabs{display:flex;flex-wrap:wrap;gap:6px;padding-bottom:10px;margin-bottom:15px;border-bottom:1px solid var(--line)}
 .project-people-tabs button{min-height:40px;padding:6px 11px;border-radius:8px;font-size:13px;font-weight:600;text-align:start}
 .project-people-tabs button:hover,.project-people-tabs button[aria-selected="true"]{background:var(--accent-soft);color:var(--accent-strong)}
@@ -442,7 +451,8 @@ h1,h2,h3,h4,p{margin:0}
 .project-people-dialog [data-helper-form]{margin:12px 0 18px}
 .person-picker{width:100%;min-width:0}
 .person-picker-options{margin:4px 0 0;padding:3px;border:1px solid var(--line);border-radius:8px;background:var(--surface);max-height:min(27dvh,175px);overflow:auto;list-style:none}
-.person-picker-options li{padding:7px 9px;border-radius:5px;cursor:pointer;overflow-wrap:anywhere}
+.person-picker-options li{display:flex;align-items:center;gap:9px;padding:6px 9px;border-radius:5px;cursor:pointer;overflow-wrap:anywhere}
+.person-picker-options .avatar{width:26px;height:26px}
 .person-picker-options li:hover,.person-picker-options li[aria-selected="true"]{background:var(--accent-soft);color:var(--accent-strong)}
 .person-picker-empty:empty{display:none}
 .person-picker-empty{margin-top:4px}
