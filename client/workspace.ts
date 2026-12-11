@@ -1,7 +1,7 @@
-import { api, ApiError, avatar, dateLabel, entityImageSrc, esc, icon, projectColor, setButtonLoading, setLoadingNotice, shiftDate, terminal, todayKey } from './ui';
-import { readWorkspaceData } from './workspace-state';
+import { api, ApiError, avatar, contentSkeleton, dateLabel, entityImageSrc, esc, icon, projectColor, setButtonLoading, setLoadingNotice, shiftDate, terminal, todayKey } from './ui';
+import { readWorkspaceData, readWorkspaceNotifications, readWorkspaceSnapshot, readWorkspaceState } from './workspace-state';
 import { readResetToken } from './recovery';
-import { openTask, syncTaskAccess } from './task';
+import { closeTaskDialog, openTask, syncTaskAccess } from './task';
 import { copyTaskLink, copyTaskLinkButton, taskCardId } from './task-links';
 import { openProjectShares, openTaskShares, readShareInvite, restoreGoogleShareInvite, type ShareInvite } from './task-shares';
 import { openMcpConnections } from './mcp-connections';
@@ -93,6 +93,15 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
   ] as const;
   let state: AppState | null = null;
   let stateTag: string | null = null;
+  let stateScope: string | null = null;
+  let requestedScope: string | null = null;
+  let scopeError = false;
+  let firstCardReady = false;
+  let snapshotAbort: AbortController | undefined;
+  let notificationVersion = 0;
+  let notificationsLoading = false;
+  let notificationsReady = false;
+  let notificationsFailed = false;
   let notifications: NotificationFeed = { preferences: defaultNotificationPreferences, items: [] };
   const inboxFilters = { ...initialInboxFilters };
   let generation = 0;
@@ -127,6 +136,7 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
   const boardTask = () => state.tasks.find(task => task.id === taskBoardPath.at(-1));
   const title = () => ui.page === 'project' ? project()?.name || 'โปรเจกต์' : sharedProject()?.name ?? pageNames[ui.page];
   const workspaceTasks = () => state.tasks.filter(t => t.workspaceId === ui.workspaceId);
+  const projectScope = () => ui.page === 'project' ? ui.projectId : null;
   const unread = () => notifications.items.filter(item => !item.alreadyRead).length;
   const hasFilters = () => Boolean(ui.status || ui.priority || ui.metric);
   function clearFilters() { ui.status = ''; ui.priority = ''; ui.metric = ''; }
@@ -184,7 +194,8 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     mcpDialog?.close();
     mcpDialog = undefined;
   }
-  function navigate(page: WorkspacePage = 'overview', projectId: string | null = null, metric = '', historyMode: 'push' | 'replace' | 'none' = 'push') {
+  async function navigate(page: WorkspacePage = 'overview', projectId: string | null = null, metric = '', historyMode: 'push' | 'replace' | 'none' = 'push') {
+    if (ui.page !== page || ui.projectId !== projectId) closeTaskDialog();
     closeShareDialog();
     closeMcpDialog();
     taskBoardPath.length = 0;
@@ -197,8 +208,13 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     if (historyMode === 'push') { linkedCollaboration = null; focusedCollaboration = null; }
     if (historyMode !== 'none') syncRouteUrl(historyMode);
     closeDialog();
+    scopeError = false;
     render();
     window.scrollTo(0, 0);
+    if (stateScope !== projectScope() || (loading && requestedScope !== projectScope())) await loadPage();
+    if (ui.page === page && ui.projectId === projectId && (page === 'project' || page === 'overview')) {
+      app.querySelector<HTMLElement>('#task-page-title')?.focus({ preventScroll:true });
+    }
   }
   function switchWorkspace(id) {
     if (!state.workspaces.some(w => w.id === id)) return;
@@ -208,9 +224,11 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
   }
   function navButton(page, name, glyph, count: string | number = '') {
     const active = ui.page === page || (page === 'overview' && ui.page === 'tasks');
-    return `<button class="nav-link ${active ? 'active' : ''}" data-page="${page}" ${active ? 'aria-current="page"' : ''}>${icon(glyph, 19)}<span>${name}</span>${page === 'shared' ? `<small class="nav-count" data-collaboration-count${count ? '' : ' hidden'}>${count}</small>` : count ? `<small class="nav-count">${count}</small>` : ''}</button>`;
+    return `<button class="nav-link ${active ? 'active' : ''}" data-page="${page}" ${active ? 'aria-current="page"' : ''}>${icon(glyph, 19)}<span>${name}</span>${page === 'inbox' ? `<small class="nav-count" data-notification-count${count ? '' : ' hidden'}>${count}</small>` : page === 'shared' ? `<small class="nav-count" data-collaboration-count${count ? '' : ' hidden'}>${count}</small>` : count ? `<small class="nav-count">${count}</small>` : ''}</button>`;
   }
-  const sharedCount = () => (state.taskInvites?.length ?? 0) + (state.projectInvites?.length ?? 0) + collaborationCount(collaborationQueue);
+  const legacyTaskInvites = () => collaborationQueue?.legacy?.tasks ?? state.taskInvites ?? [];
+  const legacyProjectInvites = () => collaborationQueue?.legacy?.projects ?? state.projectInvites ?? [];
+  const sharedCount = () => legacyTaskInvites().length + legacyProjectInvites().length + collaborationCount(collaborationQueue);
   function sidebar() {
     const ws = workspace();
     const canCreateProject = canCreateWorkspaceProject(ws.role, ws.type);
@@ -237,7 +255,7 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     <div class="breadcrumbs">${navigation}</div>
     <div class="top-actions">${boardTask() || ['overview', 'mine', 'tasks', 'project'].includes(ui.page) ? '' : taskSearch()}
     <button type="button" class="icon-btn" data-action="theme-editor" aria-label="ปรับแต่งธีม" aria-haspopup="dialog" title="ปรับแต่งธีม">${icon('palette', 19)}</button>
-    <button type="button" class="notify icon-btn" data-page="inbox" aria-label="การแจ้งเตือน ${count} รายการที่ยังไม่อ่าน"${ui.page === 'inbox' ? ' aria-current="page"' : ''}>${icon('bell', 19)}${count ? `<span class="notify-count" aria-hidden="true">${count > 99 ? '99+' : count}</span>` : ''}</button>
+    <button type="button" class="notify icon-btn" data-page="inbox" aria-label="การแจ้งเตือน ${count} รายการที่ยังไม่อ่าน"${ui.page === 'inbox' ? ' aria-current="page"' : ''}>${icon('bell', 19)}<span class="notify-count" aria-hidden="true" data-notify-count${count ? '' : ' hidden'}>${count > 99 ? '99+' : count}</span></button>
     ${state.user.demo ? '' : `<button type="button" class="icon-btn" data-action="feedback" aria-label="ส่งข้อเสนอแนะ" aria-haspopup="dialog" title="ส่งข้อเสนอแนะ">${icon('message-square', 19)}</button>`}</div></header>`;
   }
   function taskSearch(inList = false) {
@@ -500,19 +518,22 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     <header class="project-heading"><div class="project-identity"><span class="project-symbol" style="--project:${projectColor(selected.color)}" aria-hidden="true">${cover ? `<img src="${esc(cover)}" alt="">` : icon('folder', 22)}</span>
     <div><h1 id="task-page-title" tabindex="-1">${esc(selected.name)}</h1></div></div></header>
     <div data-shared-list>${sharedTasks()}</div>`;
-    const invites = [...(state.projectInvites ?? []).map(invite => ({ ...invite, kind: 'project' })),
-      ...(state.taskInvites ?? []).map(invite => ({ ...invite, kind: 'task' }))];
-    const invitations = invites.map(invite => `<div class="utility-row">
-    <span class="utility-icon upcoming">${icon('user-round-plus', 18)}</span><span class="row-text"><b>${esc(invite.title)}</b><small>${invite.kind === 'project' ? 'โปรเจกต์ · ดูได้' : invite.role === 'edit' ? 'แก้ไขได้' : 'ดูได้'}</small></span>
-    <button type="button" class="secondary" data-account-invite="${esc(invite.id)}" data-invite-kind="${invite.kind}">รับคำเชิญ</button></div>`).join('');
     const projects = (state.sharedProjects ?? []).map(p => `<a class="utility-row shared-project-row" href="${workspaceRoutePath('shared', p.id)}" data-shared-project="${esc(p.id)}">
       <span class="project-symbol" style="--project:${projectColor(p.color)}" aria-hidden="true">${icon('folder', 18)}</span><span class="row-text"><b>${esc(p.name)}</b><small>${p.responsible ? 'รับผิดชอบ' : state.tasks.some(task => task.projectId === p.id && task.canEdit) ? 'ร่วมงานได้' : 'ดูได้'}</small></span>${icon('chevron-right', 16)}</a>`).join('');
     return `<div class="heading basic"><div><h1>${sharedPage}</h1><p>เปิดโปรเจกต์และงานที่ได้รับสิทธิ์</p></div></div>
     <div data-invite-prompt>${invitePrompt()}</div>
     <div data-collaboration-queue>${renderCollaborationQueue(collaborationQueue, collaborationError, linkedCollaboration)}</div>
-    ${invitations ? `<section class="shared-invitations"><h2>คำเชิญแชร์ที่รอการตอบรับ</h2><div class="utility-list">${invitations}</div></section>` : ''}
+    <div data-legacy-invites>${renderLegacyInvites()}</div>
     ${projects ? `<section class="shared-invitations"><h2>โปรเจกต์ที่แชร์กับคุณ</h2><div class="utility-list">${projects}</div></section>` : ''}
     <div data-shared-list${projects && !state.tasks.some(task => task.shared && !task.projectId) ? ' hidden' : ''}>${sharedTasks()}</div>`;
+  }
+  function renderLegacyInvites() {
+    const invites = [...legacyProjectInvites().map(invite => ({ ...invite, kind: 'project' })),
+      ...legacyTaskInvites().map(invite => ({ ...invite, kind: 'task' }))];
+    const invitations = invites.map(invite => `<div class="utility-row">
+    <span class="utility-icon upcoming">${icon('user-round-plus', 18)}</span><span class="row-text"><b>${esc(invite.title)}</b><small>${invite.kind === 'project' ? 'โปรเจกต์ · ดูได้' : invite.role === 'edit' ? 'แก้ไขได้' : 'ดูได้'}</small></span>
+    <button type="button" class="secondary" data-account-invite="${esc(invite.id)}" data-invite-kind="${invite.kind}">รับคำเชิญ</button></div>`).join('');
+    return invitations ? `<section class="shared-invitations"><h2>คำเชิญแชร์ที่รอการตอบรับ</h2><div class="utility-list">${invitations}</div></section>` : '';
   }
   function focusLinkedCollaboration() {
     if (!linkedCollaboration || linkedCollaboration === focusedCollaboration) return;
@@ -535,6 +556,12 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
       }
       focusLinkedCollaboration();
     }
+    const legacy = app.querySelector<HTMLElement>('[data-legacy-invites]');
+    if (legacy) {
+      const focused = legacy.contains(document.activeElement) ? (document.activeElement as HTMLElement).dataset.accountInvite : undefined;
+      legacy.innerHTML = renderLegacyInvites();
+      if (focused) legacy.querySelector<HTMLElement>(`[data-account-invite="${CSS.escape(focused)}"]`)?.focus({ preventScroll:true });
+    }
     const badge = app.querySelector<HTMLElement>('[data-collaboration-count]');
     if (badge) {
       const count = sharedCount();
@@ -548,7 +575,7 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     const version = ++collaborationVersion;
     collaborationLoading = true;
     try {
-      const queue = await api<CollaborationQueue>(collaborationEndpoint);
+      const queue = await api<CollaborationQueue>(`${collaborationEndpoint}?includeLegacy=1`);
       if (lifetime.signal.aborted || state?.user.id !== accountId || version !== collaborationVersion) return;
       if (collaborationError || JSON.stringify(collaborationQueue) !== JSON.stringify(queue)) {
         collaborationQueue = queue;
@@ -600,9 +627,9 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     if (member && !task.shared && ui.workspaceId !== task.workspaceId) switchWorkspace(task.workspaceId);
     openTask(taskContext, task.id);
   }
-  function openSharedBoard(taskId: string) {
-    navigate('shared');
-    openTaskBoard(taskId);
+  async function openSharedBoard(taskId: string) {
+    await navigate('shared');
+    if (ui.page === 'shared' && stateScope === null) openTaskBoard(taskId);
   }
   async function redeemShare(kind: ShareInvite['kind'], input: { token: string } | { inviteId: string }) {
     return api<{ taskId?: string; projectId?: string }>(`/api/${kind}-shares/accept`, 'POST', input);
@@ -775,9 +802,54 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
       `<div class="utility-row"><span class="utility-icon">${icon('trash-2', 20)}</span><span class="row-text"><b>${esc(item.title)}</b><small>กู้คืนได้ถึง ${esc(new Date(item.expiresAt).toLocaleString('th-TH', { timeZone: 'Asia/Bangkok' }))} น. · ${Number(item.deletedCount) || 1} งาน</small></span>${Date.parse(item.expiresAt) <= Date.now() ? '<small>หมดเวลากู้คืน</small>' : `<button class="secondary" data-restore="${esc(item.id)}">${icon('rotate-ccw', 15)}กู้คืน</button>`}</div>`).join('') :
       `<div class="empty-panel"><span>${icon('trash-2', 25)}</span><h2>ถังขยะว่างอยู่</h2><p>งานที่ย้ายเข้าถังขยะจะปรากฏที่นี่</p></div>`}</div>`;
   }
+  function inboxItems() {
+    if (notificationsReady) return notificationItems(notifications,inboxFilters);
+    if (notificationsFailed) return '<button type="button" class="secondary" data-action="retry-notifications">ลองโหลดการแจ้งเตือนอีกครั้ง</button>';
+    return contentSkeleton('กำลังโหลดการแจ้งเตือน…','list');
+  }
   function drawInboxItems() {
     const list = app.querySelector<HTMLElement>('[data-inbox-items]');
-    if (list) list.innerHTML = notificationItems(notifications, inboxFilters);
+    if (list) list.innerHTML = inboxItems();
+  }
+  function resetNotifications() {
+    ++notificationVersion;
+    notifications = {preferences:defaultNotificationPreferences,items:[]};
+    notificationsReady = notificationsFailed = notificationsLoading = false;
+  }
+  function updateNotifications(feed:NotificationFeed) {
+    ++notificationVersion;
+    notificationsLoading = false;
+    const changed = !notificationsReady || JSON.stringify(feed) !== JSON.stringify(notifications);
+    notificationsReady = true;
+    notificationsFailed = false;
+    notifications = feed;
+    if (!changed) return;
+    const count = unread();
+    const top = app.querySelector<HTMLElement>('.notify[data-page="inbox"]');
+    top?.setAttribute('aria-label',`การแจ้งเตือน ${count} รายการที่ยังไม่อ่าน`);
+    const badge = top?.querySelector<HTMLElement>('[data-notify-count]');
+    if (badge) { badge.hidden = count === 0; badge.textContent = count > 99 ? '99+' : String(count); }
+    for (const value of app.querySelectorAll<HTMLElement>('[data-notification-count]')) {
+      value.hidden = count === 0;
+      value.textContent = String(count);
+    }
+    const readAll = app.querySelector<HTMLButtonElement>('[data-action="read-all"]');
+    if (readAll) readAll.disabled = count === 0;
+    drawInboxItems();
+  }
+  async function loadNotifications(initial?: ReturnType<typeof readWorkspaceNotifications>) {
+    if (!state || (notificationsLoading && !initial)) return;
+    const accountId = state.user.id;
+    const version = ++notificationVersion;
+    notificationsLoading = true;
+    if (notificationsFailed) { notificationsFailed = false; drawInboxItems(); }
+    const current = () => !lifetime.signal.aborted && version === notificationVersion && state?.user.id === accountId;
+    try {
+      const {accountId:owner,...feed} = await (initial ?? readWorkspaceNotifications(lifetime.signal));
+      if (current() && (!owner || owner === accountId)) updateNotifications(feed);
+    } catch {
+      if (current() && !notificationsReady) { notificationsFailed = true; drawInboxItems(); }
+    } finally { if (current()) notificationsLoading = false; }
   }
   function render() {
     if (!state) return;
@@ -787,17 +859,25 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
       app.innerHTML = `<main class="startup"><h1>ยังไม่มีพื้นที่ทำงาน</h1><button type="button" class="primary" data-action="workspaces">${icon('layers', 16)}เปิดเมนูพื้นที่ทำงาน</button></main>`;
       return;
     }
-    const parent = boardTask();
-    const content = parent ? taskBoardPage(parent)
+    const switching = stateScope !== projectScope();
+    const parent = switching ? null : boardTask();
+    const content = switching ? (scopeError
+      ? '<button class="secondary" data-action="retry-page">ลองโหลดหน้านี้อีกครั้ง</button>'
+      : contentSkeleton('กำลังโหลดรายการงาน…','detail'))
+      : parent ? taskBoardPage(parent)
       : ui.page === 'overview' ? renderOverview(workspaceTasks(), state.people, workspace(), selectedDueDate)
         : ui.page === 'shared' ? sharedPageContent()
-          : ui.page === 'inbox' ? notificationsPage(notifications, inboxFilters, unread())
+          : ui.page === 'inbox' ? notificationsPage(inboxFilters, unread(), inboxItems())
             : ui.page === 'trash' ? trashPage() : taskPage();
     setTheme();
     document.title = (parent?.title ?? title()) + ' · MeTeam';
     app.innerHTML = `<div class="shell ${ui.menu ? 'menu-open' : ''}">${sidebar()}${ui.menu ? '<button class="scrim" data-action="menu" aria-label="ปิดเมนู"></button>' : ''}
     <div class="workspace">${topbar()}<main id="main">${content}</main></div></div>`;
-    drawView();
+    if (!switching) drawView();
+    if (!firstCardReady && !switching && app.querySelector('.mt-list-card .mt-title-button')) {
+      firstCardReady = true;
+      performance.mark('meteam-first-card-ready');
+    }
     syncNavigation();
   }
   function syncNavigation() {
@@ -807,8 +887,10 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     if (content) content.inert = narrowScreen.matches && ui.menu;
   }
   narrowScreen.addEventListener('change', () => { if (ui.menu) { ui.menu = false; render(); } else syncNavigation(); }, listeners);
-  function applyState(next: AppState, alerts: NotificationFeed) {
+  function applyState(next: AppState) {
     const differentUser = state && state.user.id !== next.user.id;
+    const currentProject = stateScope && next.projects.find(item => item.id === stateScope);
+    if (!differentUser && currentProject) ui.workspaceId = currentProject.workspaceId;
     const lostWorkspace = ui.workspaceId && !next.workspaces.some(w => w.id === ui.workspaceId);
     if (shareDialog && (differentUser || lostWorkspace || (shareDialog.projectId
       ? !next.projects.some(p => p.id === shareDialog.projectId && (shareDialog.collaboration ? p.canInvite : p.canShare))
@@ -822,6 +904,7 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
       selectedDueDate = '';
       ui.page = 'overview'; ui.projectId = null; ui.workspaceId = null; ui.query = ''; ui.menu = false; clearFilters();
       if (differentUser) {
+        resetNotifications();
         collaborationQueue = null;
         collaborationError = false;
         collaborationLoading = false;
@@ -835,7 +918,6 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     state = next;
     if (activeTaskFolder && !next.taskFolders?.some(folder => folder.id === activeTaskFolder)) activeTaskFolder = null;
     while (taskBoardPath.length && !boardTask()) taskBoardPath.pop();
-    notifications = alerts;
     if (!ui.workspaceId && ui.page === 'project' && ui.projectId) {
       const matchedProject = next.projects.find(p => p.id === ui.projectId);
       if (matchedProject && next.workspaces.some(w => w.id === matchedProject.workspaceId)) {
@@ -879,18 +961,40 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
       throw new ApiError('กรุณาเข้าสู่ระบบ', 401);
     }
   }
+  async function loadPage() {
+    const route = projectScope();
+    try { await refresh(); }
+    catch (error) {
+      if (lifetime.signal.aborted || route !== projectScope()) return;
+      if (error instanceof ApiError && error.status === 401) { await loginPage(); return; }
+      scopeError = true;
+      render();
+      notify(error.message,'โหลดหน้านี้ไม่ได้');
+    }
+  }
   async function refresh(requireAccount = false, startup?: ReturnType<typeof readWorkspaceData>) {
     const ticket = ++generation;
+    const scope = requestedScope = projectScope();
+    snapshotAbort?.abort();
+    const controller = snapshotAbort = new AbortController();
+    const signal = AbortSignal.any([lifetime.signal,controller.signal]);
     const savedMoves = boardMoves.filter(move => move.saved);
     loading = true;
     try {
-      const [{ next, tag }, alerts] = await (startup ?? readWorkspaceData(null, lifetime.signal));
-      if (!lifetime.signal.aborted && ticket === generation && next) {
-        requireWorkspaceAccess(next, requireAccount);
+      let snapshot = await (startup?.snapshot ?? readWorkspaceState(scope,null,signal));
+      if (snapshot.scope && state && snapshot.next?.user.id !== state.user.id) snapshot = await readWorkspaceSnapshot(null,null,signal);
+      if (!signal.aborted && ticket === generation && snapshot.next) {
+        requireWorkspaceAccess(snapshot.next, requireAccount);
         savedMoves.forEach(discardBoardMove);
-        applyState(next, alerts);
-        stateTag = tag;
+        if (scope && !snapshot.scope) { ui.page = 'overview'; ui.projectId = null; }
+        stateScope = snapshot.scope;
+        stateTag = snapshot.tag;
+        scopeError = false;
+        applyState(snapshot.next);
+        if (startup || !notificationsReady) void loadNotifications(startup?.notifications);
       }
+    } catch (error) {
+      if (!signal.aborted && ticket === generation) throw error;
     } finally { if (ticket === generation) loading = false; }
   }
   function clearSignInRequest() {
@@ -953,6 +1057,7 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
   }
   async function loginPage(resetToken: string | null = null, message = '', googleSetup = false, forgotPassword = false) {
     ++generation;
+    snapshotAbort?.abort();
     state = null;
     stateTag = null;
     collaborationQueue = null;
@@ -961,7 +1066,8 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     collaborationVersion++;
     closeThemeEditor?.();
     setTheme();
-    notifications = { preferences: defaultNotificationPreferences, items: [] };
+    resetNotifications();
+    stateScope = null;
     Object.assign(inboxFilters, initialInboxFilters);
     loading = false;
     boardMoves.length = 0;
@@ -982,7 +1088,7 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     if (goHome) location.replace('/');
   }
   setupDialogs({
-    state: () => state, workspace, ui, notifications: () => notifications, refresh, notify, navigate, switchWorkspace,
+    state: () => state, workspace, ui, notifications: () => notifications, updateNotifications, refresh, notify, navigate, switchWorkspace,
     boardTask, openSharedBoard, confirmBoardMove, editTheme,
     onCollaborationChange: taskContext.onCollaborationChange,
     selectTaskFolder: (id: string) => { activeTaskFolder = id; render(); },
@@ -996,14 +1102,15 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     lastFocus = b;
     const d = b.dataset;
     try {
+      if (d.action === 'retry-page') { scopeError = false; render(); await loadPage(); return; }
+      if (d.action === 'retry-notifications') { void loadNotifications(); return; }
       if (d.action === 'theme-editor') { editTheme(); return; }
       if (d.action === 'copy-task-link' && state.tasks.some(task => task.id === d.id)) {
         await copyTaskLink(d.id, notify);
         return;
       }
       if (d.project || (ui.page === 'project' && d.page === 'overview')) {
-        navigate(d.project ? 'project' : 'overview', d.project ?? null);
-        app.querySelector<HTMLElement>('#task-page-title')?.focus({ preventScroll: true });
+        await navigate(d.project ? 'project' : 'overview', d.project ?? null);
         return;
       }
       if (d.page) {
@@ -1034,6 +1141,7 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
         try {
           const result = await redeemShare(d.inviteKind === 'project' ? 'project' : 'task', { inviteId: d.accountInvite });
           await refresh();
+          void loadCollaborations(true);
           openRedeemedShare(result);
           notify('รับคำเชิญแล้ว');
         } finally { b.disabled = false; }
@@ -1133,8 +1241,10 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
         b.disabled = true;
         try {
           await withLoading(d.notificationOpen ? 'กำลังเปิดงาน…' : 'กำลังบันทึกการแจ้งเตือน…', async () => {
-            await api('/api/notifications', 'PATCH', update);
-            await refresh();
+            const feed = await api<NotificationFeed>('/api/notifications', 'PATCH', update);
+            if (state?.user.id !== accountId) return;
+            updateNotifications(feed);
+            if (d.notificationOpen) await refresh();
           });
           if (ui.page !== 'inbox' || state?.user.id !== accountId) return;
           const current = notifications.items.find(entry => entry.id === item?.id);
@@ -1217,7 +1327,20 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
         return;
       }
       if (d.action === 'task-folder-manage') { if (activeTaskFolder) showDialog(d.action, activeTaskFolder); return; }
-      if (d.action === 'project-delete') { showDialog('project-delete', d.projectId); return; }
+      if (d.action === 'project-delete') {
+        const projectId = d.projectId;
+        let counts: {active:number;trash:number} | undefined;
+        if (projectId && stateScope && stateScope !== projectId) {
+          const accountId = state.user.id;
+          const ticket = generation;
+          const {next} = await withLoading('กำลังโหลดข้อมูลโปรเจกต์…', () =>
+            readWorkspaceSnapshot(projectId,null,lifetime.signal));
+          if (ticket !== generation || next?.user.id !== accountId) return;
+          counts = {active:next.tasks.length,trash:next.trash.length};
+        }
+        showDialog('project-delete', projectId, undefined, counts);
+        return;
+      }
       if (d.action === 'create') {
         const parent = boardTask();
         if (parent ? parent.canEdit && parent.canManageStructure !== false : ui.page !== 'shared' && project()?.canCreateTask !== false) createTask();
@@ -1260,14 +1383,22 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     const savedMoves = boardMoves.filter(move => move.saved);
     checking = true;
     try {
-      const [snapshot, alerts] = await readWorkspaceData(stateTag, lifetime.signal);
+      void loadNotifications();
+      const scope = projectScope();
+      let snapshot = await readWorkspaceState(scope,stateScope === scope ? stateTag : null,lifetime.signal);
+      if (snapshot.scope && snapshot.next && snapshot.next.user.id !== state.user.id) {
+        snapshot = await readWorkspaceSnapshot(null,null,lifetime.signal);
+      }
       if (ticket !== generation || boardTicket !== boardMoveRevision || busy()) return;
       const next = snapshot.next ?? state;
       requireWorkspaceAccess(next);
       savedMoves.forEach(discardBoardMove);
       const stateChanged = snapshot.next && (snapshot.tag ? snapshot.tag !== stateTag : JSON.stringify(next) !== JSON.stringify(state));
-      if (savedMoves.length || boardNeedsDraw || stateChanged || JSON.stringify(alerts) !== JSON.stringify(notifications)) {
-        applyState(next, alerts);
+      if (savedMoves.length || boardNeedsDraw || stateChanged) {
+        if (scope && !snapshot.scope) { ui.page = 'overview'; ui.projectId = null; }
+        stateScope = snapshot.scope;
+        applyState(next);
+        if (!notificationsReady) void loadNotifications();
       }
       if (snapshot.next) stateTag = snapshot.tag;
       if (!changingInvitations.size) void loadCollaborations();
@@ -1342,7 +1473,7 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
     openLinkedTask();
     openBillingReturn();
   }
-  window.addEventListener('popstate', () => {
+  window.addEventListener('popstate', async () => {
     if (!state) return;
     linkedCollaboration = readCollaborationId(new URL(location.href));
     focusedCollaboration = null;
@@ -1359,9 +1490,8 @@ export function mountWorkspace(app: HTMLElement, initialRead?: ReturnType<typeof
       ui.workspaceId = matched.workspaceId;
       return navigate('project', matched.id, '', 'none');
     }
-    navigate(route.page, null, '', 'none');
-    focusLinkedCollaboration();
-    openLinkedTask();
+    await navigate(route.page, null, '', 'none');
+    if (state && stateScope === projectScope()) { focusLinkedCollaboration(); openLinkedTask(); }
   }, listeners);
   window.addEventListener('hashchange', () => {
     const token = readResetToken();

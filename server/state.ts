@@ -1,4 +1,4 @@
-import type { Document } from 'mongodb';
+import type { Document, MongoClient } from 'mongodb';
 import { rows, type Store } from './mongo.ts';
 import { imageUrlFor } from './image-url.ts';
 import { shareWorkspaceTypes, taskShareRoles } from './task-shares.ts';
@@ -9,11 +9,68 @@ import { projectManagementAccess } from './project-permissions.ts';
 import { protectedWorkspaceId, workspaceOrder } from './workspace-deletion.ts';
 import { canCreateProjectTask, collaborationGrantScopes, taskCollaborationPermissions, type CollaborationAccess } from './collaboration-access.ts';
 
+import { noAccess } from './task-validation.ts';
+
 type GuestResponsibility = {
   scopeType:'project'|'task'; scopeId:string; workspaceId:string; projectId:string|null; parentId:string|null; recipientId:string;
 };
 
-export async function getState(store: Store, user: { id: string, demo?: boolean }, summary = false) {
+type ProjectBoard = { workspaceId:string; projectId:string; revision:string };
+type CachedBoard = { revision:string; cards:Document[]; expires:number };
+const projectBoards = new WeakMap<MongoClient, Map<string,CachedBoard>>();
+
+async function readCards(store:Store, userId:string, taskScope:Document, summary:boolean, board?:ProjectBoard) {
+  let cache:Map<string,CachedBoard> | undefined;
+  const key = board && JSON.stringify([store.db.databaseName,board.workspaceId,board.projectId]);
+  if (key && !store.session?.inTransaction()) {
+    cache = projectBoards.get(store.db.client);
+    if (!cache) projectBoards.set(store.db.client, cache = new Map());
+    const hit = cache.get(key);
+    if (hit?.revision === board.revision && hit.expires > Date.now()) return hit.cards;
+  }
+  const data = await rows(store,'tasks').aggregate([
+    { $match:taskScope },
+    { $sort:workspaceOrder },
+    { $project:{
+      _id: 0, id: 1, workspaceId: 1, projectId: 1, parentId: 1, creatorId: 1, title: 1,
+      description: 1, ...(!summary && {descriptionHtml: 1}), status: 1, blocked: 1, priority: 1, startDate: 1, dueDate: 1, version: 1,
+      expiresAt: 1, deletedRoot: 1, deletedBatch: 1, workflow: 1, requiresTest: 1, imageUrl:imageUrlFor('tasks'),
+      board: 1, boardPlacement: 1,
+      checklistProgress: {$let:{
+        vars:{items:{$ifNull:['$checklist',[]]}},
+        in:{total:{$size:'$$items'},done:{$size:{$filter:{input:'$$items',as:'item',cond:{$eq:['$$item.done',true]}}}}},
+      }},
+    } },
+    { $lookup:{
+      from:'assignments',localField:'id',foreignField:'taskId',as:'assignments',
+      pipeline:[{ $sort:workspaceOrder },{ $project:{_id:0,userId:1} }],
+    } },
+    { $lookup:{
+      from:'comments',localField:'id',foreignField:'taskId',as:'commentCounts',
+      pipeline:[{ $count:'total' }],
+    } },
+    ...(!board ? [{ $lookup:{
+      from:'task_folder_links',localField:'id',foreignField:'taskId',as:'folderLinks',
+      pipeline:[{ $match:{userId} },{ $project:{_id:0,folderId:1} }],
+    } }] : []),
+    { $set:{
+      assigneeIds:'$assignments.userId',
+      commentCount:{ $ifNull:[{ $first:'$commentCounts.total' },0] },
+      ...(!board && {folderId:{ $first:'$folderLinks.folderId' }}),
+    } },
+    { $unset:['assignments','commentCounts','folderLinks'] },
+  ],{session:store.session,batchSize:256}).toArray();
+  // Keep only account-independent card fields. Every request checks membership and reads current permissions.
+  if (cache && key && data.length <= 500 && Buffer.byteLength(JSON.stringify(data)) <= 1024 * 1024) {
+    cache.delete(key);
+    cache.set(key,{revision:board.revision,cards:data,expires:Date.now() + 30000});
+    if (cache.size > 12) cache.delete(cache.keys().next().value);
+  }
+  return data;
+}
+
+export async function getState(store: Store, user: { id: string, demo?: boolean }, summary = false,
+  {projectId,deferInvites}: {projectId?:string;deferInvites?:boolean} = {}) {
   const options = { session: store.session };
   const byCreation = workspaceOrder;
   const memberships = await rows(store,'members').aggregate([
@@ -32,12 +89,23 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   ],options).toArray();
   const workspaceIds = memberships.map(link => link.workspaceId);
   const roles = new Map(memberships.map(link => [link.workspaceId, link.role]));
+  const inWorkspace = { workspaceId: { $in: workspaceIds } };
+  const projectRows = await rows(store, 'projects').find(inWorkspace, {
+    ...options, projection: { _id: 0, id: 1, workspaceId: 1, name: 1, color: 1, workflow: 1, requiresTest: 1,
+      creatorId:1, memberIds:1, managerIds:1, assigneeIds:1, imageUrl:imageUrlFor('projects'),
+      ...(projectId && {boardRevision:1,lastActivityAt:1}),
+    },
+  }).sort(byCreation).toArray();
+  const selected = projectId ? projectRows.find(project => project.id === projectId) : undefined;
+  if (projectId && (!selected || !memberships.some(link => link.workspace?.id === selected.workspaceId))) throw noAccess();
+  const boardScope = selected && {projectId:selected.id,workspaceId:selected.workspaceId};
+  const board = boardScope && {...boardScope,revision:JSON.stringify([selected.boardRevision,selected.lastActivityAt])};
   const guestResponsibilities = new Map<string,GuestResponsibility[]>();
   const guestIds = new Set<string>();
   if (!user.demo) {
     const grants = await rows(store,'collaboration_invitations').find<GuestResponsibility>({
       scopeType:{$in:['project','task']},status:'accepted',requiresMembership:false,role:'responsible',
-      $or:[{workspaceId:{$in:workspaceIds}},{recipientId:user.id}],
+      ...(boardScope ?? {$or:[inWorkspace,{recipientId:user.id}]}),
     },{...options,projection:{_id:0,scopeType:1,scopeId:1,workspaceId:1,projectId:1,parentId:1,recipientId:1}}).toArray();
     for (const grant of grants) {
       const existing = guestResponsibilities.get(grant.scopeId);
@@ -54,13 +122,12 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     for (const id of ids) guestIds.add(id);
     return ids.length ? {guestAssigneeIds:ids} : {};
   };
-  const inWorkspace = { workspaceId: { $in: workspaceIds } };
-  const shareRoles = user.demo ? new Map<string, 'view' | 'edit'>() : await taskShareRoles(store, user.id, workspaceIds);
-  const projectScopes = user.demo ? [] : await projectShareScopes(store,user.id,workspaceIds);
+  const shareRoles = user.demo || board ? new Map<string, 'view' | 'edit'>() : await taskShareRoles(store, user.id, workspaceIds);
+  const projectScopes = user.demo || board ? [] : await projectShareScopes(store,user.id,workspaceIds);
   const { projectGrants, taskGrants } = user.demo ? {
     projectGrants: new Map<string, {workspaceId:string;access:CollaborationAccess}>(),
     taskGrants: new Map<string,CollaborationAccess>(),
-  } : await collaborationGrantScopes(store,user.id,workspaceIds);
+  } : await collaborationGrantScopes(store,user.id,workspaceIds,boardScope);
   const externalProjectScopes = [
     ...projectScopes.map(scope=>({workspaceId:scope.workspaceId,_id:{$in:scope.projectIds}})),
     ...[...projectGrants].filter(([, grant])=>!roles.has(grant.workspaceId))
@@ -77,7 +144,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   if (shareRoles.size || taskGrants.size) {
     externalTaskScopes.push({_id:{$in:[...new Set([...shareRoles.keys(),...taskGrants.keys()])]},deletedBatch:null});
   }
-  const taskScope = externalTaskScopes.length ? {$or:[inWorkspace,...externalTaskScopes]} : inWorkspace;
+  const taskScope = boardScope ?? (externalTaskScopes.length ? {$or:[inWorkspace,...externalTaskScopes]} : inWorkspace);
   const available = memberships.flatMap(({ workspace, memberIds }) => {
     if (!workspace) return [];
     const { _id, seq, ...profile } = workspace;
@@ -87,10 +154,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   const workspaces = available.map(row => ({ ...row, canDelete: !user.demo && row.role === 'owner' && row.id !== protectedId }));
   const workspaceTypes = new Map(workspaces.map(workspace => [workspace.id, workspace.type]));
   const shareWorkspaces = new Set(workspaces.filter(row => shareWorkspaceTypes.includes(row.type)).map(row => row.id));
-  const projects = (await rows(store, 'projects').find(inWorkspace, {
-    ...options, projection: { _id: 0, id: 1, workspaceId: 1, name: 1, color: 1, workflow: 1, requiresTest: 1,
-      creatorId:1, memberIds:1, managerIds:1, assigneeIds:1, imageUrl:imageUrlFor('projects') },
-  }).sort(byCreation).toArray()).map(row => {
+  const projects = projectRows.map(({boardRevision,lastActivityAt,...row}) => {
     const role = roles.get(row.workspaceId);
     const memberIds:string[] = row.memberIds ?? [];
     const managers = new Set<string>(row.managerIds ?? []);
@@ -105,38 +169,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     };
   });
   const projectsById = new Map(projects.map(project => [project.id,project]));
-  const data = await rows(store,'tasks').aggregate([
-    { $match:taskScope },
-    { $sort:byCreation },
-    { $project:{
-      _id: 0, id: 1, workspaceId: 1, projectId: 1, parentId: 1, creatorId: 1, title: 1,
-      description: 1, ...(!summary && {descriptionHtml: 1}), status: 1, blocked: 1, priority: 1, startDate: 1, dueDate: 1, version: 1,
-      expiresAt: 1, deletedRoot: 1, deletedBatch: 1, workflow: 1, requiresTest: 1, imageUrl:imageUrlFor('tasks'),
-      board: 1, boardPlacement: 1,
-      checklistProgress: {$let:{
-        vars:{items:{$ifNull:['$checklist',[]]}},
-        in:{total:{$size:'$$items'},done:{$size:{$filter:{input:'$$items',as:'item',cond:{$eq:['$$item.done',true]}}}}},
-      }},
-    } },
-    { $lookup:{
-      from:'assignments',localField:'id',foreignField:'taskId',as:'assignments',
-      pipeline:[{ $sort:byCreation },{ $project:{_id:0,userId:1} }],
-    } },
-    { $lookup:{
-      from:'comments',localField:'id',foreignField:'taskId',as:'commentCounts',
-      pipeline:[{ $count:'total' }],
-    } },
-    { $lookup:{
-      from:'task_folder_links',localField:'id',foreignField:'taskId',as:'folderLinks',
-      pipeline:[{ $match:{userId:user.id} },{ $project:{_id:0,folderId:1} }],
-    } },
-    { $set:{
-      assigneeIds:'$assignments.userId',
-      commentCount:{ $ifNull:[{ $first:'$commentCounts.total' },0] },
-      folderId:{ $first:'$folderLinks.folderId' },
-    } },
-    { $unset:['assignments','commentCounts','folderLinks'] },
-  ],{...options,batchSize:256}).toArray();
+  const data = await readCards(store,user.id,taskScope,summary,board);
 
   const deletedCounts = new Map<string, number>();
   const parentIds = new Map(data.map(row => [row.id, row.parentId]));
@@ -206,11 +239,23 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     ...options,projection:{_id:0,id:1,name:1},
   }).sort(byCreation).toArray());
   trash.sort((a, b) => b.expiresAt.localeCompare(a.expiresAt));
-  const taskFolders = await rows(store,'task_folders').find({userId:user.id},{
-    ...options,projection:{_id:0,id:1,name:1},
-  }).sort({seq:-1}).toArray();
+  const taskFolders = await rows(store,'task_folders').aggregate([
+    {$match:{userId:user.id}}, {$sort:{seq:-1}},
+    ...(board ? [{ $lookup:{
+      from:'task_folder_links',localField:'id',foreignField:'folderId',as:'links',
+      pipeline:[{ $match:{userId:user.id} },{ $project:{_id:0,taskId:1} }],
+    } }] : []),
+    {$project:{_id:0,id:1,name:1,...(board && {links:'$links.taskId'})}},
+  ],options).toArray();
+  if (board) {
+    const activeIds = new Set(tasks.map(task => task.id));
+    for (const folder of taskFolders) {
+      for (const taskId of folder.links ?? []) if (activeIds.has(taskId)) folderEntries.push([taskId,folder.id]);
+      delete folder.links;
+    }
+  }
   const taskFolderIds = Object.fromEntries(folderEntries);
-  const taskInvites = user.demo ? [] : await listAccountTaskInvites(store,user.id);
-  const projectInvites = user.demo ? [] : await listAccountProjectInvites(store,user.id);
+  const taskInvites = user.demo || deferInvites ? [] : await listAccountTaskInvites(store,user.id);
+  const projectInvites = user.demo || deferInvites ? [] : await listAccountProjectInvites(store,user.id);
   return { user, workspaces, projects, sharedProjects, people, tasks, trash, taskFolders, taskFolderIds, taskInvites, projectInvites };
 }

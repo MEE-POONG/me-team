@@ -6,6 +6,7 @@ import { createWorkspace, editTeam, createProject, editProject, editProjectAssig
 import { createTaskFolder, deleteTaskFolder, renameTaskFolder, setTaskFolder } from './task-folders.ts';
 import { moveProject } from './project-move.ts';
 import { ApiError, choice, stringField } from './tasks.ts';
+import { idField } from './task-validation.ts';
 import { getState } from './state.ts';
 import { createDemo } from './seed.ts';
 import { getReminders, updateReminders } from './reminders.ts';
@@ -29,8 +30,8 @@ import { brandingImageDefaults, parseBrandingImagePath } from '../shared/brandin
 import { beginCheckout, billingConfig, billingStatus, receiveStripeEvent } from './billing.ts';
 import { handleMcp, mcpProjectTokenEndpoint } from './mcp.ts';
 import { createProjectMcpConnection, listProjectMcpConnections, revokeProjectMcpConnection } from './mcp-project-tokens.ts';
-import { acceptProjectInvite, inviteToProject, listProjectShares, revokeProjectShare } from './project-invitations.ts';
-import { acceptTaskInvite, findTaskInviteRecipients, inviteToTask, listTaskShares, redeemTaskInviteCode, revokeTaskInviteCode, revokeTaskShare, taskShareMail, updateTaskShare } from './task-invitations.ts';
+import { acceptProjectInvite, inviteToProject, listAccountProjectInvites, listProjectShares, revokeProjectShare } from './project-invitations.ts';
+import { acceptTaskInvite, findTaskInviteRecipients, inviteToTask, listAccountTaskInvites, listTaskShares, redeemTaskInviteCode, revokeTaskInviteCode, revokeTaskShare, taskShareMail, updateTaskShare } from './task-invitations.ts';
 import { createCollaborationInvitation, listCollaborationInvitations, updateCollaborationInvitation } from './collaboration-invitations.ts';
 
 const taskSharePath = /^\/api\/tasks\/([\w-]+)\/shares(?:\/([\w-]+))?$/;
@@ -82,11 +83,24 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
     await startSession(store, req, res, user.id);
     return { ok: true, recoveryCodes: await issueRecoveryCodes(store, user.id) };
   }
-  if (method === 'GET' && path === '/api/state') return getState(store, user, url.searchParams.get('view') === 'summary');
-  if (method === 'GET' && path === collaborationInvitationsPath) return listCollaborationInvitations(store,user,Boolean(getShareMail()));
+  if (method === 'GET' && path === '/api/state') {
+    const summary = url.searchParams.get('view') === 'summary';
+    const projectId = summary && url.searchParams.get('projectId');
+    return getState(store,user,summary,{projectId:projectId ? idField(projectId) : undefined,deferInvites:url.searchParams.get('deferInvites') === '1'});
+  }
+  if (method === 'GET' && path === collaborationInvitationsPath) {
+    const queue = await listCollaborationInvitations(store,user,Boolean(getShareMail()));
+    if (user.demo || url.searchParams.get('includeLegacy') !== '1') return queue;
+    const tasks = await listAccountTaskInvites(store,user.id);
+    const projects = await listAccountProjectInvites(store,user.id);
+    return {...queue,legacy:{tasks,projects}};
+  }
   if (method === 'GET' && path === '/api/reminders') return getReminders(store, user.id);
   if (method === 'PATCH' && path === '/api/reminders') return updateReminders(store, user.id, body);
-  if (method === 'GET' && path === '/api/notifications') return getNotifications(store, user.id);
+  if (method === 'GET' && path === '/api/notifications') {
+    const feed = await getNotifications(store,user.id);
+    return url.searchParams.get('includeAccount') === '1' ? {...feed,accountId:user.id} : feed;
+  }
   if (method === 'PATCH' && path === '/api/notifications') return updateNotifications(store, user.id, body);
   if (method === 'PATCH' && path === '/api/settings') {
     const accent = choice(body.accent ?? user.accent, ['green', 'blue']);

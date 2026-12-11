@@ -86,7 +86,7 @@ export function notificationItems(feed: NotificationFeed, filters: InboxFilters)
     : '');
 }
 
-export function notificationsPage(feed: NotificationFeed, filters: InboxFilters, unread: number) {
+export function notificationsPage(filters: InboxFilters, unread: number, items: string) {
   const options = [
     '<option value="all">ทุกประเภท</option>',
     ...notificationPreferences.map(key => `<option value="${key}"${filters.category === key ? ' selected' : ''}>${notificationCategories[key].label}</option>`),
@@ -101,10 +101,10 @@ export function notificationsPage(feed: NotificationFeed, filters: InboxFilters,
     <div class="inbox-filters">
       <div class="inbox-tabs" role="group" aria-label="สถานะการอ่าน">
         <button type="button" data-inbox-read="all" aria-pressed="${!filters.unreadOnly}">ทั้งหมด</button>
-        <button type="button" data-inbox-read="unread" aria-pressed="${filters.unreadOnly}">ยังไม่อ่าน${unread ? ` <span>${unread}</span>` : ''}</button>
+        <button type="button" data-inbox-read="unread" aria-pressed="${filters.unreadOnly}">ยังไม่อ่าน <span data-notification-count${unread ? '' : ' hidden'}>${unread}</span></button>
       </div>
       <select class="inbox-category" data-notification-category aria-label="ประเภทการแจ้งเตือน">${options.join('')}</select>
     </div>
-    <div data-inbox-items>${notificationItems(feed, filters)}</div>
+    <div data-inbox-items>${items}</div>
   </div>`;
 }

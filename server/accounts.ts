@@ -9,6 +9,7 @@ import { normalizeUsername, usernameHint } from '../shared/account.ts';
 import { defaultTheme, normalizeThemeAccent, themeChoice, type Theme } from '../shared/theme.ts';
 import { revokeAccountMcpConnections } from './mcp-project-tokens.ts';
 import { closeCollaborationGrants } from './collaboration-invitations.ts';
+import { invalidateProjectBoards } from './project-activity.ts';
 
 const deriveKey = promisify(scrypt) as (password:string, salt:string, size:number) => Promise<Buffer>;
 export const digest = (value:string) => createHash('sha256').update(value).digest('hex');
@@ -265,11 +266,12 @@ export async function detachMember(store:Store,workspaceId:string,userId:string,
   const assignments = rows(store,'assignments');
   const assigned = await assignments.find({userId}, {...options, projection:{taskId:1}}).toArray();
   const tasks = rows(store,'tasks');
-  const affected = await tasks.find({workspaceId, _id:{$in:assigned.map(item => item.taskId)}}, {...options, projection:{_id:1}}).toArray();
+  const affected = await tasks.find({workspaceId, _id:{$in:assigned.map(item => item.taskId)}}, {...options, projection:{_id:1,projectId:1}}).toArray();
   if (affected.length) {
     const ids = affected.map(task => task._id);
     await assignments.deleteMany({taskId:{$in:ids}, userId}, options);
     await tasks.updateMany({_id:{$in:ids}}, {$inc:{version:1}}, options);
+    await invalidateProjectBoards(store,[...new Set<string>(affected.flatMap(task => task.projectId ? [task.projectId] : []))]);
     const createdAt = new Date().toISOString();
     await rows(store,'history').insertMany(ids.map(taskId => {
       const id = randomUUID();

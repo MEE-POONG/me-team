@@ -27,4 +27,7 @@ export type CollaborationEntry = {
   deliveryFailed?: boolean;
 };
 
-export type CollaborationInbox = { received: CollaborationEntry[]; review: CollaborationEntry[]; sent: CollaborationEntry[]; emailAvailable: boolean };
+export type CollaborationInbox = {
+  received: CollaborationEntry[]; review: CollaborationEntry[]; sent: CollaborationEntry[]; emailAvailable: boolean;
+  legacy?: { tasks: {id:string;title:string;role:'view'|'edit'}[]; projects: {id:string;title:string;role:'view'}[] };
+};

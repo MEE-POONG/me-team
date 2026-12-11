@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { rows, type Store } from './mongo.ts';
 import { requireProjectSlot } from './project-quota.ts';
 import { ApiError, idField, noAccess } from './task-validation.ts';
@@ -80,7 +80,7 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
   await codes.deleteMany(linked,options);
   await projectShares.deleteMany({projectId},options);
   await tasks.updateMany(source,{$set:{workspaceId:destinationId},$inc:{version:1}},options);
-  await projects.updateOne({_id:projectId,workspaceId:sourceId},{$set:{workspaceId:destinationId,memberIds,managerIds:[],assigneeIds,creatorId},
+  await projects.updateOne({_id:projectId,workspaceId:sourceId},{$set:{workspaceId:destinationId,memberIds,managerIds:[],assigneeIds,creatorId,boardRevision:randomUUID()},
     $max:{lastActivityAt:new Date().toISOString()}},options);
   return {ok:true};
 }

@@ -37,6 +37,10 @@ export function syncTaskAccess(state: AppState | null) {
   checkOpenTaskAccess?.(state);
 }
 
+export function closeTaskDialog() {
+  activeDialog?.close();
+}
+
 function action(name: string, label: string, symbol: string | null, style = '', extra = '') {
   return `<button type="button" class="td-btn ${style}" data-act="${name}" ${extra}>${symbol ? icon(symbol, 16) : ''}<span>${esc(label)}</span></button>`;
 }
@@ -259,7 +263,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   }
 
   function handleError(error, retry = false) {
-    if (!current() || accessDenied(error)) return;
+    if (!current() || (!(mode === 'create' && error.status === 403) && accessDenied(error))) return;
     const reload = $('[data-act="reload"]');
     if (retry && reload) reload.hidden = false;
     ctx.notify(error.message);
