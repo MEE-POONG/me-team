@@ -195,11 +195,13 @@ function taskActions(task: Task, env: ViewEnv) {
     const label = esc('ย้ายงานเข้าโฟลเดอร์ · '+task.title);
     buttons.push(`<button type="button" class="mt-icon-button mt-folder-action" data-action="move-to-folder" data-id="${esc(task.id)}" aria-label="${label}" title="${label}">${icon('folder',15)}</button>`);
   }
-  if (env.onDeleteTask && task.canDelete) {
-    const label = esc('ย้ายงานเข้าถังขยะ · '+task.title);
-    buttons.push(`<button type="button" class="mt-icon-button mt-folder-action mt-delete-action" data-action="delete-task" data-id="${esc(task.id)}" aria-label="${label}" title="${label}">${icon('trash-2',15)}</button>`);
-  }
+  buttons.push(deleteTaskButton(task, env));
   return `<div class="mt-card-actions">${buttons.join('')}</div>`;
+}
+function deleteTaskButton(task: Task, env: ViewEnv) {
+  if (!env.onDeleteTask || !task.canDelete) return '';
+  const label = esc('ย้ายงานเข้าถังขยะ · '+task.title);
+  return `<button type="button" class="mt-icon-button mt-folder-action mt-delete-action" data-action="delete-task" data-id="${esc(task.id)}" aria-label="${label}" title="${label}">${icon('trash-2',15)}</button>`;
 }
 function checklistProgress(task:Task) {
   const progress = task.checklistProgress;
@@ -368,6 +370,7 @@ function boardCard(task: Task, env: ViewEnv) {
     <div class="mt-board-reference">${taskCardId(task.id,task.taskKey)}
       <span class="mt-board-actions">${copyTaskLinkButton(task.id)}
         ${canMoveAcross && env.taskBoard && env.onMoveBoardCard && env.visibleBoardIds.length > 1 ? `<button type="button" class="mt-icon-button mt-board-move" data-action="move-board-card" data-id="${id}" aria-label="ย้ายงานไปคอลัมน์อื่น · ${title}" title="ย้ายไปคอลัมน์อื่น">${icon('arrow-left-right', 15)}</button>` : ''}
+        ${env.taskBoard ? deleteTaskButton(task, env) : ''}
         ${canPlace && env.taskBoard ? `<span class="mt-touch-grip" data-touch-drag="${id}" title="${canMoveAcross ? 'ลากเพื่อย้ายงาน' : 'ลากเพื่อจัดลำดับในคอลัมน์'}">${icon('grip-vertical',19)}</span>` : ''}
       </span>
     </div>

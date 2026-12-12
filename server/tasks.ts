@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isDecisionStage, nextStatus, statusLabel, statusOrder, workflowNames } from '../shared/workflow.ts';
 import { boardCardPositionChangedCode, boardColumnDeleteReviewChangedCode, boardColumnOrderChangedCode, boardColumnRenameConflictCode, boardMoveMembershipMessage, boardMoveNeedsProjectMembership, boardPositionRevisionForMove, taskBoardColumn, taskBoardColumnIds, taskBoardColumnTitle, taskBoardDisplayOrder, type BoardColumnDeleteReview, type BoardPlacement, type TaskBoard } from '../shared/task-board.ts';
 import type { Plan, Status } from '../shared/workflow.ts';
-import { ApiError, choice, stringField, resolvePlan, idField, noAccess, noDelete, checkVersion, checkTaskFieldExpectation, taskDescriptionRevision, canDelete,
+import { ApiError, choice, stringField, resolvePlan, idField, noAccess, noDelete, checkVersion, checkTaskFieldExpectation, taskDescriptionRevision,
   derivedStatus, terminal, validateFields, validateRange, fieldLabels, reversibleFields, fieldValue } from './task-validation.ts';
 import { atomic, rows, nextSeq as seq } from './mongo.ts';
 import type { Store } from './mongo.ts';
@@ -1378,13 +1378,13 @@ function taskDeleteReview(task:AuthorizedTask, targets:TaskDeletionTarget[]):Tas
 
 export async function reviewTaskDeletion(s:Store, actorId:string, id:string):Promise<TaskDeleteReview> {
   const task = await getTask(s,actorId,id,false,'edit');
-  if (!canDelete(task)) throw noDelete();
+  if (!task.canDelete) throw noDelete();
   return taskDeleteReview(task,await taskDeletionTargets(s,task));
 }
 
 export async function deleteTask(s:Store, actorId:string, id:string, version:unknown, confirmation?:unknown) {
   const task = await getTask(s,actorId,id,false,'write');
-  if (!canDelete(task)) throw noDelete();
+  if (!task.canDelete) throw noDelete();
   const targets = await taskDeletionTargets(s,task);
   if (confirmation !== undefined && confirmation !== taskDeleteReview(task,targets).review) {
     throw new ApiError(409,'งานหรืองานย่อยมีการเปลี่ยนแปลง กรุณาตรวจผลกระทบล่าสุดก่อนยืนยันอีกครั้ง',taskDeleteReviewChangedCode);
@@ -1404,7 +1404,7 @@ export async function deleteTask(s:Store, actorId:string, id:string, version:unk
 
 export async function restoreTask(s:Store, actorId:string, id:string, version:unknown) {
   const task = await getTask(s,actorId,id,true,'write');
-  if (!canDelete(task)) throw noDelete();
+  if (!task.canDelete) throw noDelete();
   checkVersion(task,version);
   if (task.deletedRoot !== id) throw new ApiError(409,'กรุณากู้คืนที่งานหลักของชุดที่ลบ');
   if (task.expiresAt <= new Date().toISOString()) throw new ApiError(410,'เลยกำหนดเวลากู้คืนแล้ว');

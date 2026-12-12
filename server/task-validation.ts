@@ -89,11 +89,6 @@ export function checkTaskFieldExpectation(
   throw new ApiError(409, 'มีคนแก้ข้อมูลช่องเดียวกันแล้ว ระบบยังเก็บค่าที่คุณกรอกไว้', taskFieldConflictCode);
 }
 
-function canDelete(task) {
-  if (task.workAccessRootId) return task.canDelete;
-  return task.role === 'owner' || task.role === 'manager';
-}
-
 function derivedStatus(children, manual) {
   if (!children.length) return manual;
   if (children.some(row => !terminal.has(row.status))) return terminal.has(manual) ? 'doing' : manual;
@@ -137,4 +132,4 @@ function fieldValue(key, value, descriptionHtml?:string) {
   return key === 'blocked' ? Boolean(value) : value;
 }
 
-export { resolvePlan, idField, noAccess, noDelete, checkVersion, canDelete, derivedStatus, terminal, validateFields, validateRange, fieldLabels, reversibleFields, fieldValue };
+export { resolvePlan, idField, noAccess, noDelete, checkVersion, derivedStatus, terminal, validateFields, validateRange, fieldLabels, reversibleFields, fieldValue };

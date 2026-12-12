@@ -226,6 +226,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   let checklistStatus = '';
   let pendingChecklistAdd:PendingChecklistAdd | undefined;
   let checklistHistoryDirty = false;
+  let subtaskMarkup = '';
   let authorizedId = null;
   let closeShares: (() => void) | undefined;
   let closePreview: (() => void) | undefined;
@@ -281,6 +282,16 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       return;
     }
     if (mode === 'create') updateSaveDestination(state);
+    if (mode === 'detail') {
+      const section = $('[data-task-subtasks]');
+      if (section) {
+        const html = subtasks(state);
+        if (html !== subtaskMarkup) {
+          section.innerHTML = html;
+          subtaskMarkup = html;
+        }
+      }
+    }
     if (inlineEdit && entry && entry.workspaceId === task.workspaceId && entry.shared === task.shared
       && (entry.workAccessRootId === task.workAccessRootId || inlineEdit.field === 'parentId' && inlineEdit.state === 'saved')
       && (entry.parentId === task.parentId || inlineEdit.field === 'parentId')
@@ -495,7 +506,11 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     }).join('');
     return `<section class="td-section"><div class="td-section-head"><h3>งานย่อย <small>${children.length}</small></h3>
       ${canAddChild ? action('child', 'เพิ่มงานย่อย', 'plus', 'td-btn-plain') : ''}</div>
-      ${children.length ? `<div class="td-subtasks">${children.map(child => `<div class="td-subtask-row"><button type="button" data-act="open" data-id="${esc(child.id)}"><span>${icon('corner-down-right', 14)}${esc(child.title)} ${taskCardId(child.id,child.taskKey)}</span>${task.parentId ? '' : statusChip(child.status)}${icon('chevron-right', 14)}</button>${copyTaskLinkButton(child.id, 'data-act')}</div>`).join('')}</div>
+      ${children.length ? `<div class="td-subtasks">${children.map(child => `<div class="td-subtask-row">
+        <button type="button" data-act="open" data-id="${esc(child.id)}"><span>${icon('corner-down-right', 14)}${esc(child.title)} ${taskCardId(child.id,child.taskKey)}</span>${task.parentId ? '' : statusChip(child.status)}${icon('chevron-right', 14)}</button>
+        ${copyTaskLinkButton(child.id, 'data-act')}
+        ${child.canDelete ? `<button type="button" class="td-icon-btn td-btn-danger-plain" data-act="delete" data-id="${esc(child.id)}" aria-label="ย้ายงานย่อย ${esc(child.title)} เข้าถังขยะ" title="ย้ายงานย่อยเข้าถังขยะ">${icon('trash-2', 16)}</button>` : ''}
+      </div>`).join('')}</div>
       ${task.parentId ? '' : `<div class="td-outcomes"><span>สิ้นสุดแล้ว ${endedCount} จาก ${leaves.length} งานระดับสุดท้าย</span>${totals}</div>`}` : '<p class="td-empty-mini">ยังไม่มีงานย่อย</p>'}</section>`;
   }
 
@@ -779,12 +794,13 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
 
   function detailBody(state: AppState) {
     const compact = Boolean(task.parentId);
+    subtaskMarkup = subtasks(state);
     return `<div data-task-overview>${taskOverview(state)}</div>
       ${descriptionSection(compact)}
       <section class="td-section td-task-attachments" data-task-files-panel>${taskAttachmentsBody()}</section>
       <section class="td-section" data-task-cover>${taskCover()}</section>
       <p class="td-description-status" data-task-field-status role="status"></p>
-      ${subtasks(state)}
+      <div data-task-subtasks>${subtaskMarkup}</div>
       ${compact ? `<section class="td-section td-checklist" aria-labelledby="td-checklist-title">
         <div data-checklist-body>${checklistBody()}</div>
         <p id="td-checklist-draft-status" class="td-description-status" role="status">${task.canEdit !== false ? esc(checklistStatus) : ''}</p>
@@ -1450,10 +1466,12 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     dialog.dataset.mode = mode;
     dialog.toggleAttribute('data-subtask', Boolean(task.parentId));
     dialog.innerHTML = `<header class="td-top">${trail(state)}
-      <div class="td-window-actions">${isDetail ? copyTaskLinkButton(task.id, 'data-act') : ''}<button type="button" class="td-icon-btn td-fullscreen-btn" data-act="fullscreen" aria-label="${fullscreenLabel()}" title="${fullscreenLabel()}">${fullscreenContent()}</button>
+      <div class="td-window-actions">${isDetail ? copyTaskLinkButton(task.id, 'data-act') : ''}
+      ${isDetail && task.parentId && task.canDelete ? `<button type="button" class="td-icon-btn td-btn-danger-plain" data-act="delete" aria-label="ย้ายงานย่อยเข้าถังขยะ" title="ย้ายงานย่อยเข้าถังขยะ">${icon('trash-2', 16)}</button>` : ''}
+      <button type="button" class="td-icon-btn td-fullscreen-btn" data-act="fullscreen" aria-label="${fullscreenLabel()}" title="${fullscreenLabel()}">${fullscreenContent()}</button>
       <button type="button" class="td-icon-btn" data-act="close" aria-label="ปิดหน้าต่าง">${icon('x', 19)}</button></div></header>
       <div class="td-scroll">${action('reload', 'โหลดข้อมูลล่าสุด', null, 'td-btn-secondary td-reload', 'hidden')}${isDetail ? `<div class="td-attach-actions" data-inline-drafts hidden></div>${detailBody(state)}` : createBody(state)}</div>
-      <footer class="td-footer">${isDetail ? `${task.canDelete === false ? '' : action('delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger-plain')}<div class="td-push"></div>${task.canManageWorkAccess ? action('work-access','สมาชิกงาน','users','td-btn-secondary') : ''}${task.canShare || task.canInvite ? action('share', task.canInvite ? 'เชิญร่วมงาน' : task.projectId ? 'แชร์โปรเจกต์' : 'แชร์งาน', 'user-plus', 'td-btn-secondary') : ''}` : `${creationDestination(saveDestination(state),'td-save-destination')}${action('cancel', 'ยกเลิก', '', 'td-btn-secondary')} <button type="submit" form="td-edit-form" class="td-btn td-btn-primary" aria-describedby="td-save-destination">${icon('plus', 16)} ${task.parentId ? 'สร้างงานย่อย' : 'สร้างงาน'}</button>`}</footer>`;
+      <footer class="td-footer">${isDetail ? `${!task.parentId && task.canDelete ? action('delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger-plain') : ''}<div class="td-push"></div>${task.canManageWorkAccess ? action('work-access','สมาชิกงาน','users','td-btn-secondary') : ''}${task.canShare || task.canInvite ? action('share', task.canInvite ? 'เชิญร่วมงาน' : task.projectId ? 'แชร์โปรเจกต์' : 'แชร์งาน', 'user-plus', 'td-btn-secondary') : ''}` : `${creationDestination(saveDestination(state),'td-save-destination')}${action('cancel', 'ยกเลิก', '', 'td-btn-secondary')} <button type="submit" form="td-edit-form" class="td-btn td-btn-primary" aria-describedby="td-save-destination">${icon('plus', 16)} ${task.parentId ? 'สร้างงานย่อย' : 'สร้างงาน'}</button>`}</footer>`;
     if (isDetail) { hydrateCommentDraft(); refreshInlineDraftControls(); renderActivity(); renderWorkContributions(); }
     else {
       updateAssigneeCount(dialog);
@@ -1779,7 +1797,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       case 'edit-task-field': startInlineTaskField(button.dataset.field as TaskDetailField); break;
       case 'cancel-task-field': finishInlineEdit(); break;
       case 'delete': {
-        const deleteId = task.id;
+        const deleteId = button.dataset.id ?? task.id;
         ctx.onDeleteTask(deleteId,()=>{if (current() && taskId === deleteId) dismiss();});
         break;
       }

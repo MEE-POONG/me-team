@@ -5368,6 +5368,38 @@ test('a task deletion review covers changes to descendants even when the root ve
   assert.ok((await owner.call('GET',`tasks/${child}`)).comments.some(item=>item.id===comment));
 });
 
+test('a team assignee can trash and restore their assigned subtask', async t => {
+  const createClient = await fixture(t);
+  const owner = createClient(), assignee = createClient();
+  await owner.register('subtask-delete-owner@example.test');
+  const {id:assigneeId} = await assignee.register('subtask-delete-assignee@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมทดสอบ'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  await assignee.call('POST','join',{token});
+  const {id:parentId} = await owner.call('POST','tasks',{workspaceId,title:'งานหลัก',assigneeIds:[assigneeId]},201);
+  await assignee.acceptCollaboration(parentId,'responsible');
+  const {id:child} = await owner.call('POST','tasks',{workspaceId,parentId,title:'งานย่อยที่รับผิดชอบ',assigneeIds:[assigneeId]},201);
+  const {id:sibling} = await owner.call('POST','tasks',{workspaceId,parentId,title:'งานย่อยอื่น'},201);
+  const path = `tasks/${child}`;
+  await assignee.call('GET',path+'/delete-review',undefined,403);
+  await assignee.acceptCollaboration(child,'responsible');
+  const {tasks} = await assignee.state();
+  assert.equal(tasks.find(task=>task.id===child).canDelete,true);
+  assert.equal(tasks.find(task=>task.id===child).canShare,false);
+  assert.equal(tasks.find(task=>task.id===parentId).canDelete,false);
+  assert.equal(tasks.find(task=>task.id===sibling).canDelete,false);
+  await assignee.call('DELETE',`tasks/${sibling}`,{version:1},403);
+  const {version,review} = await assignee.call('GET',path+'/delete-review');
+  await assignee.call('DELETE',path,{version,review});
+  const after = await assignee.state();
+  assert.ok(after.tasks.some(task=>task.id===sibling));
+  assert.ok(!after.tasks.some(task=>task.id===child));
+  const trashed = after.trash.find(task=>task.id===child);
+  assert.ok(trashed);
+  await assignee.call('POST',path+'/restore',{version:trashed.version});
+  assert.ok((await assignee.state()).tasks.some(task=>task.id===child));
+});
+
 test('a deep subtree propagates mixed results, moves projects, and restores by deletion batch', async t => {
   const store = await testStore(t);
   const owner = 'owner';

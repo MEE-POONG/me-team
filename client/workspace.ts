@@ -755,6 +755,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
         onRenameBoardColumn: canManageStructure ? id => showDialog('task-board-column-rename', id) : undefined,
         onDeleteBoardColumn: canManageStructure ? id => showDialog('task-board-column-delete', id) : undefined,
         onMoveBoardCard: canMoveCards ? id => showDialog('task-board-card-move', id) : undefined,
+        onDeleteTask: id => showDialog('task-delete', id),
         onMoveBoardColumnCards: canManageStructure || parent.canManageBoardCards ? columnId => showDialog('task-board-column-move', columnId) : undefined,
         onBoardChange: canManageStructure ? change => changeTaskBoard(parent.id, change) : undefined,
         onPlaceBoardCard: canMoveCards ? move => placeBoardCard(parent.id, move) : undefined,

@@ -281,7 +281,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     const restricted = Boolean(row.workAccessRootId);
     const managesWork = role === 'owner' || Boolean(row.parentId);
     const permissions = restricted ? {canEdit:managesWork,canManageStructure:managesWork,canApprove:role === 'owner',canDelete:managesWork,canInvite:false} :
-      taskCollaborationPermissions({id:row.id,workspaceId:row.workspaceId,projectId:row.projectId,creatorId,advisorCreated},user.id,{
+      taskCollaborationPermissions({id:row.id,workspaceId:row.workspaceId,projectId:row.projectId,parentId:row.parentId,creatorId,advisorCreated},user.id,{
       workspaceType,memberRole:role,project,
       assigned:assigneeIds.includes(user.id),grantRole:collaborationEdit ? 'edit' : null,
     });
@@ -297,7 +297,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
       canChangeStatus: !approvalRestricted && (permissions.canManageStructure || canClaim),
       ...(boardMoveBlockedByMembership ? {boardMoveBlockedByMembership:true} : {}),
       canEditWorkflow: !row.parentId && row.status === 'todo' && !startedParents.has(row.id) && (role === 'owner' || !restricted && creatorId === user.id && !advisorCreated),
-      canShare: !restricted && !deletedBatch && !user.demo && permissions.canDelete && shareWorkspaces.has(row.workspaceId),
+      canShare: !restricted && !deletedBatch && !user.demo && (role === 'owner' || role === 'manager') && shareWorkspaces.has(row.workspaceId),
       ...(!deletedBatch && !row.parentId && !user.demo && role === 'owner' && (restricted || workspaceType === 'group' && row.projectId) ? {canManageWorkAccess:true} : {}),
       ...(restricted ? {canCreateSubtasks:true,canManageBoardCards:true} : {}),
       ...(restricted && !row.parentId ? {workMemberIds:policies.get(row.id)?.workAccess.memberIds ?? []} : {}),
