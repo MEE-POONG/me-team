@@ -114,7 +114,7 @@ function openShares(target: { id: string; title: string }, notify: (message: str
     suggestions.hidden = true;
     suggestions.replaceChildren();
     identifier.removeAttribute('aria-activedescendant');
-    if (!project && delivery.value === 'account') identifier.setAttribute('aria-expanded','false');
+    if (delivery.value === 'account') identifier.setAttribute('aria-expanded','false');
     recipientLoading.hidden = true;
     setRecipientStatus('');
   }
@@ -159,7 +159,7 @@ function openShares(target: { id: string; title: string }, notify: (message: str
   function suggestRecipients() {
     clearSuggestions();
     const query = identifier.value.trim();
-    if (project || delivery.value !== 'account' || !query || query === '@') return;
+    if (delivery.value !== 'account' || !query || query === '@') return;
     const generation = searchGeneration;
     searchTimer = setTimeout(async()=>{
       recipientLoading.hidden = false;
@@ -190,7 +190,7 @@ function openShares(target: { id: string; title: string }, notify: (message: str
     identifier.disabled = busy || mode === 'code';
     identifier.type = mode === 'account' ? 'text' : 'email';
     identifier.autocomplete = mode === 'account' ? 'off' : 'email';
-    if (mode === 'account' && !project) {
+    if (mode === 'account') {
       identifier.setAttribute('role','combobox');
       identifier.setAttribute('aria-autocomplete','list');
       identifier.setAttribute('aria-controls',suggestions.id);
@@ -201,7 +201,7 @@ function openShares(target: { id: string; title: string }, notify: (message: str
     recipient.querySelector('.field span').textContent = mode === 'account' ? 'อีเมลหรือชื่อผู้ใช้' : 'อีเมลผู้รับเชิญ';
     updateRecipientSelection();
     const help = {
-      account:project ? 'ระบุอีเมลหรือชื่อผู้ใช้ ผู้รับจะเห็นคำเชิญในเมนู งานที่แชร์กับฉัน' : 'พิมพ์ตัวแรกของอีเมลหรือชื่อผู้ใช้ ผู้รับจะเห็นคำเชิญในเมนู งานที่แชร์กับฉัน',
+      account:'พิมพ์ตัวแรกของอีเมลหรือชื่อผู้ใช้ ผู้รับจะเห็นคำเชิญในเมนู งานที่แชร์กับฉัน',
       code:'ให้เพื่อนกรอกรหัสในเมนู ใช้รหัสเชิญ รหัสใช้ได้ครั้งเดียวภายใน 7 วัน',
       link:'ผู้รับต้องมีบัญชี MeTeam ที่ใช้อีเมลนี้อยู่แล้ว',
       email:'ผู้รับใช้ลิงก์จากอีเมลเพื่อรับคำเชิญหลังเข้าสู่ระบบหรือสมัครสมาชิก',

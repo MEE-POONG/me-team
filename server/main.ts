@@ -44,7 +44,7 @@ import { brandingImageDefaults, parseBrandingImagePath } from '../shared/brandin
 import { beginCheckout, billingConfig, billingStatus, receiveStripeEvent } from './billing.ts';
 import { handleMcp, mcpProjectTokenEndpoint } from './mcp.ts';
 import { createProjectMcpConnection, listProjectMcpConnections, revokeProjectMcpConnection } from './mcp-project-tokens.ts';
-import { acceptProjectInvite, inviteToProject, listAccountProjectInvites, listProjectShares, revokeProjectShare } from './project-invitations.ts';
+import { acceptProjectInvite, findProjectInviteRecipients, inviteToProject, listAccountProjectInvites, listProjectShares, revokeProjectShare } from './project-invitations.ts';
 import { acceptTaskInvite, findTaskInviteRecipients, inviteToTask, listAccountTaskInvites, listTaskShares, redeemTaskInviteCode, revokeTaskInviteCode, revokeTaskShare, taskShareMail, updateTaskShare } from './task-invitations.ts';
 import { createCollaborationInvitation, editProjectGuest, listCollaborationInvitations, listProjectGuests, listProjectInvitationCandidates, updateCollaborationInvitation } from './collaboration-invitations.ts';
 import { readCollaborationId } from '../shared/collaboration.ts';
@@ -59,7 +59,7 @@ const taskCreationReceiptPath = /^\/api\/tasks\/creation-receipts\/([^/]*)$/;
 const taskCommentSubmissionPath = /^\/api\/tasks\/([\w-]+)\/comment-submissions\/([^/]*)$/;
 const taskChecklistSubmissionPath = /^\/api\/tasks\/([\w-]+)\/checklist-submissions\/([^/]*)$/;
 const projectMcpPath = /^\/api\/projects\/([\w-]+)\/mcp-tokens(?:\/([\w-]+))?$/;
-const inviteRecipientPath = /^\/api\/tasks\/([\w-]+)\/invite-recipients$/;
+const inviteRecipientPath = /^\/api\/(tasks|projects)\/([\w-]+)\/invite-recipients$/;
 const collaborationInvitationsPath = '/api/collaboration/invitations';
 const collaborationInvitationPath = /^\/api\/collaboration\/invitations\/([\w-]+)$/;
 const memberProfilePath = /^\/api\/workspaces\/([\w-]+)\/members\/([\w-]+)\/profile$/;
@@ -236,7 +236,9 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
   const inviteRecipients = inviteRecipientPath.exec(path);
   if (method === 'GET' && inviteRecipients) {
     const query = new URL(req.url, 'http://localhost').searchParams.get('q');
-    return findTaskInviteRecipients(store, user, inviteRecipients[1], query);
+    const [, kind, id] = inviteRecipients;
+    return kind === 'projects' ? findProjectInviteRecipients(store, user, id, query)
+      : findTaskInviteRecipients(store, user, id, query);
   }
   const inviteCode = /^\/api\/tasks\/([\w-]+)\/invite-codes\/([\w-]+)$/.exec(path);
   if (method === 'DELETE' && inviteCode) return revokeTaskInviteCode(store, user, inviteCode[1], inviteCode[2]);

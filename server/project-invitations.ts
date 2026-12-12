@@ -6,7 +6,7 @@ import { currentUser, digest, emailAddress } from './accounts.ts';
 import { atomic, rows, type Store } from './mongo.ts';
 import { requireJoinedProjectSlot } from './project-quota.ts';
 import { shareWorkspaceTypes } from './project-share-access.ts';
-import { inviteLifetime, invalidInvite, type TaskShareMail } from './task-invitations.ts';
+import { findInviteRecipients, inviteLifetime, invalidInvite, maskedEmail, type TaskShareMail } from './task-invitations.ts';
 import { ApiError, choice, noAccess } from './task-validation.ts';
 
 type Actor = { id:string; email:string; demo:boolean };
@@ -36,21 +36,29 @@ async function requireProjectShareManager(store:Store, actor:Actor, projectId:st
   return project;
 }
 
+export async function findProjectInviteRecipients(store:Store, actor:Actor, projectId:string, input:string | null) {
+  const project = await requireProjectShareManager(store,actor,projectId);
+  return findInviteRecipients(store,actor.id,project.workspaceId,input,'project_shares',{projectId});
+}
+
 export async function listProjectShares(store:Store, actor:Actor, projectId:string) {
   const project = await requireProjectShareManager(store,actor,projectId);
   const shares = await rows(store,'project_shares').find({projectId,workspaceId:project.workspaceId},{
-    session:store.session,projection:{email:1,userId:1,expiresAt:1},sort:{email:1},
+    session:store.session,projection:{email:1,recipientLabel:1,userId:1,expiresAt:1},sort:{email:1},
   }).toArray();
   return {shares:shares.map(share=>({
-    id:share._id,email:share.email,role:'view',status:share.userId ? 'accepted' : 'pending',
+    id:share._id,email:share.recipientLabel ? maskedEmail(share.email) : share.email,
+    recipientLabel:share.recipientLabel,role:'view',status:share.userId ? 'accepted' : 'pending',
     ...(share.expiresAt ? {expiresAt:new Date(share.expiresAt).toISOString()} : {}),
   }))};
 }
 
 export async function inviteToProject(store:Store, req:IncomingMessage, projectId:string,
-  input:{email?:unknown;identifier?:unknown;delivery?:unknown}, getMail:()=>TaskShareMail | null) {
+  input:{email?:unknown;identifier?:unknown;recipientId?:unknown;delivery?:unknown}, getMail:()=>TaskShareMail | null) {
   const delivery = choice(input.delivery ?? 'link',['link','email','account'] as const);
   const identifier = input.identifier ?? input.email;
+  const recipientId = delivery === 'account' && typeof input.recipientId === 'string' && input.recipientId.length <= 100
+    ? input.recipientId : null;
   const requestedEmail = emailAddress(identifier);
   const username = delivery === 'account' && typeof identifier === 'string'
     ? normalizeUsername(identifier.trim().replace(/^@/,'')) : null;
@@ -60,14 +68,14 @@ export async function inviteToProject(store:Store, req:IncomingMessage, projectI
     const actor = await currentUser(tx,req);
     if (!actor) throw new ApiError(401,'กรุณาเข้าสู่ระบบ');
     const project = await requireProjectShareManager(tx,actor,projectId,true);
-    if (!requestedEmail && !username) throw new ApiError(400,delivery === 'account'
+    if (!recipientId && !requestedEmail && !username) throw new ApiError(400,delivery === 'account'
       ? 'กรุณาระบุอีเมลหรือชื่อผู้ใช้ที่ถูกต้อง' : 'รูปแบบอีเมลไม่ถูกต้อง');
     const mail = delivery === 'email' ? getMail() : null;
     if (delivery === 'email' && !mail) throw new ApiError(503,'ระบบส่งอีเมลยังไม่พร้อมใช้งาน คุณสามารถสร้างลิงก์เชิญให้ผู้ที่มีบัญชี MeTeam แล้ว');
     const options = {session:tx.session};
     const recipient = delivery !== 'email' ? await rows(tx,'users').findOne({
-      ...(requestedEmail ? {email:requestedEmail} : {username}),demo:{$nin:[1,true]},
-    },{...options,projection:{email:1},...(requestedEmail ? {collation:{locale:'en',strength:2}} : {})}) : null;
+      ...(recipientId ? {id:recipientId} : requestedEmail ? {email:requestedEmail} : {username}),demo:{$nin:[1,true]},
+    },{...options,projection:{email:1,name:1,username:1},...(requestedEmail && !recipientId ? {collation:{locale:'en',strength:2}} : {})}) : null;
     if (delivery === 'link' && !recipient) throw new ApiError(400,'การคัดลอกลิงก์เชิญต้องใช้อีเมลของผู้ที่มีบัญชี MeTeam แล้ว');
     if (delivery === 'account' && !recipient) throw new ApiError(404,'ไม่พบบัญชี MeTeam ที่ระบุ');
     const email = emailAddress(recipient?.email) ?? requestedEmail;
@@ -88,6 +96,7 @@ export async function inviteToProject(store:Store, req:IncomingMessage, projectI
       projectId,workspaceId:project.workspaceId,email,createdBy:actor.id,expiresAt:now+inviteLifetime,
       ...(delivery === 'account' ? {inApp:true} : {tokenDigest}),
       ...(recipient ? {targetUserId:recipient._id} : {}),
+      ...(recipientId && recipient ? {recipientLabel:recipient.name || recipient.username || maskedEmail(email)} : {}),
     },{...options,upsert:true});
     return {email,mail};
   });
