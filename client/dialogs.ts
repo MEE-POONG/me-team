@@ -21,7 +21,7 @@ import { confirmAction } from './notice';
 import { notificationCategories } from './notifications';
 import { notificationPreferences, type NotificationFeed } from '../shared/notifications';
 import { mountFeedbackDialog } from './feedback-dialog';
-import { canCreateWorkspaceProject } from '../shared/workspace-permissions';
+import { canCreateWorkspaceProject, canReceiveMovedProject, supportsProjectMove } from '../shared/workspace-permissions';
 import { themeName } from './theme-editor';
 import { openCollaborationInvite } from './collaboration';
 import { requiresCompletedPredecessors } from '../shared/project-sequence';
@@ -86,8 +86,9 @@ export function isProjectDestination({ role, type }: Workspace) {
 
 function projectMoveDestinations(source: Workspace, workspaces: Workspace[]) {
   if (source.type === 'group') return [];
-  return workspaces.filter(workspace => workspace.role === 'owner' && workspace.id !== source.id &&
-    (workspace.type === 'organization' || source.type === 'organization'));
+  return workspaces.filter(workspace => workspace.id !== source.id &&
+    canReceiveMovedProject(source.type, workspace.type, workspace.role) &&
+    supportsProjectMove(source.type, workspace.type));
 }
 
 function projectDestinationField(workspaces: Workspace[], current?: Workspace) {
@@ -192,9 +193,12 @@ function content(title, body) {
     if (project) projectSettingsDrafts.set(settingsForm,mountProjectSettingsDraft(settingsForm,project,accountId,syncProjectSwatches,isCurrent));
   }
 }
+function spaceIconName(w: Workspace) {
+  return w.type === 'personal' ? 'user-round' : w.type === 'organization' ? 'building-2' : 'layers';
+}
 function spaceIcon(w: Workspace) {
   const logo = entityImageSrc('workspaces', w.id, w.imageUrl);
-  return `<span class="utility-icon">${logo ? `<img class="space-logo" src="${esc(logo)}" alt="">` : icon(w.type === 'personal' ? 'user-round' : w.type === 'organization' ? 'building-2' : 'layers', 18)}</span>`;
+  return `<span class="utility-icon">${logo ? `<img class="space-logo" src="${esc(logo)}" alt="">` : icon(spaceIconName(w), 18)}</span>`;
 }
 function workspaces() {
   const state = context.state(), user = state.user, currentId = context.workspace()?.id;
@@ -580,8 +584,8 @@ function panel(type, returned?: BillingReturn, projectWorkspaceId?: string) {
     return content('ย้ายโปรเจกต์', destinations.length ? `<form data-form="project-move-preview" data-id="${esc(project.id)}" data-workspace-id="${esc(project.workspaceId)}">
       <p class="form-help">ย้าย ${esc(project.name)} จาก ${esc(source.name)} พร้อมงาน งานย่อย และเช็กลิสต์</p>
       <label class="field">พื้นที่ปลายทาง<select name="destinationId" required autofocus><option value="">เลือกพื้นที่</option>
-      ${destinations.map((w: Workspace) => `<option value="${esc(w.id)}">${esc(w.name)} · ${wsLabel[w.type]}</option>`).join('')}</select></label>
-      ${footer('ตรวจสอบก่อนย้าย')}</form>` : '<p>ยังไม่มีพื้นที่ปลายทางที่ย้ายได้ คุณต้องเป็นเจ้าของทั้งสองพื้นที่ และอย่างน้อยหนึ่งพื้นที่ต้องเป็นพื้นที่บริษัท</p>');
+      ${destinations.map(w => `<option value="${esc(w.id)}" data-option-image="${esc(entityImageSrc('workspaces', w.id, w.imageUrl))}" data-option-icon="${spaceIconName(w)}">${esc(w.name)} · ${wsLabel[w.type]}</option>`).join('')}</select></label>
+      ${footer('ตรวจสอบก่อนย้าย')}</form>` : '<p>ยังไม่มีพื้นที่ปลายทางที่ย้ายได้ จากพื้นที่ส่วนตัว คุณสามารถย้ายไปกลุ่มที่คุณมีสิทธิ์สร้างโปรเจกต์ได้</p>');
   }
   if (type === 'project-delete') return projectDelete(ui.projectId);
   if (type === 'join') return content('ใช้รหัสเชิญ', `<form data-form="join">${input('รหัสเชิญ', 'token', 'required maxlength="128" spellcheck="false" autocomplete="off" autofocus')}${footer('เข้าร่วม')}</form>`);

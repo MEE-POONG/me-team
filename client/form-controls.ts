@@ -23,6 +23,7 @@ function fieldLabel(field: Field) {
 function choices(select: HTMLSelectElement): DropdownOption[] {
   return [...select.options].map((option, index) => [
     index, option.label, option.disabled || (option.parentElement instanceof HTMLOptGroupElement && option.parentElement.disabled),
+    option.dataset.optionIcon ? {image: option.dataset.optionImage, icon: option.dataset.optionIcon} : undefined,
   ]);
 }
 
@@ -127,7 +128,7 @@ export function enhanceFormControls() {
   });
   observer.observe(document.body, {
     subtree: true, childList: true, characterData: true, attributes: true,
-    attributeFilter: ['disabled', 'selected', 'value', 'label', 'required', 'min', 'max', 'readonly'],
+    attributeFilter: ['disabled', 'selected', 'value', 'label', 'required', 'min', 'max', 'readonly', 'data-option-image', 'data-option-icon'],
   });
   document.querySelectorAll<Field>(selector).forEach(mount);
 

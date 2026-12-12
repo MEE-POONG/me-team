@@ -75,6 +75,9 @@ input[type="checkbox"]:disabled { opacity: .58; cursor: default; }
 .mt-dropdown-trigger[aria-expanded="true"] > .icon { transform: rotate(180deg); color: var(--accent-strong); }
 .mt-dropdown-trigger[aria-invalid="true"], .mt-date-trigger[aria-invalid="true"] { border-color: #bb4848; }
 .mt-dropdown-value, .mt-date-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mt-dropdown-value { flex: 1; }
+.mt-dropdown-option-visual { display: grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 5px; background: var(--surface-2); color: var(--muted); }
+.mt-dropdown-option-visual[hidden] { display: none; }
 .mt-date-value[data-empty] { color: var(--muted); }
 .mt-dropdown-menu, .mt-date-popup {
   position: fixed; inset: auto; margin: 0; width: max-content; max-width: calc(100vw - 16px);

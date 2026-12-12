@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { canReceiveMovedProject, isPersonalProjectMoveToGroup, supportsProjectMove } from '../shared/workspace-permissions.ts';
 import { rows, type Store } from './mongo.ts';
 import { requireProjectSlot } from './project-quota.ts';
 import { ApiError, idField, noAccess } from './task-validation.ts';
@@ -25,14 +26,19 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
   const workspaces = rows(store,'workspaces');
   const members = rows(store,'members');
   const spaces = await workspaces.find({_id:{$in:workspaceIds}},options).toArray();
-  const owners = await members.countDocuments({workspaceId:{$in:workspaceIds},userId:actorId,role:'owner'},options);
-  if (spaces.length !== workspaceIds.length || owners !== workspaceIds.length) throw noAccess();
+  const sourceSpace = spaces.find(space=>space._id === sourceId);
+  const destinationSpace = spaces.find(space=>space._id === destinationId);
+  const memberships = await members.find({workspaceId:{$in:workspaceIds},userId:actorId},options).toArray();
+  const sourceRole = memberships.find(member=>member.workspaceId === sourceId)?.role;
+  const destinationRole = memberships.find(member=>member.workspaceId === destinationId)?.role;
+  if (!sourceSpace || !destinationSpace || sourceRole !== 'owner' ||
+    !canReceiveMovedProject(sourceSpace.type,destinationSpace.type,destinationRole)) throw noAccess();
   checkProjectWorkspace(sourceId,expectedWorkspaceId);
   if (sameWorkspace) throw invalidDestination();
-  if (!spaces.some(space=>space.type==='organization')) throw new ApiError(400,'พื้นที่ต้นทางหรือปลายทางต้องเป็นพื้นที่บริษัท');
+  if (!supportsProjectMove(sourceSpace.type,destinationSpace.type)) throw new ApiError(400,'ไม่รองรับการย้ายระหว่างพื้นที่สองประเภทนี้');
   const projectName = project.name;
-  const sourceName = spaces.find(space=>space._id === sourceId).name;
-  const destinationName = spaces.find(space=>space._id === destinationId).name;
+  const sourceName = sourceSpace.name;
+  const destinationName = destinationSpace.name;
   if (confirmation !== undefined) {
     // All task and membership writes serialize through the workspace mutation counter.
     for (const id of workspaceIds) await workspaces.updateOne({_id:id},{$inc:{mutationVersion:1}},options);
@@ -55,6 +61,9 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
   const invitedMembers = new Set(accepted.filter(invite=>invite.applied?.projectMember).map(invite=>invite.recipientId));
   const invitedAssignees = new Set(accepted.filter(invite=>invite.applied?.projectResponsible).map(invite=>invite.recipientId));
   const memberIds = projectMembers.filter(id=>eligibleMembers.has(id) && !invitedMembers.has(id));
+  if (isPersonalProjectMoveToGroup(sourceSpace.type,destinationSpace.type) && !memberIds.includes(actorId)) {
+    memberIds.push(actorId);
+  }
   const retainedMembers = new Set(memberIds);
   const assigneeIds = projectAssignees.filter(id=>retainedMembers.has(id) && !invitedAssignees.has(id));
   const removedProjectAssigneeIds = new Set(projectAssignees.filter(id=>!assigneeIds.includes(id)));

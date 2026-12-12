@@ -1,6 +1,6 @@
 import { esc, icon } from './ui';
 
-export type DropdownOption = readonly [value: string | number, label: string, disabled?: boolean];
+export type DropdownOption = readonly [value: string | number, label: string, disabled?: boolean, visual?: {image?: string; icon: string}];
 
 export type FieldViewportBounds = { left:number; top:number; width:number; height:number };
 
@@ -37,11 +37,12 @@ export function positionFieldPopover(trigger: HTMLElement, popup: HTMLElement, m
 }
 
 function optionMarkup(items: readonly DropdownOption[]) {
-  return items.map(([value, text, disabled]) => {
+  return items.map(([value, text, disabled, visual]) => {
     const swatch = /^#[\da-f]{6}$/i.test(String(value))
       ? `<span class="mt-dropdown-swatch" style="--swatch:${value}" aria-hidden="true"></span>` : '';
     return `<button type="button" role="option" tabindex="-1" aria-selected="false" data-value="${esc(value)}"${disabled ? ' disabled' : ''}>
-      ${swatch}<span class="mt-dropdown-option-label">${esc(text)}</span><span class="mt-dropdown-check">${icon('check', 15)}</span>
+      ${visual ? `<span class="mt-dropdown-option-visual" aria-hidden="true">${visual.image
+        ? `<img class="space-logo" src="${esc(visual.image)}" alt="">` : icon(visual.icon, 16)}</span>` : swatch}<span class="mt-dropdown-option-label">${esc(text)}</span><span class="mt-dropdown-check">${icon('check', 15)}</span>
     </button>`;
   }).join('');
 }
@@ -52,6 +53,7 @@ export function dropdown(name: string, label: string, items: readonly DropdownOp
   return `<span class="mt-dropdown${field ? ' mt-dropdown-field' : ''}" data-dropdown="${esc(name)}">
     <button class="mt-dropdown-trigger" type="button" aria-label="${esc(label)}" aria-haspopup="listbox"
         aria-expanded="false" aria-controls="${esc(id)}"${field ? ` aria-describedby="${esc(id)}-value"` : ''}>
+      <span class="mt-dropdown-option-visual" aria-hidden="true" hidden></span>
       <span class="mt-dropdown-value" id="${esc(id)}-value">${esc(placeholder ?? items[0]?.[1] ?? label)}</span>
       ${icon('chevron-down', 15)}
     </button>
@@ -82,6 +84,7 @@ export function bindDropdowns() {
     } = {}) {
       const trigger = root.querySelector<HTMLButtonElement>('.mt-dropdown-trigger');
       const caption = root.querySelector<HTMLElement>('.mt-dropdown-value');
+      const captionVisual = trigger.querySelector<HTMLElement>('.mt-dropdown-option-visual');
       const menu = root.querySelector<HTMLElement>('[role="listbox"]');
       const items = () => [...menu.querySelectorAll<HTMLButtonElement>('[data-value]')];
       const enabledItems = () => items().filter(item => !item.disabled);
@@ -171,6 +174,9 @@ export function bindDropdowns() {
             const selected = items().find(item => item.dataset.value === next);
             const text = selected ? labelFor(selected) : defaultCaption;
             if (caption.textContent !== text) caption.textContent = text;
+            const visual = selected?.querySelector('.mt-dropdown-option-visual')?.innerHTML ?? '';
+            if (captionVisual.innerHTML !== visual) captionVisual.innerHTML = visual;
+            captionVisual.hidden = !visual;
           }
         },
         replaceOptions(options: readonly DropdownOption[]) {

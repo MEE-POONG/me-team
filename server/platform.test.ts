@@ -3116,6 +3116,29 @@ test('project moves into and out of an organization preserve nested work and che
   await member.call('POST','join',{token:code},400);
 });
 
+test('a personal project can move into a group where its owner is a regular member', async t => {
+  const client = await fixture(t);
+  const owner = client(), groupOwner = client();
+  const {id:ownerId} = await owner.register('personal-move-owner@example.test');
+  await groupOwner.register('personal-move-group-owner@example.test');
+  const {id:source} = (await owner.state()).workspaces[0];
+  const {id:destinationId} = await groupOwner.call('POST','workspaces',{type:'group',name:'กลุ่มปลายทาง'},201);
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId:source,name:'โปรเจกต์ส่วนตัว'},201);
+  const {id:taskId} = await owner.call('POST','tasks',{workspaceId:source,projectId,title:'งานในโปรเจกต์'},201);
+  const move = `projects/${projectId}/move`;
+  const input = {destinationId,expectedWorkspaceId:source};
+  await owner.call('POST',move,input,404);
+  await rows(owner.store,'members').insertOne({
+    _id:JSON.stringify([destinationId,ownerId]),workspaceId:destinationId,userId:ownerId,role:'member',
+  });
+  await groupOwner.call('POST',move,input,404);
+  const {review,tasks} = await owner.call('POST',move,input);
+  assert.equal(tasks,1);
+  await owner.call('POST',move,{...input,review});
+  assert.equal((await owner.state()).projects.find(project=>project.id===projectId)?.workspaceId,destinationId);
+  assert.equal((await owner.call('GET',`tasks/${taskId}`)).workspaceId,destinationId);
+});
+
 test('reviewed project operations are account and workspace bound and replay exactly once', async t => {
   const client = await fixture(t);
   const owner = client(), coOwner = client();

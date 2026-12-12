@@ -1,3 +1,18 @@
 export function canCreateWorkspaceProject(role: string | undefined, workspaceType: string | undefined) {
   return role === 'owner' || (workspaceType === 'group' && (role === 'member' || role === 'manager'));
 }
+
+export function isPersonalProjectMoveToGroup(sourceType: string, destinationType: string) {
+  return sourceType === 'personal' && destinationType === 'group';
+}
+
+export function canReceiveMovedProject(sourceType: string, destinationType: string, destinationRole: string | undefined) {
+  return isPersonalProjectMoveToGroup(sourceType, destinationType)
+    ? canCreateWorkspaceProject(destinationRole, destinationType)
+    : destinationRole === 'owner';
+}
+
+export function supportsProjectMove(sourceType: string, destinationType: string) {
+  return isPersonalProjectMoveToGroup(sourceType, destinationType) ||
+    sourceType === 'organization' || destinationType === 'organization';
+}
