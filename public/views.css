@@ -321,8 +321,8 @@
 .mt-list-card-foot .mt-avatars { flex: none; margin-left: auto; }
 .mt-list-card-foot .mt-avatars > * { width: 27px; height: 27px; }
 .mt-list-card.mt-finished-card .mt-title-button { text-decoration: line-through; color: var(--muted); }
-.mt-board [draggable="true"] { cursor: grab; }
-.mt-board [draggable="true"]:active { cursor: grabbing; }
+.mt-board .mt-board-open[draggable="true"] { cursor: grab; }
+.mt-board .mt-board-open[draggable="true"]:active { cursor: grabbing; }
 .mt-view .mt-board-card { position: relative; padding: 0; gap: 0; }
 .mt-view .mt-board-move { border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); color: var(--accent-strong); }
 .mt-touch-grip { display:none; }
@@ -332,8 +332,8 @@
   .mt-column-grip {width:44px;height:44px}
   .mt-touch-grip {display:grid;place-items:center;width:44px;height:44px;border-radius:8px;color:var(--accent);background:var(--accent-soft);touch-action:none;user-select:none;cursor:grab}
 }
-.mt-view .mt-board.mt-touch-moving {scroll-snap-type:none;user-select:none}
-.mt-touch-origin {opacity:.55}
+.mt-view .mt-board[data-board-dragging] {scroll-snap-type:none;user-select:none}
+.mt-board-drag-source {opacity:.55}
 .mt-touch-preview {position:fixed;inset:0 auto auto 0;z-index:50;pointer-events:none;max-width:min(220px,75vw);padding:8px 12px;border:1px solid var(--accent);border-radius:8px;background:var(--surface);color:var(--text);box-shadow:var(--shadow);overflow-wrap:anywhere}
 .mt-board-open { display: grid; gap: 12px; min-width: 0; padding: 13px 12px; border: 0; border-radius: 8px; background: transparent; color: inherit; text-align: left; }
 .mt-board-add { margin-top: 8px; }

@@ -9,7 +9,7 @@ import { clearQuickCreateDrafts, quickCreateDraftKey, quickCreateRequestLifetime
 import { copyTaskLink, copyTaskLinkButton, taskCardId } from './task-links';
 import { openProjectShares, openTaskShares, readShareInvite, restoreGoogleShareInvite, type ShareInvite } from './task-shares';
 import { openMcpConnections } from './mcp-connections';
-import { quickCreateTitleSelector, renderViews, type BoardCardMove, type ViewContext } from './views';
+import { disposeViews, quickCreateTitleSelector, renderViews, type BoardCardMove, type ViewContext } from './views';
 import { matchesOverviewMetric, overviewMetrics, renderOverview, renderWorkspaceProjects } from './workspace-summary';
 import { showDialog, closeDialog, setupDialogs, isProjectDestination } from './dialogs';
 import { createProfilePage } from './profile';
@@ -1322,7 +1322,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     });
   }
   function boardIsDragging() {
-    return Boolean(app.querySelector('[data-board-dragging], .mt-touch-moving'));
+    return Boolean(app.querySelector('[data-board-dragging]'));
   }
   function drawBoardMoveStatus(parentId: string) {
     const status = app.querySelector<HTMLElement>('[data-board-move-status]');
@@ -1597,6 +1597,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
   }
   function render() {
     if (!state) return;
+    disposeViews(app.querySelector('#view'));
     if (accountContextInvalid) {
       clearGuideHost();
       stopRecentProjectRead();
@@ -2577,6 +2578,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
   }, listeners);
   start().catch(e => {
     if (lifetime.signal.aborted) return;
+    disposeViews(app.querySelector('#view'));
     setPageTitle('เปิดพื้นที่ทำงานไม่ได้');
     app.innerHTML = '<main class="startup"><img src="/api/branding/logo" alt="" width="40" height="40"><p>เปิดพื้นที่ทำงานไม่ได้</p><button class="secondary">ลองใหม่</button></main>';
     app.querySelector('button').onclick = () => location.reload();
@@ -2586,6 +2588,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
   return () => {
     ++generation;
     lifetime.abort();
+    disposeViews(app.querySelector('#view'));
     invitationSession.abort();
     clearInterval(pollTimer);
     clearNotices();

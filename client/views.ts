@@ -2,6 +2,7 @@ import { copyTaskLink, copyTaskLinkButton, taskCardId } from './task-links';
 import { avatar, canMoveAcrossBoardColumns, canReorderBoardCard, creationDestination, dateLabel, esc, icon, priorityLabel, projectColor, terminal, todayKey, waitingNotice } from './ui';
 import { entityImageSrc } from './entity-image';
 import { positionFieldPopover } from './dropdown';
+import { bindBoardDrag } from './board-drag';
 import type { Person, Project, Task, Workspace } from './types';
 import { boardMoveMembershipMessage, taskBoardColumn, taskBoardColumnIds, taskBoardColumnTitle, taskBoardDisplayOrder, type BoardColumn, type TaskBoard } from '../shared/task-board';
 import { isDecisionStage, statusLabel, statusOrder, workflowSteps, type Plan, type Status } from '../shared/workflow';
@@ -359,7 +360,7 @@ function boardCard(task: Task, env: ViewEnv) {
   const membershipNotice = task.boardMoveBlockedByMembership && (task.canChangeStatus ?? task.canEdit)
     && (env.taskBoard ? env.onMoveBoardCard && env.visibleBoardIds.length > 1 : !task.parentId);
   return `<article class="mt-card mt-board-card" data-board-card="${id}">
-    <button type="button" class="mt-board-open"${canPlace ? ` draggable="true" data-drag="${id}"` : ''}${membershipNotice ? ` aria-describedby="mt-move-membership-${id}"` : ''} data-action="open" data-id="${id}">
+    <button type="button" class="mt-board-open"${canPlace ? ` data-drag="${id}"` : ''}${membershipNotice ? ` aria-describedby="mt-move-membership-${id}"` : ''} data-action="open" data-id="${id}">
       ${taskCover(task,'mt-card-cover')}<span class="mt-card-tags">${env.showProject && task.projectId ? projectTag(task, env) : ''}${priority(task)}</span>
       <span><strong>${title}${task.blocked ? ' <span class="mt-blocked" title="ติดปัญหา">!</span>' : ''}</strong>${workspaceRef(task, env)}</span>
       ${checklistProgress(task)}
@@ -463,7 +464,7 @@ function canMoveMainCard(task: Task, target: Status) {
     && target !== task.status && target !== 'mixed' && statusOrder.includes(target)
     && !(task.waitingFor?.length && requiresCompletedPredecessors(target,task.status));
 }
-function canPlaceBoardCard(task: Task, target: Status, env: ViewEnv) {
+function canPlaceBoardCard(task: Task, target: string, env: ViewEnv) {
   if (!env.visibleBoardIds.includes(target)) return false;
   if (target === cardColumn(task,env)) return canReorderBoardCard(task);
   const targetStatus = statusOrder.find(status=>status === target);
@@ -474,10 +475,19 @@ function closest(target: EventTarget | null, selector: string): HTMLElement | nu
 }
 export const quickCreateTitleSelector = '[data-board-create]:not([data-column-action]) input[name="title"]';
 
+const boardDragCleanup = new WeakMap<HTMLElement,() => void>();
+
+export function disposeViews(container: HTMLElement | null) {
+  if (!container) return;
+  boardDragCleanup.get(container)?.();
+  boardDragCleanup.delete(container);
+}
+
 export function renderViews(container: HTMLElement, ctx: ViewContext) {
+  disposeViews(container);
   const env = scope(ctx);
   container.innerHTML = `<div class="mt-view">${(views[ctx.view] || list)(env)}</div>`;
-  const board = container.querySelector<HTMLElement>('.mt-subtask-board');
+  const board = container.querySelector<HTMLElement>('.mt-board');
   let reordering = false;
   async function moveColumn(columnId: string, targetColumnId: string | undefined) {
     if (!ctx.onBoardChange || reordering || !targetColumnId || columnId === targetColumnId) return;
@@ -554,14 +564,15 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
     }
     refresh(button);
   };
-  function moveCard(task: Task, target: Status, anchor?: HTMLElement | null, after = false) {
+  function moveCard(task: Task, target: string, anchorId: string | undefined, after: boolean) {
     if (ctx.taskBoard) {
-      if (anchor?.dataset.boardCard === task.id || !canPlaceBoardCard(task,target,env)) return;
+      if (!canPlaceBoardCard(task,target,env)) return;
       ctx.onPlaceBoardCard?.({taskId:task.id,sourceColumnId:cardColumn(task,env),columnId:target,
-        expectedPosition:task.boardPositionRevision ?? null,anchorId:anchor?.dataset.boardCard,after});
+        expectedPosition:task.boardPositionRevision ?? null,anchorId,after});
       return;
     }
-    if (canMoveMainCard(task,target)) ctx.onMoveMainCard(task.id,target);
+    const status = statusOrder.find(status => status === target);
+    if (status && canMoveMainCard(task,status)) ctx.onMoveMainCard(task.id,status);
   }
   container.onsubmit = async event => {
     const form = closest(event.target, '[data-board-create]') as HTMLFormElement | null;
@@ -597,138 +608,17 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
     if (!(input instanceof HTMLInputElement) || !input.matches(quickCreateTitleSelector)) return;
     ctx.onQuickCreateDraft?.(input.value,input.form.dataset.columnId);
   };
-  let dragging: Task | undefined;
-  const highlights = ['mt-drop', 'mt-place-before', 'mt-place-after', 'mt-column-before', 'mt-column-after'];
-  function clearDrop() { container.querySelectorAll(highlights.map(name => `.${name}`).join(',')).forEach(el => el.classList.remove(...highlights)); }
-  function endDrag() {
-    dragging = undefined;
-    delete container.dataset.boardDragging;
-    clearDrop();
-    queueMicrotask(() => ctx.onBoardDragEnd?.());
+  if (board) {
+    boardDragCleanup.set(container,bindBoardDrag(board,{
+      tasks:ctx.tasks,
+      columnOrder:env.boardDisplayOrder,
+      canPlaceCard:(task,target) => ctx.taskBoard
+        ? Boolean(ctx.onPlaceBoardCard) && canPlaceBoardCard(task,target,env)
+        : canMoveMainCard(task,target as Status),
+      placeCard:moveCard,
+      canReorderColumn:() => Boolean(ctx.onBoardChange) && !reordering,
+      moveColumn:(id,target) => void moveColumn(id,target),
+      onDragEnd:ctx.onBoardDragEnd,
+    }));
   }
-  function lowerHalf(card: HTMLElement, y: number) {
-    const rect = card.getBoundingClientRect();
-    return y > rect.top + rect.height / 2;
-  }
-  container.ondragstart = event => {
-    const card = closest(event.target, '[data-drag]');
-    if (!card || !event.dataTransfer) return;
-    dragging = ctx.tasks.find(task => task.id === card.dataset.drag);
-    if (!dragging) return;
-    container.dataset.boardDragging = '';
-    event.dataTransfer.effectAllowed = 'move';
-    event.dataTransfer.setData('text/plain', dragging.id);
-  };
-  container.ondragover = event => {
-    const lane = closest(event.target, '[data-lane]');
-    if (!dragging || !lane) return;
-    const target = lane.dataset.lane as Status;
-    if (ctx.onPlaceBoardCard && env.visibleBoardIds.includes(target)) {
-      if (!canPlaceBoardCard(dragging,target,env)) { clearDrop(); return; }
-      event.preventDefault();
-      const card = closest(event.target,'[data-board-card]');
-      clearDrop();
-      lane.classList.add('mt-drop');
-      if (card && card.dataset.boardCard !== dragging.id) card.classList.add(lowerHalf(card,event.clientY) ? 'mt-place-after' : 'mt-place-before');
-      return;
-    }
-    if (canMoveMainCard(dragging,target)) {
-      event.preventDefault();
-      if (!lane.classList.contains('mt-drop')) { clearDrop(); lane.classList.add('mt-drop'); }
-    } else clearDrop();
-  };
-  container.ondragleave = event => {
-    const lane = closest(event.target, '[data-lane]');
-    if (lane && !(event.relatedTarget instanceof Node && lane.contains(event.relatedTarget))) lane.classList.remove(...highlights);
-  };
-  container.ondrop = event => {
-    const lane = closest(event.target, '[data-lane]');
-    if (!dragging || !lane) return;
-    event.preventDefault();
-    const task = dragging;
-    endDrag();
-    const anchor = closest(event.target,'[data-board-card]');
-    moveCard(task, lane.dataset.lane as Status, anchor, anchor ? lowerHalf(anchor,event.clientY) : false);
-  };
-  container.ondragend = endDrag;
-  if (!board || !(ctx.onPlaceBoardCard || ctx.onBoardChange)) return;
-  board.onpointerdown = event => {
-    const grip = closest(event.target,'[data-touch-drag], [data-column-drag]');
-    if (!grip || !event.isPrimary || event.button !== 0) return;
-    const columnId = grip.dataset.columnDrag;
-    if (columnId && reordering) return;
-    const task = ctx.tasks.find(item=>item.id===grip.dataset.touchDrag);
-    if (!columnId && !task) return;
-    event.preventDefault();
-    const pointerId = event.pointerId;
-    const origin = closest(grip,columnId ? '[data-lane]' : '[data-board-card]');
-    const startX = event.clientX, startY = event.clientY;
-    let x = startX, y = startY;
-    let preview: HTMLElement | undefined;
-    let frame = 0;
-    const listeners = new AbortController();
-    grip.setPointerCapture(pointerId);
-    function hitTest() {
-      const hit = document.elementFromPoint(x,y);
-      const lane = closest(hit,'[data-lane]');
-      if (!lane || !board.contains(lane)) return;
-      if (columnId) {
-        if (lane === origin) return;
-        return {lane,after:env.boardDisplayOrder.indexOf(columnId) < env.boardDisplayOrder.indexOf(lane.dataset.lane)};
-      }
-      if (!canPlaceBoardCard(task,lane.dataset.lane as Status,env)) return;
-      const card = closest(hit,'[data-board-card]');
-      return {lane,card,after:card ? lowerHalf(card,y) : false};
-    }
-    function paint() {
-      if (!board.isConnected) { finish(); return; }
-      const rect = board.getBoundingClientRect();
-      const left = Math.max(0,rect.left), right = Math.min(innerWidth,rect.right);
-      const edge = Math.min(56,(right-left)/4);
-      if (y >= rect.top-24 && y <= rect.bottom+24) {
-        if (x < left+edge) board.scrollLeft -= Math.min(18,(left+edge-x)/3);
-        if (x > right-edge) board.scrollLeft += Math.min(18,(x-right+edge)/3);
-      }
-      preview.style.transform = `translate(${Math.min(x+12,innerWidth-preview.offsetWidth-8)}px,${Math.max(4,y-preview.offsetHeight-12)}px)`;
-      clearDrop();
-      const hit = hitTest();
-      if (hit && columnId) hit.lane.classList.add(hit.after ? 'mt-column-after' : 'mt-column-before');
-      else if (hit) {
-        hit.lane.classList.add('mt-drop');
-        if (hit.card && hit.card !== origin) hit.card.classList.add(hit.after?'mt-place-after':'mt-place-before');
-      }
-      frame = requestAnimationFrame(paint);
-    }
-    function finish(event?:PointerEvent) {
-      if (event && event.pointerId !== pointerId) return;
-      if (event) { x = event.clientX; y = event.clientY; }
-      const hit = preview && event?.type==='pointerup' ? hitTest() : undefined;
-      listeners.abort();
-      cancelAnimationFrame(frame);
-      preview?.remove();
-      origin.classList.remove('mt-touch-origin');
-      board.classList.remove('mt-touch-moving');
-      endDrag();
-      if (!hit) return;
-      if (columnId) void moveColumn(columnId,hit.lane.dataset.lane);
-      else moveCard(task,hit.lane.dataset.lane as Status,hit.card,hit.after);
-    }
-    grip.addEventListener('pointermove',move=>{
-      if (move.pointerId !== pointerId) return;
-      x = move.clientX;
-      y = move.clientY;
-      if (preview || Math.hypot(x-startX,y-startY)<6) return;
-      preview = document.createElement('div');
-      preview.className = 'mt-touch-preview';
-      preview.setAttribute('aria-hidden','true');
-      preview.textContent = columnId ? taskBoardColumnTitle(ctx.taskBoard,columnId) : task.title;
-      document.body.append(preview);
-      origin.classList.add('mt-touch-origin');
-      board.classList.add('mt-touch-moving');
-      paint();
-    },{signal:listeners.signal});
-    for (const type of ['pointerup','pointercancel','lostpointercapture'] as const) {
-      grip.addEventListener(type,finish,{signal:listeners.signal});
-    }
-  };
 }
