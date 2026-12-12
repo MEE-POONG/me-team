@@ -2,11 +2,11 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { normalizeUsername } from '../shared/account.ts';
 import { workspacePath } from '../shared/routes.ts';
-import { currentUser, digest, emailAddress } from './accounts.ts';
+import { currentUser, digest, emailAddress, maskedEmail } from './accounts.ts';
 import { atomic, rows, type Store } from './mongo.ts';
 import { requireJoinedProjectSlot } from './project-quota.ts';
 import { shareWorkspaceTypes } from './project-share-access.ts';
-import { findInviteRecipients, inviteLifetime, invalidInvite, maskedEmail, type TaskShareMail } from './task-invitations.ts';
+import { findInviteRecipients, inviteLifetime, invalidInvite, type TaskShareMail } from './task-invitations.ts';
 import { ApiError, choice, noAccess } from './task-validation.ts';
 
 type Actor = { id:string; email:string; demo:boolean };
