@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { showNotice } from '../client/notice';
 import { projectSkeleton, type ProjectSkeletonKind } from '../client/project-skeleton';
+import { restoreCachedTheme } from '../client/theme';
 import { mountWorkspace } from '../client/workspace';
 import { readWorkspaceData } from '../client/workspace-state';
 import { initialWorkspaceScope } from '../shared/workspace-state';
@@ -59,6 +60,7 @@ export default function Workspace({ profile = false, project }: { profile?: bool
   // The mounted workspace replaces this placeholder and manages the contents of the host.
   const skeleton = useMemo(() => <WorkspaceSkeleton profile={profile} project={project}/>, [profile, project]);
   useEffect(() => {
+    restoreCachedTheme(document.documentElement);
     const host = root.current;
     if (!host) return;
     const controller = new AbortController();

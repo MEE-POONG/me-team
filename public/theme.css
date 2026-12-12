@@ -36,6 +36,7 @@
 [data-theme-cards="square"] { --theme-card-radius: 4px; }
 [data-theme-cards="rounded"] { --theme-card-radius: 21px; }
 :root[data-theme-cards]:not([data-theme-cards="classic"]) :is(.shell .mt-view .mt-card, .shell .summary-panel, .shell .summary-stats .stat,
+  .workspace-skeleton .stat, .workspace-skeleton .skeleton-block, .workspace-skeleton .profile-card, .workspace-skeleton .project-skeleton-card,
   .shell .project-heading, .shell .shared-task-entry, .shell .utility-list, .td-dialog:not([data-fullscreen])) {
   border-radius: var(--theme-card-radius);
 }

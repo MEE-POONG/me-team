@@ -26,7 +26,7 @@ import { confirmProjectWithdrawal, openProjectPeople, projectPeopleTabs, project
 import { googleContinuation, showAuth, startGoogleAuth } from './auth';
 import { clearNotices, confirmAction, showNotice } from './notice';
 import { initialInboxFilters, notificationItems, notificationsPage } from './notifications';
-import { paintTheme } from './theme';
+import { forgetTheme, paintTheme, rememberTheme } from './theme';
 import { openThemeEditor } from './theme-editor';
 import { defaultNotificationPreferences, notificationPreferences, type NotificationFeed } from '../shared/notifications';
 import { statusLabel, statusOrder, workflowNames, type Status, type Plan } from '../shared/workflow';
@@ -227,7 +227,11 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     }
   }
   function setTheme() {
-    paintTheme(document.documentElement, state?.user.theme, state?.user.themeImageUrl);
+    const theme = state?.user.theme;
+    const imageUrl = state?.user.themeImageUrl;
+    paintTheme(document.documentElement, theme, imageUrl);
+    if (theme) rememberTheme(theme, imageUrl);
+    else forgetTheme();
   }
   function editTheme() {
     if (closeThemeEditor || !state) return;
