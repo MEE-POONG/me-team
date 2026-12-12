@@ -3,7 +3,7 @@ import { avatar, esc } from './ui';
 import { fieldViewportBounds, positionFieldPopover } from './dropdown';
 
 let sequence = 0;
-export type PersonPickerChoice = Person & {username?:string;emailHint?:string};
+export type PersonPickerChoice = Person & {username?:string;emailHint?:string;suggestionImageUrl?:string};
 
 const searchText = (value = '') => value.normalize('NFC').trim().toLocaleLowerCase('th');
 const choiceHint = (person:PersonPickerChoice) => [person.username && `@${person.username}`,person.emailHint].filter(Boolean).join(' · ');
@@ -36,7 +36,7 @@ export function personPicker(label: string, allowIdentifier = false) {
   </div>`;
 }
 
-export function bindPersonPicker(root: HTMLElement, people: PersonPickerChoice[], allowIdentifier = false) {
+export function bindPersonPicker(root: HTMLElement, people: PersonPickerChoice[], allowIdentifier = false, serverFiltered = false) {
   const input = root.querySelector<HTMLInputElement>('[data-person-search]');
   const selected = root.querySelector<HTMLInputElement>('input[type="hidden"]');
   const list = root.querySelector<HTMLUListElement>('ul');
@@ -99,9 +99,9 @@ export function bindPersonPicker(root: HTMLElement, people: PersonPickerChoice[]
     const usernameOnly = allowIdentifier && query.startsWith('@');
     const username = usernameOnly ? query.slice(1) : query;
     const exactUsername = (person:PersonPickerChoice) => Number(Boolean(username) && searchText(person.username) === username);
-    matches = candidates.filter(person => (!usernameOnly && searchText(person.name).includes(query))
+    matches = serverFiltered ? candidates : candidates.filter(person => (!usernameOnly && searchText(person.name).includes(query))
       || Boolean(person.username && searchText(person.username).startsWith(username)));
-    if (username) {
+    if (!serverFiltered && username) {
       const exact = usernameOnly ? matches.filter(exactUsername) : [];
       if (exact.length) matches = exact;
       else matches.sort((a,b)=>exactUsername(b) - exactUsername(a));
@@ -110,14 +110,15 @@ export function bindPersonPicker(root: HTMLElement, people: PersonPickerChoice[]
     input.removeAttribute('aria-activedescendant');
     if (!matches.length) {
       close();
-      status.textContent = allowIdentifier ? 'พิมพ์อีเมลหรือชื่อผู้ใช้เพื่อเชิญ' : 'ไม่พบสมาชิกที่เลือกได้';
+      status.textContent = serverFiltered ? '' : allowIdentifier ? 'พิมพ์อีเมลหรือชื่อผู้ใช้เพื่อเชิญ' : 'ไม่พบสมาชิกที่เลือกได้';
       return;
     }
     status.textContent = matches.some(person=>blocked.has(person.id)) ? ambiguousChoice : '';
     list.innerHTML = matches.map((person, index) => {
       const hint = choiceHint(person);
+      const photo = person.suggestionImageUrl ? `<span class="avatar"><img alt="" src="${esc(person.suggestionImageUrl)}"></span>` : avatar(person);
       return `<li id="${list.id}-${index}" role="option" aria-selected="false" data-person-index="${index}"${blocked.has(person.id) ? ' aria-disabled="true"' : ''}>
-        <span aria-hidden="true" data-person-avatar>${avatar(person)}</span><span class="person-picker-option-text">${esc(person.name)}${hint ? `<small>${esc(hint)}</small>` : ''}</span>
+        <span aria-hidden="true" data-person-avatar>${photo}</span><span class="person-picker-option-text">${esc(person.name)}${hint ? `<small>${esc(hint)}</small>` : ''}</span>
       </li>`;
     }).join('');
     list.hidden = false;

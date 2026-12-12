@@ -30,6 +30,18 @@
   flex: 1;
 }
 
+.workspaceGuide {
+  --gutter: clamp(14px, 3vw, 30px);
+  min-height: 0;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow: clip;
+}
+
+.workspaceGuide .section {
+  scroll-margin-block-start: 20px;
+}
+
 .guide a:focus-visible,
 .guide button:focus-visible,
 .guide summary:focus-visible {

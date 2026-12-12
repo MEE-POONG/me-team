@@ -45,6 +45,7 @@ export type CollaborationEntry = CollaborationEmailFeedback & {
   actions: CollaborationAction[];
   includeDescendants: boolean;
   createdAt: string;
+  requiresOwnerApproval?: boolean;
   reason?: string;
   inviterName?: string;
   link?: string;

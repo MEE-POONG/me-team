@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { currentUser, digest, sessionToken } from './accounts.ts';
 import type { ImageService } from './comment-files.ts';
-import { atomic, rows, type Store } from './mongo.ts';
+import { atomic, readSnapshot, rows, type Store } from './mongo.ts';
 import { readImageForm } from './request.ts';
 import { redirectImage } from './image-resource.ts';
 import type { UploadedImage } from './resource.ts';
 import { ApiError, getTask, recordEvent } from './tasks.ts';
 import { taskInviteRecipientImage } from './task-invitations.ts';
+import { readTeamInviteRecipientImage, teamInviteRecipientImagePath } from './team-invitation-search.ts';
 import { projectShareAccess } from './project-share-access.ts';
 import { hasCollaborationProjectGrant } from './collaboration-access.ts';
 import { updateProjectActivity } from './project-activity.ts';
@@ -142,6 +143,22 @@ export async function sendImage(res:ServerResponse, service:ImageService, image?
 }
 
 export async function handleEntityImage(store:Store,req:IncomingMessage,res:ServerResponse,path:string,service:ImageService):Promise<boolean> {
+  const teamRecipient = req.method === 'GET' && teamInviteRecipientImagePath.exec(path);
+  if (teamRecipient) {
+    const [,workspaceId,personId] = teamRecipient;
+    const query = new URL(req.url,'http://localhost').searchParams.get('q');
+    const getImage = (accountId?:string) => readSnapshot(store,async tx => {
+      const user = await currentUser(tx,req);
+      if (!user || accountId && user.id !== accountId) throw new ApiError(401,'กรุณาเข้าสู่ระบบ');
+      return {accountId:user.id,image:await readTeamInviteRecipientImage(tx,user,workspaceId,personId,query)};
+    });
+    const {accountId,image} = await getImage();
+    await sendImage(res,service,image,async () => {
+      const latest = (await getImage(accountId)).image;
+      if (!latest || latest.resourceId !== image?.resourceId || latest.publicUrl !== image.publicUrl) throw missing();
+    },true);
+    return true;
+  }
   const recipient = /^\/api\/tasks\/([\w-]+)\/invite-recipients\/([\w-]+)\/image$/.exec(path);
   if (req.method === 'GET' && recipient) {
     const image = await atomic(store,async tx => {

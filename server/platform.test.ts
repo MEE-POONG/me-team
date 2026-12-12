@@ -1803,6 +1803,149 @@ test('invitation submission retries return the current decision and never send t
   await peer.call('POST',endpoint,link,404);
 });
 
+test('workspace team invitation requests are private until owner approval and send one email', async t => {
+  const messages:string[] = [];
+  const smtp = createTcpServer(socket=>{
+    let buffer = '', recipient = '', receiving = false;
+    socket.setEncoding('utf8');
+    socket.setTimeout(3000,()=>socket.destroy());
+    socket.on('error',()=>{});
+    socket.write('220 fixture.example.test\r\n');
+    socket.on('data',chunk=>{
+      buffer += chunk;
+      let end:number;
+      while ((end = buffer.indexOf('\r\n')) >= 0) {
+        const line = buffer.slice(0,end);
+        buffer = buffer.slice(end+2);
+        if (receiving) {
+          if (line === '.') {
+            receiving = false;
+            messages.push(recipient);
+            socket.write('250 accepted\r\n');
+          }
+        } else if (line.startsWith('RCPT TO:')) {
+          recipient = line.slice('RCPT TO:'.length).trim();
+          socket.write('250 accepted\r\n');
+        } else if (line === 'DATA') {
+          receiving = true;
+          socket.write('354 continue\r\n');
+        } else if (line === 'QUIT') socket.end('221 goodbye\r\n');
+        else socket.write('250 fixture.example.test\r\n');
+      }
+    });
+  });
+  smtp.listen(0,'127.0.0.1');
+  await once(smtp,'listening');
+  t.after(()=>new Promise<void>(resolve=>smtp.close(()=>resolve())));
+  const address = smtp.address();
+  assert.ok(address && typeof address !== 'string');
+  const transport = nodemailer.createTransport({host:'127.0.0.1',port:address.port,ignoreTLS:true,socketTimeout:3000});
+  const client = await fixture(t,()=>({base:new URL('https://meteam.example.test'),async send(to,text) {
+    await transport.sendMail({from:'fixture@example.test',to,subject:'คำเชิญเข้าทีม',text});
+  }}));
+  const owner = client(), manager = client(), member = client(), approved = client(), denied = client(), legacy = client();
+  const approvedEmail = 'owner-approval-received@example.test', deniedEmail = 'owner-approval-denied@example.test';
+  const legacyEmail = 'owner-approval-legacy@example.test';
+  const {id:ownerId} = await owner.register('owner-approval-owner@example.test');
+  const {id:managerId} = await manager.register('owner-approval-manager@example.test');
+  const {id:memberId} = await member.register('owner-approval-member@example.test');
+  const {id:approvedId} = await approved.register(approvedEmail);
+  const {id:deniedId} = await denied.register(deniedEmail);
+  await legacy.register(legacyEmail);
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมอนุมัติคำเชิญ'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  await manager.call('POST','join',{token});
+  await member.call('POST','join',{token});
+  const memberships = rows(owner.store,'members');
+  await memberships.updateOne({workspaceId,userId:managerId},{$set:{role:'manager'}});
+  const invites = 'collaboration/invitations';
+  const template = {scopeType:'team',scopeId:workspaceId,role:'member',delivery:'email'};
+  const invitationRows = rows(owner.store,'collaboration_invitations');
+  const queue = (actor:typeof owner,id:string) => actor.call('GET',`${invites}?collaboration=${id}`);
+  const act = (actor:typeof owner,id:string,action:string,status = 200) =>
+    actor.call('PATCH',`${invites}/${id}`,{action,expectedStatus:'pending_approval'},status);
+
+  const username = 'owner-approval-recipient';
+  const users = rows(owner.store,'users');
+  await users.updateOne({_id:approvedId},{$set:{username}});
+  const input = {...template,identifier:`@${username}`,expectedRecipientId:approvedId,requestId:'ba'.repeat(16)};
+  const unknownEmail = await member.call('POST',invites,{...input,identifier:'owner-approval-unknown@example.test'},409);
+  assert.equal(unknownEmail.code,'collaboration_recipient_changed');
+  assert.equal(await invitationRows.countDocuments({workspaceId}),0);
+  const requested = await member.call('POST',invites,input);
+  await users.updateOne({_id:approvedId},{$unset:{username:''}});
+  await users.updateOne({_id:deniedId},{$set:{username}});
+  const reassigned = await member.call('POST',invites,{...input,requestId:'bd'.repeat(16)},409);
+  assert.equal(reassigned.code,'collaboration_recipient_changed');
+  assert.equal(await invitationRows.countDocuments({workspaceId}),1);
+  await member.call('POST',invites,{...input,expectedRecipientId:deniedId},409);
+  const forDenial = await manager.call('POST',invites,{...template,identifier:deniedEmail,requestId:'bb'.repeat(16)});
+  assert.deepEqual(requested,{id:requested.id,status:'pending_approval'});
+  assert.deepEqual(forDenial,{id:forDenial.id,status:'pending_approval'});
+  assert.deepEqual(await member.call('POST',invites,input),requested);
+  assert.deepEqual(messages,[]);
+  const personalRequest = (await queue(member,requested.id)).sent.find(entry=>entry.id===requested.id);
+  assert.equal(personalRequest.requiresOwnerApproval,true);
+  assert.deepEqual(personalRequest.actions,['cancel']);
+  assert.equal(personalRequest.link,undefined);
+  const ownerReview = (await queue(owner,requested.id)).review.find(entry=>entry.id===requested.id);
+  assert.equal(ownerReview.requiresOwnerApproval,true);
+  assert.ok(ownerReview.actions.includes('approve') && ownerReview.actions.includes('deny'));
+  assert.ok(!(await queue(manager,requested.id)).review.some(entry=>entry.id===requested.id));
+  assert.ok(!(await queue(approved,requested.id)).received.some(entry=>entry.id===requested.id));
+  await act(manager,requested.id,'approve',404);
+  await act(manager,forDenial.id,'approve',403);
+  await act(manager,forDenial.id,'deny',403);
+  await act(member,requested.id,'resend',403);
+  await act(approved,requested.id,'accept',404);
+  await manager.call('POST',invites,{...template,identifier:approvedEmail,delivery:'link'},409);
+  assert.deepEqual(messages,[]);
+
+  assert.equal((await act(owner,forDenial.id,'deny')).status,'denied');
+  assert.ok(!(await queue(denied,forDenial.id)).received.some(entry=>entry.id===forDenial.id));
+  await act(denied,forDenial.id,'accept',404);
+  assert.equal((await queue(manager,forDenial.id)).sent.find(entry=>entry.id===forDenial.id).status,'denied');
+  assert.deepEqual(messages,[]);
+
+  const {id:sourceProjectId} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์ต้นทางคำขอ'},201);
+  const sourced = await manager.call('POST',invites,{...template,identifier:deniedEmail,sourceProjectId});
+  assert.deepEqual(sourced,{id:sourced.id,status:'pending_approval'});
+  assert.equal((await invitationRows.findOne({_id:sourced.id})).sourceProjectId,sourceProjectId);
+  await act(manager,sourced.id,'approve',403);
+  assert.equal((await act(owner,sourced.id,'deny')).status,'denied');
+  assert.deepEqual(messages,[]);
+
+  const linkInput = {...template,identifier:deniedEmail,delivery:'link',requestId:'bc'.repeat(16)};
+  const linkRequest = await manager.call('POST',invites,linkInput);
+  assert.deepEqual(linkRequest,{id:linkRequest.id,status:'pending_approval'});
+  assert.ok(!(await queue(denied,linkRequest.id)).received.some(entry=>entry.id===linkRequest.id));
+  await act(owner,linkRequest.id,'approve');
+  const linkReplay = await manager.call('POST',invites,linkInput);
+  assert.equal(linkReplay.link,`/workspace/shared?collaboration=${linkRequest.id}`);
+  assert.ok((await queue(denied,linkRequest.id)).received.some(entry=>entry.id===linkRequest.id));
+  assert.deepEqual(messages,[]);
+
+  const approve = () => owner.request('PATCH',`${invites}/${requested.id}`,{action:'approve',expectedStatus:'pending_approval'},
+    {[expectedAccountHeader]:ownerId});
+  const approvals = await Promise.all([approve(),approve()]);
+  assert.deepEqual(approvals.map(response=>response.status).sort(),[200,409]);
+  assert.deepEqual(messages,[`<${approvedEmail}>`]);
+  const approvedRow = await invitationRows.findOne({_id:requested.id});
+  assert.equal(approvedRow.approvedBy,ownerId);
+  assert.equal(approvedRow.inviterId,memberId);
+  const received = (await queue(approved,requested.id)).received.find(entry=>entry.id===requested.id);
+  assert.ok(received.actions.includes('accept'));
+  assert.equal((await approved.call('PATCH',`${invites}/${requested.id}`,{action:'accept'})).status,'accepted');
+  assert.equal((await memberships.findOne({workspaceId,userId:approvedId})).role,'member');
+  assert.deepEqual(messages,[`<${approvedEmail}>`]);
+
+  const legacyInvite = await owner.call('POST',invites,{...template,identifier:legacyEmail,delivery:'account'});
+  assert.equal(legacyInvite.status,'pending_acceptance');
+  await invitationRows.updateOne({_id:legacyInvite.id},{$set:{inviterId:managerId,approvedBy:managerId}});
+  assert.ok((await queue(legacy,legacyInvite.id)).received.some(entry=>entry.id===legacyInvite.id && !entry.requiresOwnerApproval));
+  assert.equal((await legacy.call('PATCH',`${invites}/${legacyInvite.id}`,{action:'accept'})).status,'accepted');
+});
+
 test('SMTP losing its reply after receiving an invitation does not trigger another delivery', async t => {
   let messages = 0;
   const smtp = createTcpServer(socket=>{

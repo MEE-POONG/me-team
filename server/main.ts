@@ -46,6 +46,7 @@ import { handleMcp, mcpProjectTokenEndpoint } from './mcp.ts';
 import { createProjectMcpConnection, listProjectMcpConnections, revokeProjectMcpConnection } from './mcp-project-tokens.ts';
 import { acceptProjectInvite, findProjectInviteRecipients, inviteToProject, listAccountProjectInvites, listProjectShares, revokeProjectShare } from './project-invitations.ts';
 import { acceptTaskInvite, findTaskInviteRecipients, inviteToTask, listAccountTaskInvites, listTaskShares, redeemTaskInviteCode, revokeTaskInviteCode, revokeTaskShare, taskShareMail, updateTaskShare } from './task-invitations.ts';
+import { findTeamInviteRecipients, teamInviteRecipientImagePath, teamInviteRecipientsPath } from './team-invitation-search.ts';
 import { createCollaborationInvitation, editProjectGuest, listCollaborationInvitations, listProjectGuests, listProjectInvitationCandidates, updateCollaborationInvitation } from './collaboration-invitations.ts';
 import { readCollaborationId } from '../shared/collaboration.ts';
 
@@ -240,6 +241,8 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
     return kind === 'projects' ? findProjectInviteRecipients(store, user, id, query)
       : findTaskInviteRecipients(store, user, id, query);
   }
+  const teamInviteRecipients = method === 'GET' && teamInviteRecipientsPath.exec(path);
+  if (teamInviteRecipients) return findTeamInviteRecipients(store,user,teamInviteRecipients[1],url.searchParams.get('q'));
   const inviteCode = /^\/api\/tasks\/([\w-]+)\/invite-codes\/([\w-]+)$/.exec(path);
   if (method === 'DELETE' && inviteCode) return revokeTaskInviteCode(store, user, inviteCode[1], inviteCode[2]);
   const share = taskSharePath.exec(path);
@@ -395,6 +398,8 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
         return json(res, 200, result);
       }
       if (method === 'GET' && inviteRecipientPath.test(path)) throttle(req, '/api/tasks/invite-recipients', 150);
+      if (method === 'GET' && teamInviteRecipientsPath.test(path)) throttle(req, '/api/workspaces/invite-recipients', 150);
+      if (method === 'GET' && teamInviteRecipientImagePath.test(path)) throttle(req, '/api/workspaces/invite-recipients/image', 600);
       if (method === 'POST' && ['/api/login', '/api/demo', '/api/register', '/api/password/forgot', '/api/password/reset',
         '/api/email/verify', '/api/email/resend', '/api/profile/password', '/api/profile/recovery-codes', '/api/join', '/api/task-shares/accept', '/api/project-shares/accept', googleSetupPath].includes(path)) throttle(req, path);
       if (method === 'GET' && path === '/api/auth/options') return json(res, 200, googleAuthOptions(req));
@@ -518,7 +523,7 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       const stateStarted = method === 'GET' && path === '/api/state' ? performance.now() : null;
       const snapshot = stateStarted !== null || method === 'GET' && (memberProfilePath.test(path) || projectDeleteReviewPath.test(path) || projectOperationReceiptPath.test(path)
         || taskDeleteReviewPath.test(path) || taskProjectMoveReviewPath.test(path) || taskCreationReceiptPath.test(path)
-        || taskCommentSubmissionPath.test(path) || taskChecklistSubmissionPath.test(path)
+        || taskCommentSubmissionPath.test(path) || taskChecklistSubmissionPath.test(path) || teamInviteRecipientsPath.test(path)
         || /^\/api\/tasks\/[\w-]+\/board$/.test(path));
       const result = await (snapshot ? readSnapshot : atomic)(store, tx => route(tx, req, res, url, body, getShareMail));
       if (stateStarted !== null) res.setHeader('Server-Timing', `state;dur=${(performance.now() - stateStarted).toFixed(1)}`);

@@ -1,12 +1,20 @@
 'use client';
 
+import dynamic from 'next/dynamic';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { showNotice } from '../client/notice';
 import { projectSkeleton, type ProjectSkeletonKind } from '../client/project-skeleton';
 import { restoreCachedTheme } from '../client/theme';
+import { contentSkeleton } from '../client/ui';
 import { mountWorkspace } from '../client/workspace';
 import { readWorkspaceData } from '../client/workspace-state';
 import { initialWorkspaceScope } from '../shared/workspace-state';
+
+const guideSkeleton = {__html:contentSkeleton('กำลังโหลดคู่มือ…','detail')};
+const WorkspaceGuide = dynamic(() => import('./guide/workspace-guide'), {
+  loading: () => <div dangerouslySetInnerHTML={guideSkeleton} />,
+});
 
 function WorkspaceSkeleton({ profile, project }: { profile: boolean; project?: ProjectSkeletonKind }) {
   return <main className="workspace-skeleton" role="status">
@@ -57,6 +65,7 @@ function WorkspaceSkeleton({ profile, project }: { profile: boolean; project?: P
 export default function Workspace({ profile = false, project }: { profile?: boolean; project?: ProjectSkeletonKind }) {
   const root = useRef<HTMLDivElement>(null);
   const [pageTitle, setPageTitle] = useState('พื้นที่ทำงาน');
+  const [guideHost, setGuideHost] = useState<HTMLElement | null>(null);
   // The mounted workspace replaces this placeholder and manages the contents of the host.
   const skeleton = useMemo(() => <WorkspaceSkeleton profile={profile} project={project}/>, [profile, project]);
   useEffect(() => {
@@ -68,7 +77,7 @@ export default function Workspace({ profile = false, project }: { profile?: bool
     const initialRead = scope === undefined ? undefined : readWorkspaceData(scope, controller.signal);
     let unmount: (() => void) | undefined;
     try {
-      unmount = mountWorkspace(host, setPageTitle, initialRead);
+      unmount = mountWorkspace(host, setPageTitle, initialRead, setGuideHost);
     } catch {
       controller.abort();
       setPageTitle('เปิดพื้นที่ทำงานไม่ได้');
@@ -80,6 +89,7 @@ export default function Workspace({ profile = false, project }: { profile?: bool
   return <>
     <title>{`${pageTitle} · MeTeam`}</title>
     <div id="app" ref={root}>{skeleton}</div>
+    {guideHost ? createPortal(<WorkspaceGuide />, guideHost) : null}
     <div id="workspace-loading" className="loading-popup" role="status"><span data-loading-message/></div>
   </>;
 }

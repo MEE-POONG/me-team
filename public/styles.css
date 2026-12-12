@@ -899,6 +899,7 @@ button[data-button-loading]::after{
 .shared-invitations{margin-bottom:18px}
 .shared-invitations h2{font-size:16px;margin:0 0 8px}
 .shared-invitations .utility-row>.secondary{padding:5px 10px;flex:none}
+.collaboration-dialog{max-height:min(96dvh,calc(100dvh - 40px))}
 .collaboration-dialog:modal{overscroll-behavior:contain}
 .collaboration-trail,.collaboration-entry .row-text{overflow-wrap:anywhere}
 .collaboration-checkbox{display:flex;align-items:flex-start;gap:8px;font-size:13px;grid-column:1/-1}

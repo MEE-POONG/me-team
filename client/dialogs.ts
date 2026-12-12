@@ -230,8 +230,8 @@ function members() {
     <div class="picker-list">${ws.memberIds.map(id => {
     const person = state.people.find(p => p.id === id);
     return `<div class="pick-row"><button class="member-profile-link" data-person="${esc(id)}">${avatar(person)}<span class="row-text">${esc(person?.name)}${state.user.id === id ? ' (คุณ)' : ''}</span></button>${owner && id !== state.user.id ? `<button type="button" class="text-btn danger" data-remove="${esc(id)}" data-member-workspace="${esc(ws.id)}">นำออก</button>` : ''}</div>`;
-  }).join('')}</div>${ws.type === 'group' && !state.user.demo && (ws.role === 'owner' || ws.role === 'manager')
-    ? `<div class="dialog-actions"><button type="button" class="primary" data-team-invite="${esc(ws.id)}">${icon('user-plus', 16)}เชิญเข้าทีม</button>${owner ? `<button class="secondary" data-panel="team-settings">${icon('settings', 16)}ตั้งค่าทีม</button>` : ''}</div>` : ''}
+  }).join('')}</div>${ws.type === 'group' && !state.user.demo
+    ? `<div class="dialog-actions"><button type="button" class="primary" data-team-invite="${esc(ws.id)}" aria-haspopup="dialog">${icon('user-plus', 16)}เชิญเข้าทีม</button>${owner ? `<button class="secondary" data-panel="team-settings">${icon('settings', 16)}ตั้งค่าทีม</button>` : ''}</div>` : ''}
     ${managesLogo ? '<div class="dialog-actions"><button class="secondary" data-panel="workspace-logo">รูปพื้นที่ทำงาน</button></div>' : ''}
     ${ws.type === 'group' && ws.role !== 'owner' && !state.user.demo ? '<div class="dialog-actions"><button class="text-btn danger" data-panel="leave">ออกจากทีมนี้</button></div>' : ''}`);
 }
@@ -1186,10 +1186,11 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
       }
       if ('teamInvite' in d) {
         if (!sameAccount()) return;
-        const team: Workspace = context.state().workspaces.find((item:Workspace)=>item.id === d.teamInvite);
-        if (team?.type !== 'group' || !['owner', 'manager'].includes(team.role) || context.state().user.demo) return;
+        const team: Workspace = context.workspace();
+        if (team?.id !== d.teamInvite || team.type !== 'group' || context.state().user.demo) return;
         const closeInvite = openCollaborationInvite({ senderId:accountId, scopeType: 'team', scopeId: team.id,
-          title: team.name, roles: ['member'], onChange: context.onCollaborationChange,
+          title: team.name, roles: ['member'], requiresOwnerApproval:team.role !== 'owner', searchTeamRecipients:true,
+          onChange: context.onCollaborationChange,
           onAccountChanged: () => { void context.onAccountChanged(accountId); } });
         el.addEventListener('close', closeInvite, { once: true });
         return;
