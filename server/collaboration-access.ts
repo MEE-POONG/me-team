@@ -22,10 +22,10 @@ export function canCreateProjectTask(project: Project, userId: string, role?: st
 }
 
 export function taskCollaborationPermissions(task: TaskScope, userId: string, {
-  workspaceType, memberRole, project, assigned, grantRole,
+  workspaceType, memberRole, project, assigned, unassigned, grantRole,
 }: {
   workspaceType?: string; memberRole?: string; project?: Project | null;
-  assigned?: boolean; grantRole?: CollaborationAccess | null;
+  assigned?: boolean; unassigned?: boolean; grantRole?: CollaborationAccess | null;
 }) {
   const member = Boolean(memberRole);
   const team = workspaceType === 'group';
@@ -33,11 +33,12 @@ export function taskCollaborationPermissions(task: TaskScope, userId: string, {
   const projectManager = Boolean(project && projectManagementAccess(project, userId, memberRole).canManage);
   const creator = task.creatorId === userId && !task.advisorCreated;
   const manages = member && (isTeamLeader(memberRole) || (team && (projectManager || creator || assigned === true)));
+  const memberCanEdit = member && (!teamProject || manages || project?.assigneeIds?.includes(userId) === true);
   return {
-    canEdit: (member && (!teamProject || manages || project?.assigneeIds?.includes(userId) === true)) || grantRole === 'edit',
+    canEdit: memberCanEdit || grantRole === 'edit',
     canManageStructure: member && (!teamProject || manages),
     canApprove: isTeamLeader(memberRole) || (teamProject && member && projectManager),
-    canDelete: isTeamLeader(memberRole) || (team && member && Boolean(task.parentId) && assigned === true),
+    canDelete: isTeamLeader(memberRole) || (team && Boolean(task.parentId) && memberCanEdit && (assigned === true || unassigned === true)),
     canInvite: team && manages,
   };
 }

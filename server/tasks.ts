@@ -585,7 +585,11 @@ export async function getTask(s:Store, actorId:string, id:unknown, deleted = fal
       (task.projectId && await projectShareAccess(s,actorId,task.projectId,task.workspaceId) ? 'view' : null)
     : null;
   if (!member && !grant && !legacy) throw noAccess();
-  const permissions = taskCollaborationPermissions(scope,actorId,{workspaceType:workspace.type,memberRole:member,project,assigned,grantRole:grant});
+  const unassigned = Boolean(team && member && task.parentId && !assigned &&
+    !await rows(s,'assignments').findOne({taskId:task.id},opt(s)) &&
+    !await rows(s,'collaboration_invitations').findOne({scopeType:'task',scopeId:task.id,workspaceId:task.workspaceId,
+      projectId:task.projectId ?? null,parentId:task.parentId,requiresMembership:false,role:'responsible',status:'accepted'},opt(s)));
+  const permissions = taskCollaborationPermissions(scope,actorId,{workspaceType:workspace.type,memberRole:member,project,assigned,unassigned,grantRole:grant});
   const canEdit = permissions.canEdit || legacy === 'edit';
   const canManageStructure = permissions.canManageStructure || legacy === 'edit';
   const canClaim = Boolean(member && project?.memberIds?.includes(actorId) && grant !== 'edit');

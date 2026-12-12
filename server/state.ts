@@ -283,7 +283,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     const permissions = restricted ? {canEdit:managesWork,canManageStructure:managesWork,canApprove:role === 'owner',canDelete:managesWork,canInvite:false} :
       taskCollaborationPermissions({id:row.id,workspaceId:row.workspaceId,projectId:row.projectId,parentId:row.parentId,creatorId,advisorCreated},user.id,{
       workspaceType,memberRole:role,project,
-      assigned:assigneeIds.includes(user.id),grantRole:collaborationEdit ? 'edit' : null,
+      assigned:assigneeIds.includes(user.id),unassigned:!assigneeIds.length && !responsible.length,grantRole:collaborationEdit ? 'edit' : null,
     });
     if (deletedBatch && (!permissions.canDelete || row.id !== deletedRoot)) continue;
     const canClaim = !restricted && workspaceType === 'group' && project?.memberIds.includes(user.id) === true && !collaborationEdit;
