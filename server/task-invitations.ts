@@ -53,31 +53,37 @@ async function requireShareManager(store:Store, actor:Actor, taskId:string, writ
   return task;
 }
 
-function maskedEmail(email: string) {
+export function maskedEmail(email: string) {
   const [local, domain] = email.split('@');
   return `${local[0]}•••@${domain?.[0] ?? ''}•••`;
 }
 
 export async function findTaskInviteRecipients(store:Store, actor:Actor, taskId:string, input:string | null) {
   const task = await requireShareManager(store,actor,taskId);
+  return findInviteRecipients(store, actor.id, task.workspaceId, input, 'task_shares', {taskId:task._id});
+}
+
+export async function findInviteRecipients(store:Store, actorId:string, workspaceId:string, input:string | null,
+  shares:'task_shares'|'project_shares', scope:{taskId:string}|{projectId:string}) {
   const query = input?.trim();
   const prefix = query?.replace(/^@/,'').toLowerCase();
   if (!prefix || prefix.length > 254) return {recipients:[]};
   const pattern = new RegExp('^'+prefix.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'));
   const alternatives = query.startsWith('@') ? [{username:pattern}] : [{email:pattern},{username:pattern}];
-  const eligible = await inviteRecipientFilter(store,actor.id,task);
+  const eligible = await inviteRecipientFilter(store,actorId,workspaceId,shares,scope);
   const users = await rows(store,'users').find({...eligible,$or:alternatives},{
     session:store.session,projection:{_id:0,id:1,name:1,username:1,email:1,'image.resourceId':1},
   }).limit(8).toArray();
   return {recipients:users.map(user=>({
-    id:user.id,name:user.name,username:user.username,emailHint:maskedEmail(user.email),hasImage:!!user.image?.resourceId,
+    id:user.id,name:user.name,username:user.username,emailHint:maskedEmail(user.email),hasImage:shares === 'task_shares' && !!user.image?.resourceId,
   }))};
 }
 
-async function inviteRecipientFilter(store:Store, actorId:string, task) {
+async function inviteRecipientFilter(store:Store, actorId:string, workspaceId:string,
+  shares:'task_shares'|'project_shares', scope:{taskId:string}|{projectId:string}) {
   const options = {session:store.session};
-  const members = await rows(store,'members').find({workspaceId:task.workspaceId},{...options,projection:{userId:1}}).toArray();
-  const invited = await rows(store,'task_shares').find({taskId:task._id,$or:[{userId:{$exists:true}},{expiresAt:{$gt:Date.now()}}]},
+  const members = await rows(store,'members').find({workspaceId},{...options,projection:{userId:1}}).toArray();
+  const invited = await rows(store,shares).find({...scope,$or:[{userId:{$exists:true}},{expiresAt:{$gt:Date.now()}}]},
     {...options,projection:{userId:1,targetUserId:1,email:1}}).toArray();
   const excluded = [actorId,...members.map(member=>member.userId),...invited.flatMap(invite=>[invite.userId,invite.targetUserId].filter(Boolean))];
   return {
@@ -87,7 +93,7 @@ async function inviteRecipientFilter(store:Store, actorId:string, task) {
 
 export async function taskInviteRecipientImage(store:Store, actor:Actor, taskId:string, recipientId:string) {
   const task = await requireShareManager(store,actor,taskId);
-  const eligible = await inviteRecipientFilter(store,actor.id,task);
+  const eligible = await inviteRecipientFilter(store,actor.id,task.workspaceId,'task_shares',{taskId:task._id});
   const user = await rows(store,'users').findOne({...eligible,_id:recipientId},{
     session:store.session,projection:{image:1},
   });

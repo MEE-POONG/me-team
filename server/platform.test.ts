@@ -2601,6 +2601,27 @@ test('external task sharing is scoped, account-bound and revocable in personal a
   }
 });
 
+test('project sharing suggests accounts from the first character and invites the selected account', async t => {
+  const createClient = await fixture(t,()=>null);
+  const owner = createClient(), guest = createClient();
+  await owner.register('project-recipient-owner@example.test');
+  await guest.call('POST','register',{
+    name:'ผู้รับคำเชิญ',email:'project-recipient-guest@example.test',username:'share_guest',password:'test-pass-1234',
+  });
+  const {id:workspaceId} = (await owner.state()).workspaces[0];
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์ที่แชร์'},201);
+  const project = 'projects/'+projectId;
+  const suggestions = project+'/invite-recipients?q=';
+  await guest.call('GET',suggestions+'s',undefined,404);
+  const {recipients:[match]} = await owner.call('GET',suggestions+'s');
+  assert.equal(match.username,'share_guest');
+  assert.equal(match.emailHint,'p•••@e•••');
+  assert.deepEqual((await owner.call('GET',suggestions+'p')).recipients.map(recipient=>recipient.id),[match.id]);
+  await owner.call('POST',project+'/shares',{delivery:'account',recipientId:match.id});
+  assert.deepEqual((await owner.call('GET',suggestions+'s')).recipients,[]);
+  assert.equal((await owner.call('GET',project+'/shares')).shares[0].recipientLabel,'ผู้รับคำเชิญ');
+});
+
 test('personal task boards support account and single-use code invitations scoped to the task hierarchy', async t => {
   const createClient = await fixture(t,()=>null);
   const owner = createClient(), byName = createClient(), byCode = createClient(), outsider = createClient();
