@@ -5,6 +5,7 @@ import { projectSkeletonKind } from '../../../client/project-skeleton';
 import { parseWorkspaceRoute, readTaskBoardLink, taskBoardQuery, workspacePath } from '../../../shared/routes';
 import { workspaceSnapshotHeader } from '../../../shared/workspace-state';
 import Workspace from '../../workspace';
+import { workspaceThemeBootScript } from '../../workspace-theme-boot';
 
 export const metadata: Metadata = { title: null };
 export const dynamic = 'force-dynamic';
@@ -37,6 +38,7 @@ export default async function WorkspaceSectionPage({
   const snapshotPath = requestHeaders.get(workspaceSnapshotHeader);
   const nonce = requestHeaders.get('content-security-policy')?.match(/'nonce-([a-z\d+/=]+)'/i)?.[1];
   return <>
+    {nonce && <script nonce={nonce} dangerouslySetInnerHTML={{ __html: workspaceThemeBootScript }} />}
     {snapshotPath && nonce && <script nonce={nonce} data-snapshot={snapshotPath} dangerouslySetInnerHTML={{ __html: initialSnapshotScript }} />}
     <Workspace profile={route.page === 'profile'} project={projectSkeletonKind(route, Boolean(readTaskBoardLink(url)))} />
   </>;

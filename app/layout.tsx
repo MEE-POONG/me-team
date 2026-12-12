@@ -12,5 +12,5 @@ export const metadata: Metadata = {title:'MeTeam · พื้นที่ทำ�
 export const viewport: Viewport = {width:'device-width', initialScale:1, viewportFit:'cover', themeColor:'#2155d6'};
 
 export default function RootLayout({children}: {children: ReactNode}) {
-  return <html lang="th" data-accent="blue" data-mode="light"><body><FormValidationDialogs/>{children}</body></html>;
+  return <html lang="th" data-accent="blue" data-mode="light" suppressHydrationWarning><body><FormValidationDialogs/>{children}</body></html>;
 }
