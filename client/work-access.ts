@@ -2,7 +2,7 @@ import type { WorkAccessReview, WorkImageAdvance } from '../shared/work-access';
 import type { Task } from './types';
 import { api, avatar, contentSkeleton, esc, icon, setButtonLoading } from './ui';
 
-export function openWorkAccess(task:Task, refresh:()=>Promise<void>, restoreFocus:()=>void) {
+export function openWorkAccess(task:Task, refresh:()=>Promise<void>, restoreFocus:()=>void, request:typeof api = api) {
   const dialog = document.createElement('dialog');
   dialog.className = 'app-dialog work-access-dialog';
   dialog.setAttribute('aria-labelledby','work-access-title');
@@ -95,7 +95,7 @@ export function openWorkAccess(task:Task, refresh:()=>Promise<void>, restoreFocu
     if (!review) host.innerHTML = contentSkeleton('กำลังโหลดรายชื่อสมาชิกงาน…','list');
     host.setAttribute('aria-busy','true');
     try {
-      const latest = await api<WorkAccessReview>(path);
+      const latest = await request<WorkAccessReview>(path);
       if (!dialog.open) return;
       const previous = review;
       const unavailable = render(latest,previous?.memberIds);
@@ -126,7 +126,7 @@ export function openWorkAccess(task:Task, refresh:()=>Promise<void>, restoreFocu
     setButtonLoading(button,true);
     try {
       const memberIds = new FormData(form).getAll('memberId').map(String);
-      const latest = await api<WorkAccessReview>(path,'PATCH',{memberIds,revision:review.revision});
+      const latest = await request<WorkAccessReview>(path,'PATCH',{memberIds,revision:review.revision});
       if (dialog.open) status.textContent = 'บันทึกสิทธิ์สมาชิกงานแล้ว' + unavailableMessage(render(latest,memberIds));
       try {await refresh();}
       catch {if (dialog.open) status.textContent += ' · กรุณารีเฟรชบอร์ดเพื่อดูข้อมูลล่าสุด';}
@@ -158,7 +158,7 @@ export function openWorkAccess(task:Task, refresh:()=>Promise<void>, restoreFocu
     status.textContent = 'กำลังตรวจสำเนาส่วนตัวและลิงก์เดิม…';
     try {
       while (dialog.open && (review.publicImages || review.retiringImages)) {
-        const {after:next,hasMore,failure,...images} = await api<WorkImageAdvance>(`${path}/images`,'POST',{imageReview:review.imageReview,after});
+        const {after:next,hasMore,failure,...images} = await request<WorkImageAdvance>(`${path}/images`,'POST',{imageReview:review.imageReview,after});
         review = {...review,...images};
         renderImages();
         if (failure) failures.push(`${failure.label} (${failure.message})`);
@@ -178,7 +178,7 @@ export function openWorkAccess(task:Task, refresh:()=>Promise<void>, restoreFocu
       status.textContent = '';
       error.textContent = [...failures,failure.message].join(' · ');
       try {
-        const latest = await api<WorkAccessReview>(path);
+        const latest = await request<WorkAccessReview>(path);
         review = {...review,publicImages:latest.publicImages,retiringImages:latest.retiringImages,imageReview:latest.imageReview};
         renderImages();
       } catch (reloadFailure) {

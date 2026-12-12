@@ -66,13 +66,14 @@ test('private comment images follow task access, trash, and transaction outcomes
       assert.equal(response.status,status,JSON.stringify(result));
       return result;
     }
-    function upload(taskId:string, parentId?:string, bodyHtml?:string, requestId?:string) {
+    function upload(taskId:string, parentId?:string, bodyHtml?:string, requestId?:string, expectedDraftScope?:string) {
       const data = new FormData();
       data.set('image',new Blob([bytes],{type:'image/png'}),'ภาพทดสอบ.png');
       data.set('body','');
       if (bodyHtml) data.set('bodyHtml',bodyHtml);
       if (parentId) data.set('parentId',parentId);
       if (requestId) data.set('requestId',requestId);
+      if (expectedDraftScope !== undefined) data.set('expectedDraftScope',expectedDraftScope);
       return send('/api/tasks/' + taskId + '/comments','POST',data);
     }
     return {send,json,upload};
@@ -170,6 +171,44 @@ test('private comment images follow task access, trash, and transaction outcomes
   assert.equal(images.size,1);
   assert.equal(await store.db.collection('comment_images').countDocuments(),1);
   assert.equal(await store.db.collection('comments').countDocuments(),1);
+
+  await t.test('bound comment uploads reject a stale scope and clean up if the task moves during upload', async () => {
+    await owner.json('/api/login','POST',{email:'images-owner@example.test',password:'test-pass-123'});
+    const {id:destination} = await owner.json('/api/tasks','POST',{workspaceId:group.id,projectId,title:'งานปลายทาง'},201);
+    const {id:child} = await owner.json('/api/tasks','POST',{parentId:task.id,title:'งานย่อยตรวจขอบเขต'},201);
+    const childRoute = `/api/tasks/${child}`;
+    const context = `${childRoute}?includeDraftContext=1`;
+    const original = await owner.json(context);
+    const request = 'd'.repeat(32);
+    const initialUploads = uploads;
+    const initialDeletions = deleted.length;
+    const previousObjects = images.size;
+
+    const stale = await owner.upload(child,undefined,markup,request,'0'.repeat(64));
+    assert.equal(stale.status,409);
+    assert.equal((await stale.json()).code,'task_draft_scope_changed');
+    assert.equal(uploads,initialUploads);
+    assert.equal(deleted.length,initialDeletions);
+
+    duringUpload = async () => {
+      await owner.json(`${childRoute}/parent`,'PATCH',{parentId:destination,version:original.version});
+    };
+    const moved = await owner.upload(child,undefined,markup,request,original.draftScope);
+    assert.equal(moved.status,409);
+    assert.equal((await moved.json()).code,'task_draft_scope_changed');
+    assert.equal(uploads,initialUploads+1);
+    assert.equal(deleted.length,initialDeletions+1);
+    assert.equal(images.size,previousObjects);
+    assert.deepEqual((await owner.json(childRoute)).comments,[]);
+    assert.deepEqual(await owner.json(`${childRoute}/comment-submissions/${request}`),{saved:false});
+
+    duringUpload = async () => {};
+    const latest = await owner.json(context);
+    assert.notEqual(latest.draftScope,original.draftScope);
+    const saved = await owner.upload(child,undefined,markup,request,latest.draftScope);
+    assert.equal(saved.status,201,await saved.text());
+    assert.deepEqual(await owner.json(`${childRoute}/comment-submissions/${request}`),{saved:true});
+  });
 });
 
 test('task and comment files are atomic, downloadable only with current task access, and removed with their workspace', async t => {

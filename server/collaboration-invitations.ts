@@ -1,15 +1,16 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { MongoServerError, type Filter } from 'mongodb';
 import type { IncomingMessage } from 'node:http';
 import { normalizeUsername } from '../shared/account.ts';
 import {
-  collaborationActions, collaborationQuery, collaborationRoles, collaborationScopeTypes, collaborationStatusChangedCode, collaborationStatuses, projectGuestRoles, projectRoleChangedCode,
+  collaborationActions, collaborationQuery, collaborationRoles, collaborationScopeTypes, collaborationStatusChangedCode, collaborationStatuses,
+  projectAssistRoleConflictCode, projectAssistRoles, projectGuestRoles, projectRoleChangedCode,
   type CollaborationAction, type CollaborationDelivery, type CollaborationEmailFeedback, type CollaborationEntry,
   type CollaborationInbox, type CollaborationRole, type CollaborationScopeType, type CollaborationStatus,
-  type ProjectGuest, type ProjectGuestRole, type ProjectInvitationCandidates,
+  type ProjectAssistRole, type ProjectGuest, type ProjectGuestRole, type ProjectInvitationCandidates,
 } from '../shared/collaboration.ts';
 import { workspaceRoutePath } from '../shared/routes.ts';
-import { currentUser, detachMember, emailAddress } from './accounts.ts';
+import { currentUser, detachMember, emailAddress, maskedEmail } from './accounts.ts';
 import { hasCollaborationProjectGrant, hasCollaborationTaskGrant } from './collaboration-access.ts';
 import { creationRequestHash, readCreationRequest } from './creation-request.ts';
 import { atomic, nextSeq, rows, type Store } from './mongo.ts';
@@ -84,6 +85,28 @@ const invitations = (store:Store) => store.db.collection<CollaborationInvitation
 const blocked = () => new ApiError(403, 'คุณไม่มีสิทธิ์ดำเนินการกับคำเชิญนี้');
 const teamLeader = (role?:string) => role === 'owner' || role === 'manager';
 const linkFor = (id:string) => workspaceRoutePath('shared') + '?' + new URLSearchParams({[collaborationQuery]:id});
+
+function isProjectAssistRole(role:CollaborationRole):role is ProjectAssistRole {
+  return role === 'helper' || role === 'advisor';
+}
+
+function projectAssistFilter(scope:Scope,recipientId:string|undefined,email:string):Filter<CollaborationInvitation> {
+  return {workspaceId:scope.workspaceId,scopeType:'project',scopeId:scope.scopeId,projectId:scope.scopeId,parentId:null,
+    role:{$in:[...projectAssistRoles]},$or:[...(recipientId ? [{recipientId}] : []),{recipientId:{$exists:false},recipientEmail:email}]};
+}
+
+function assistRoleConflict() {
+  return new ApiError(409,'ผู้รับมีคำเชิญหรือบทบาทผู้ช่วยหรือที่ปรึกษาในโปรเจกต์นี้อยู่แล้ว กรุณาตรวจสอบก่อนส่งอีกครั้ง',projectAssistRoleConflictCode);
+}
+
+async function checkOppositeAssistRole(store:Store,scope:Scope,role:CollaborationRole,target:Target,includePending = false) {
+  if (scope.scopeType !== 'project' || !isProjectAssistRole(role)) return;
+  const active:Filter<CollaborationInvitation> = includePending
+    ? {$or:[{status:'accepted'},{status:{$in:openStatuses},expiresAt:{$gt:Date.now()}}]} : {status:'accepted'};
+  if (await invitations(store).findOne({...projectAssistFilter(scope,target.id,target.email),
+    role:role === 'helper' ? 'advisor' : 'helper',$and:[active],
+  },{...opt(store),projection:{_id:1}})) throw assistRoleConflict();
+}
 
 function requireRealAccount(actor:Actor) {
   if (actor.demo) throw new ApiError(403, 'กรุณาเข้าสู่ระบบด้วยบัญชีจริงเพื่อใช้คำเชิญ');
@@ -211,7 +234,7 @@ function hasDirectProjectRole(project:Project,targetId:string,role:Collaboration
     || Boolean(project.assigneeIds?.includes(targetId)));
 }
 
-export async function listProjectInvitationCandidates(store:Store,actorId:string,projectId:string):Promise<ProjectInvitationCandidates> {
+export async function listProjectInvitationCandidates(store:Store,actorId:string,projectId:string,includeIdentity = false):Promise<ProjectInvitationCandidates> {
   const scope = await loadScope(store,'project',projectId);
   if (!scope?.project) throw noAccess();
   const project = scope.project;
@@ -228,6 +251,7 @@ export async function listProjectInvitationCandidates(store:Store,actorId:string
   for (const invite of active) {
     if (!invite.recipientId) continue;
     unavailable.get(invite.role)?.add(invite.recipientId);
+    if (isProjectAssistRole(invite.role)) unavailable.get(invite.role === 'helper' ? 'advisor' : 'helper').add(invite.recipientId);
     if (invite.status === 'accepted' && invite.role === 'responsible') unavailable.get('helper').add(invite.recipientId);
   }
   const result:ProjectInvitationCandidates = {};
@@ -237,7 +261,18 @@ export async function listProjectInvitationCandidates(store:Store,actorId:string
       (teamLeader(member) || !restoresProjectCreator(scope,role,person.userId)) &&
       !hasDirectProjectRole(project,person.userId,role,person.role)).map(person=>person.userId);
   }
-  return result;
+  if (!includeIdentity) return result;
+  const eligibleIds = [...new Set(roles.flatMap(role=>result[role] ?? []))];
+  if (!eligibleIds.length) return {...result,people:[]};
+  const accounts = await rows(store,'users').find<{_id:string;username?:string;email?:string}>(
+    {_id:{$in:eligibleIds}},{...opt(store),projection:{username:1,email:1}},
+  ).toArray();
+  return {...result,people:accounts.map(account=>{
+    const username = normalizeUsername(account.username);
+    if (username) return {id:account._id,username};
+    const email = emailAddress(account.email);
+    return {id:account._id,...(email ? {emailHint:maskedEmail(email)} : {})};
+  })};
 }
 
 function effectiveStatus(invite:CollaborationInvitation, now = Date.now()):CollaborationStatus {
@@ -306,6 +341,7 @@ async function queue(
   if (target.id && await targetHasRole(store,current,target.id,role,targetMember,includeDescendants)) {
     return {id:'',status:'accepted'};
   }
+  await checkOppositeAssistRole(store,current,role,target,true);
   const leadership = teamLeader(await memberRole(store,current.workspaceId,actor.id));
   const external = current.scopeType === 'team' || !targetMember;
   const shouldReview = external && current.scopeType === 'task' && Boolean(current.project);
@@ -367,6 +403,69 @@ function invitationActions(invite:CollaborationInvitation, actor:Actor, role:str
   }
 }
 
+const projectMembershipInvitation:Filter<CollaborationInvitation> = {
+  scopeType:'project',status:'accepted',requiresMembership:true,role:{$in:['member','responsible','manager']},
+};
+
+function hasProtectedProjectRole(project:Project,userId:string,workspaceRole?:string) {
+  return workspaceRole === 'owner' || Boolean(workspaceRole && project.creatorId === userId);
+}
+
+function projectRevocationRemovals(invite:CollaborationInvitation,project:Project,keepsMembership:boolean) {
+  const {applied,recipientId} = invite;
+  const removals:{assigneeIds?:string;managerIds?:string;memberIds?:string} = {};
+  if (!applied || !recipientId) return removals;
+  if (applied.projectResponsible && project.assigneeIds?.includes(recipientId)) removals.assigneeIds = recipientId;
+  if (applied.projectManager && project.managerIds?.includes(recipientId)) removals.managerIds = recipientId;
+  if (applied.projectMember && !keepsMembership && project.memberIds?.includes(recipientId)) removals.memberIds = recipientId;
+  return removals;
+}
+
+async function protectedProjectRevocations(store:Store,eligible:CollaborationInvitation[]) {
+  const candidates = eligible.filter(invite=>invite.requiresMembership && invite.scopeType === 'project' && invite.recipientId &&
+    (invite.applied?.projectMember || invite.applied?.projectManager || invite.applied?.projectResponsible));
+  const blockedIds = new Set<string>();
+  if (!candidates.length) return blockedIds;
+  const projectIds = [...new Set(candidates.map(invite=>invite.scopeId))];
+  const projects = await rows(store,'projects').find<Project>({_id:{$in:projectIds},demoSeed:{$ne:true}},
+    {...opt(store),projection:{workspaceId:1,creatorId:1,memberIds:1,managerIds:1,assigneeIds:1}}).toArray();
+  const byProjectId = new Map(projects.map(project=>[project._id,project]));
+  const memberKey = (workspaceId:string,userId:string) => JSON.stringify([workspaceId,userId]);
+  const members = await rows(store,'members').find<{workspaceId:string;userId:string;role:string}>({
+    $or:candidates.map(invite=>({workspaceId:invite.workspaceId,userId:invite.recipientId})),
+  },{...opt(store),projection:{workspaceId:1,userId:1,role:1}}).toArray();
+  const roles = new Map(members.map(member=>[memberKey(member.workspaceId,member.userId),member.role]));
+  const membershipOnly:CollaborationInvitation[] = [];
+  for (const invite of candidates) {
+    const project = byProjectId.get(invite.scopeId);
+    const role = roles.get(memberKey(invite.workspaceId,invite.recipientId));
+    if (!project || project.workspaceId !== invite.workspaceId || invite.projectId !== project._id || invite.parentId !== null ||
+      !hasProtectedProjectRole(project,invite.recipientId,role)) continue;
+    const effects = projectRevocationRemovals(invite,project,false);
+    if (effects.assigneeIds || effects.managerIds) blockedIds.add(invite._id);
+    else if (effects.memberIds) membershipOnly.push(invite);
+  }
+  if (!membershipOnly.length) return blockedIds;
+  const grantKey = (row:Pick<CollaborationInvitation,'workspaceId'|'scopeId'|'recipientId'>) =>
+    JSON.stringify([row.workspaceId,row.scopeId,row.recipientId]);
+  const alternates = await invitations(store).find({
+    ...projectMembershipInvitation,
+    $or:membershipOnly.map(invite=>({workspaceId:invite.workspaceId,scopeId:invite.scopeId,recipientId:invite.recipientId})),
+  },{...opt(store),projection:{workspaceId:1,scopeId:1,recipientId:1}}).toArray();
+  const grantIds = new Map<string,Set<string>>();
+  for (const grant of alternates) {
+    const key = grantKey(grant);
+    const ids = grantIds.get(key) ?? new Set<string>();
+    ids.add(grant._id);
+    grantIds.set(key,ids);
+  }
+  for (const invite of membershipOnly) {
+    const ids = grantIds.get(grantKey(invite));
+    if (!ids || ids.size === 1 && ids.has(invite._id)) blockedIds.add(invite._id);
+  }
+  return blockedIds;
+}
+
 export async function listCollaborationInvitations(store:Store, actor:Actor, emailAvailable:boolean, linkedId:string | null = null):Promise<CollaborationInbox> {
   const empty = {received:[],review:[],sent:[],emailAvailable};
   if (actor.demo) return empty;
@@ -410,6 +509,10 @@ export async function listCollaborationInvitations(store:Store, actor:Actor, ema
     {status:'pending_acceptance',expiresAt:{$gt:now}});
   const review = await find(awaitReview,open);
   const sent = await find({inviterId:actor.id},open);
+  const availableActions = (invite:CollaborationInvitation) => invitationActions(invite,actor,roles.get(invite.workspaceId),
+    Boolean(invite.projectId && headWorkspace.get(invite.projectId) === invite.workspaceId),now);
+  const visibleInvites = [...new Map([...received,...review,...sent].map(invite=>[invite._id,invite])).values()];
+  const blockedRevocations = await protectedProjectRevocations(store,visibleInvites.filter(invite=>availableActions(invite).includes('revoke')));
   const taskIds = [...new Set([...received,...review,...sent].filter(row=>row.scopeType === 'task').map(row=>row.scopeId))];
   const scopedTasks = taskIds.length ? await rows(store,'tasks').find({_id:{$in:taskIds},workAccessRootId:{$exists:true}},
     {...opts,projection:{workspaceId:1,workAccessRootId:1}}).toArray() : [];
@@ -427,7 +530,7 @@ export async function listCollaborationInvitations(store:Store, actor:Actor, ema
     return {
       id:invite._id,scopeType:invite.scopeType,scopeId:invite.scopeId,workspaceId:invite.workspaceId,title:invite.title,
       recipientEmail:invite.recipientEmail,role:invite.role,status,
-      actions:invitationActions(invite,actor,roles.get(invite.workspaceId),Boolean(invite.projectId && headWorkspace.get(invite.projectId) === invite.workspaceId),now),
+      actions:availableActions(invite).filter(action=>action !== 'revoke' || !blockedRevocations.has(invite._id)),
       includeDescendants:invite.includeDescendants,createdAt:invite.createdAt,
       ...(invite.reason ? {reason:invite.reason} : {}),
       ...(invite.inviterName ? {inviterName:invite.inviterName} : {}),
@@ -458,6 +561,7 @@ async function applyInvitation(store:Store, invite:CollaborationInvitation, scop
   if (!invite.requiresMembership && (!invite.approvedBy || !teamLeader(await memberRole(store,scope.workspaceId,invite.approvedBy)))) {
     throw new ApiError(409,'คำอนุมัติเดิมไม่มีผลแล้ว กรุณาขอคำเชิญใหม่');
   }
+  await checkOppositeAssistRole(store,scope,invite.role,{id:actor.id,email:emailAddress(actor.email) ?? invite.recipientEmail});
   const applied:AppliedRole = {};
   if (scope.scopeType === 'team' && !workspaceRole) {
     await rows(store,'members').insertOne({
@@ -516,17 +620,15 @@ async function revokeInvitation(store:Store, invite:CollaborationInvitation, sco
     }
   }
   if (scope.scopeType === 'project' && scope.project) {
-    const removals:{assigneeIds?:string;managerIds?:string;memberIds?:string} = {};
-    if (applied.projectResponsible) removals.assigneeIds = recipientId;
-    if (applied.projectManager) removals.managerIds = recipientId;
-    if (applied.projectMember) {
-      const other = await invitations(store).findOne({
-        _id:{$ne:invite._id},workspaceId:invite.workspaceId,scopeType:'project',scopeId:scope.scopeId,recipientId,
-        status:'accepted',role:{$in:['member','responsible','manager']},requiresMembership:true,
-      },options);
-      if (other) await invitations(store).updateOne({_id:other._id},{$set:{'applied.projectMember':true}},options);
-      else removals.memberIds = recipientId;
+    const other = applied.projectMember && await invitations(store).findOne({
+      ...projectMembershipInvitation,_id:{$ne:invite._id},workspaceId:invite.workspaceId,scopeId:scope.scopeId,recipientId,
+    },options);
+    const removals = projectRevocationRemovals(invite,scope.project,Boolean(other));
+    if (invite.requiresMembership && Object.keys(removals).length &&
+      hasProtectedProjectRole(scope.project,recipientId,await memberRole(store,scope.workspaceId,recipientId))) {
+      throw new ApiError(403,'เพิกถอนบทบาทของเจ้าของทีมหรือผู้สร้างโปรเจกต์ไม่ได้');
     }
+    if (other) await invitations(store).updateOne({_id:other._id},{$set:{'applied.projectMember':true}},options);
     if (Object.keys(removals).length) await store.db.collection<Project>('projects').updateOne({_id:scope.project._id},{$pull:removals},options);
   }
   await updateProjectActivity(store,scope.project?._id);
@@ -550,21 +652,45 @@ async function projectGuestScope(store:Store, actorId:string, scopeId:string) {
 export async function listProjectGuests(store:Store, actorId:string, projectId:string):Promise<ProjectGuest[]> {
   const {scope,leadership,canRemove} = await projectGuestScope(store,actorId,projectId);
   const grants = await invitations(store).find({workspaceId:scope.workspaceId,scopeType:'project',scopeId:projectId,
-    status:'accepted',recipientId:{$exists:true},role:{$in:[...projectGuestRoles]},
-    $or:[{requiresMembership:false},{role:{$in:['helper','advisor']}}]},opt(store)).sort({createdAt:1}).toArray();
+    projectId,parentId:null,status:'accepted',recipientId:{$exists:true},role:{$in:[...projectGuestRoles]},
+    $or:[{requiresMembership:false},{role:{$in:[...projectAssistRoles]}}]},opt(store)).sort({createdAt:1,_id:1}).toArray();
   if (!grants.length) return [];
   const people = await rows(store,'users').find<{_id:string;name:string}>({_id:{$in:grants.map(grant=>grant.recipientId)}},
     {...opt(store),projection:{name:1}}).toArray();
   const names = new Map(people.map(person=>[person._id,person.name]));
-  return grants.filter(grant=>names.has(grant.recipientId)).map(grant=>({
-    id:grant._id,name:names.get(grant.recipientId)!,role:grant.role as ProjectGuestRole,
-    canManage:leadership || canRemove && grant.requiresMembership,canRemove,teamMember:grant.requiresMembership,
-  }));
+  const byAssistRecipient = new Map<string,CollaborationInvitation[]>();
+  for (const grant of grants) {
+    if (!isProjectAssistRole(grant.role)) continue;
+    const group = byAssistRecipient.get(grant.recipientId) ?? [];
+    group.push(grant);
+    byAssistRecipient.set(grant.recipientId,group);
+  }
+  return grants.flatMap(grant=>{
+    const name = names.get(grant.recipientId);
+    if (name === undefined) return [];
+    const group = isProjectAssistRole(grant.role) ? byAssistRecipient.get(grant.recipientId) : undefined;
+    const assistRoles = group && projectAssistRoles.filter(role=>group.some(item=>item.role === role));
+    const paired = assistRoles && assistRoles.length > 1;
+    if (paired && group[0] !== grant) return [];
+    return [{id:grant._id,name,role:grant.role as ProjectGuestRole,teamMember:grant.requiresMembership,
+      canManage:leadership || canRemove && (paired ? group.every(item=>item.requiresMembership) : grant.requiresMembership),
+      canRemove:canRemove && !paired,...(paired ? {assistRoles,assistRevision:projectAssistRevision(group)} : {}),
+    }];
+  });
 }
+
+function projectAssistRevision(grants:CollaborationInvitation[]) {
+  const fingerprint = [...grants].sort((left,right)=>left._id.localeCompare(right._id)).map(grant=>[
+    grant._id,grant.role,grant.requiresMembership,grant.audit?.filter(entry=>entry.action === 'change-role').length ?? 0,
+  ]);
+  return createHash('sha256').update(JSON.stringify(fingerprint)).digest('hex');
+}
+
+const projectRoleChanged = () => new ApiError(409,'บทบาทเปลี่ยนไปแล้ว กรุณาตรวจรายชื่อล่าสุดก่อนเลือกอีกครั้ง',projectRoleChangedCode);
 
 export function checkProjectRoleExpectation(expected:unknown, current:CollaborationRole | null) {
   if (expected !== undefined && choice(expected,collaborationRoles) !== current) {
-    throw new ApiError(409,'บทบาทเปลี่ยนไปแล้ว กรุณาตรวจรายชื่อล่าสุดก่อนเลือกอีกครั้ง',projectRoleChangedCode);
+    throw projectRoleChanged();
   }
 }
 
@@ -574,7 +700,14 @@ function recordCollaborationDecision(store:Store, invite:CollaborationInvitation
     before:{status:invite.status},after:{status,role:invite.role}});
 }
 
-export async function editProjectGuest(store:Store, actorId:string, projectId:string, input:{id?:unknown;action?:unknown;role?:unknown;expectedRole?:unknown}) {
+async function cancelPendingProjectAssists(store:Store,scope:Scope,invite:CollaborationInvitation,actorId:string) {
+  await invitations(store).updateMany({...projectAssistFilter(scope,invite.recipientId,invite.recipientEmail),
+    status:{$in:openStatuses},expiresAt:{$gt:Date.now()},
+  },{$set:{status:'cancelled'},$unset:{activeKey:''},$push:{audit:audit(actorId,'cancel')}},opt(store));
+}
+
+export async function editProjectGuest(store:Store, actorId:string, projectId:string,
+  input:{id?:unknown;action?:unknown;role?:unknown;expectedRole?:unknown;expectedAssistRevision?:unknown}) {
   const {scope,leadership,canRemove} = await projectGuestScope(store,actorId,projectId);
   if (!canRemove) throw blocked();
   const id = idField(input.id);
@@ -588,6 +721,26 @@ export async function editProjectGuest(store:Store, actorId:string, projectId:st
   checkProjectRoleExpectation(input.expectedRole,invite.status === 'accepted' ? invite.role : null);
   if (action === 'remove' && invite.status === 'revoked') return {ok:true};
   if (invite.status !== 'accepted') throw blocked();
+  const assists = isProjectAssistRole(invite.role) ? await collection.find({
+    ...projectAssistFilter(scope,invite.recipientId,invite.recipientEmail),status:'accepted',recipientId:invite.recipientId,
+  },opt(store)).sort({createdAt:1,_id:1}).toArray() : [];
+  const paired = assists.some(grant=>grant.role !== invite.role);
+  if (paired) {
+    if (action !== 'set-role' || input.expectedRole === undefined || input.expectedAssistRevision !== projectAssistRevision(assists)) {
+      throw projectRoleChanged();
+    }
+    if (!leadership && assists.some(grant=>!grant.requiresMembership)) throw blocked();
+    const role = choice(input.role,projectAssistRoles);
+    const chosen = assists.find(grant=>grant.role === role);
+    const discarded = assists.filter(grant=>grant._id !== chosen._id);
+    await cancelPendingProjectAssists(store,scope,invite,actorId);
+    await collection.updateMany({_id:{$in:discarded.map(grant=>grant._id)},status:'accepted'},
+      {$set:{status:'revoked'},$unset:{activeKey:''},$push:{audit:audit(actorId,'revoke')}},opt(store));
+    for (const grant of discarded) await recordCollaborationDecision(store,grant,actorId,'revoked');
+    await updateProjectActivity(store,projectId,true);
+    return {ok:true};
+  }
+  if (input.expectedAssistRevision !== undefined) throw projectRoleChanged();
   if (action === 'remove') {
     const revoked = await collection.updateOne({_id:id,status:'accepted',role:invite.role},{
       $set:{status:'revoked'},$unset:{activeKey:''},$push:{audit:audit(actorId,'revoke')},
@@ -598,8 +751,12 @@ export async function editProjectGuest(store:Store, actorId:string, projectId:st
     }
     return {ok:true};
   }
-  const role = choice(input.role,invite.requiresMembership ? ['advisor','helper'] as const : projectGuestRoles);
+  const role = choice(input.role,invite.requiresMembership ? projectAssistRoles : projectGuestRoles);
   if (role === invite.role) return {ok:true};
+  if (isProjectAssistRole(role) && await collection.findOne({
+    ...projectAssistFilter(scope,invite.recipientId,invite.recipientEmail),status:'accepted',_id:{$ne:id},
+  },{...opt(store),projection:{_id:1}})) throw assistRoleConflict();
+  if (isProjectAssistRole(invite.role) || isProjectAssistRole(role)) await cancelPendingProjectAssists(store,scope,invite,actorId);
   const key = JSON.stringify([scope.workspaceId,'project',projectId,invite.recipientEmail,role,true]);
   const conflict = await collection.findOne({activeKey:key},opt(store));
   if (conflict && effectiveStatus(conflict) !== 'expired') throw new ApiError(409,'ผู้รับมีบทบาทนี้หรือมีคำเชิญอยู่แล้ว');
@@ -612,20 +769,49 @@ export async function editProjectGuest(store:Store, actorId:string, projectId:st
   return {ok:true};
 }
 
-// Called alongside legacy removals and moves, where the original domain rows are already adjusted.
-export async function closeCollaborationGrants(store:Store, target:CloseFilter, actorId:string) {
-  const {scopeId,scopeType,workspaceId,projectId,scopeIds,recipientId,roles,excludeId,pendingOnly} = target;
+function collaborationGrantClosure(target:CloseFilter):{pending:Filter<CollaborationInvitation>; accepted:Filter<CollaborationInvitation>} {
+  const {scopeId,scopeType,workspaceId,projectId,scopeIds,recipientId,roles,excludeId} = target;
   const filter:Filter<CollaborationInvitation> = {
     workspaceId,...(scopeType ? {scopeType} : {}),...(scopeId ? {scopeId} : scopeIds ? {scopeId:{$in:scopeIds}} : {}),
     ...(recipientId ? {recipientId} : {}),...(roles ? {role:{$in:roles}} : {}),
     ...(excludeId ? {_id:{$ne:excludeId}} : {}),
   };
-  const collection = invitations(store);
   const pending = projectId ? (scopeType ? {...filter,projectId} : {...filter,$or:[{projectId},{sourceProjectId:projectId}]}) : filter;
-  await collection.updateMany({...pending,status:{$in:openStatuses}},
+  return {
+    pending:{...pending,status:{$in:openStatuses}},
+    accepted:{...filter,...(projectId ? {projectId} : {}),status:'accepted'},
+  };
+}
+
+export async function readProjectCollaborationClosure(store:Store,workspaceId:string,projectId:string,now:number) {
+  const {pending,accepted} = collaborationGrantClosure({workspaceId,projectId});
+  const affected = await invitations(store).find({$or:[pending,accepted]},{...opt(store),projection:{
+    scopeType:1,scopeId:1,projectId:1,parentId:1,sourceProjectId:1,role:1,status:1,expiresAt:1,recipientId:1,recipientEmail:1,
+    includeDescendants:1,requiresMembership:1,requiresVerifiedEmail:1,inviterId:1,approvedBy:1,applied:1,
+  }}).sort({_id:1}).toArray();
+  const live = affected.filter(invite=>effectiveStatus(invite,now) !== 'expired');
+  const grants = live.filter(invite=>invite.status === 'accepted');
+  return {
+    counts:{pendingInvitations:live.length-grants.length,activeGrants:grants.length,
+      helpers:grants.filter(invite=>invite.scopeType === 'project' && invite.role === 'helper').length,
+      advisors:grants.filter(invite=>invite.scopeType === 'project' && invite.role === 'advisor').length},
+    signature:live.map(invite=>[
+      invite._id,invite.status,invite.scopeType,invite.scopeId,invite.projectId,invite.parentId,invite.sourceProjectId ?? null,
+      invite.role,invite.recipientId ?? null,invite.recipientEmail,invite.requiresMembership,invite.includeDescendants,
+      Boolean(invite.requiresVerifiedEmail),
+      invite.status === 'accepted' ? invite.applied ?? null : [invite.expiresAt,invite.inviterId,invite.approvedBy ?? null],
+    ]),
+  };
+}
+
+// Called alongside legacy removals and moves, where the original domain rows are already adjusted.
+export async function closeCollaborationGrants(store:Store, target:CloseFilter, actorId:string) {
+  const collection = invitations(store);
+  const {pending,accepted} = collaborationGrantClosure(target);
+  await collection.updateMany(pending,
     {$set:{status:'cancelled'},$unset:{activeKey:''},$push:{audit:audit(actorId,'cancel')}},opt(store));
-  if (!pendingOnly) {
-    await collection.updateMany({...filter,...(projectId ? {projectId} : {}),status:'accepted'},
+  if (!target.pendingOnly) {
+    await collection.updateMany(accepted,
       {$set:{status:'revoked'},$unset:{activeKey:''},$push:{audit:audit(actorId,'revoke')}},opt(store));
   }
 }
@@ -673,6 +859,9 @@ async function changeInvitation(store:Store, actor:Actor, id:string, input:Invit
   if (scope && ['approve','override','resend'].includes(action) &&
       !await canStartInvitation(store,scope,invite.inviterId,invite.role,invite.requiresMembership,invite.sourceProjectId)) {
     throw new ApiError(409,'สิทธิ์ของผู้เชิญเปลี่ยนไป กรุณาขอคำเชิญใหม่');
+  }
+  if (scope && ['approve','override','resend'].includes(action)) {
+    await checkOppositeAssistRole(store,scope,invite.role,{id:invite.recipientId,email:invite.recipientEmail});
   }
   if (action === 'resend') return {id,status:invite.status};
   const byAction:Record<Exclude<CollaborationAction,'resend'>,CollaborationStatus> = {

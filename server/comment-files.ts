@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { atomic, rows, type Store } from './mongo.ts';
 import { currentUser } from './accounts.ts';
-import { ApiError, addComment, editTask, getTask, recordEvent, validateComment } from './tasks.ts';
+import { ApiError, addComment, checkTaskDraftScope, editTask, getTask, recordEvent, validateComment } from './tasks.ts';
 import { noAccess } from './task-validation.ts';
 import { readCommentForm, readTaskEditForm, readTaskFilesForm } from './request.ts';
 import * as resource from './resource.ts';
@@ -22,7 +22,7 @@ async function actor(store:Store,req:IncomingMessage) {
 
 export async function postCommentWithAttachments(store:Store,req:IncomingMessage,taskId:string,service:ImageService) {
   const user = await actor(store,req);
-  const task = await getTask(store,user.id,taskId,false,'edit');
+  let task = await getTask(store,user.id,taskId,false,'edit');
   const {image,files,input} = await readCommentForm(req);
   if (files.length && user.demo) throw new ApiError(403,'กรุณาเข้าสู่ระบบด้วยบัญชีจริงเพื่อแนบไฟล์');
   await validateComment(store,user.id,taskId,input,true);
@@ -32,6 +32,10 @@ export async function postCommentWithAttachments(store:Store,req:IncomingMessage
   const prepared = await prepareFiles(files);
   // The image provider replaces files for a record, so each upload attempt needs its own ID.
   const commentId = randomUUID();
+  if (image && input.expectedDraftScope !== undefined) {
+    task = await getTask(store,user.id,taskId,false,'edit');
+    checkTaskDraftScope(task,input.expectedDraftScope);
+  }
   const uploaded = image ? await service.uploadImage(image,commentId,'TaskComment','image',task.workAccessRootId ? 'PRIVATE' : 'PUBLIC') : undefined;
   try {
     const posted = await atomic(store,async tx => {

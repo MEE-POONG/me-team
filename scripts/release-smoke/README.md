@@ -85,11 +85,14 @@ $mainStaging = 'https://me-team-staging.example.test'
 $officeStaging = 'https://me-team-office-staging.example.test'
 npx.cmd --package @playwright/cli playwright-cli -s=meteam-staging open $officeStaging --browser=chrome --headed
 # ลงชื่อเข้าใช้ Office staging ในเบราว์เซอร์ก่อนรัน smoke
+./scripts/release-smoke/staging.ps1 -MeTeamUrl $mainStaging -OfficeUrl $officeStaging -CheckOnly
 ./scripts/release-smoke/staging.ps1 -MeTeamUrl $mainStaging -OfficeUrl $officeStaging
 npx.cmd --package @playwright/cli playwright-cli -s=meteam-staging close
 ```
 
-ตัวรันตรวจ URL และ readiness ของทั้งสองเว็บ รวมถึงเซสชัน Office และกล่อง SMTP ก่อนเริ่มสร้างข้อมูล ใช้ HTTPS สำหรับเว็บ staging หรือ HTTP ผ่าน loopback tunnel สคริปต์ `readiness.ps1` สำหรับการหยุดฐานข้อมูลใช้เฉพาะชุด Docker ที่สร้างด้านบน บน staging ให้ยืนยันผล probe จาก ME Resource และจาก URL ของรุ่นที่กำลังรับทราฟฟิก
+`-CheckOnly` ใช้ GET ตรวจ URL และ readiness ของทั้งสองเว็บ เซสชัน Office กล่องข้อเสนอแนะว่าง และกล่อง SMTP ทดสอบ โดยคงแท็บและเซสชันที่เปิดไว้ หากมีบัญชี MeTeam สำหรับทดสอบที่ยืนยันอีเมล `@example.test` แล้ว ให้ลงชื่อเข้าใช้บัญชีนี้ในเซสชัน Playwright เดียวกัน กลับมาเลือกแท็บ Office แล้วส่ง `-FixtureAccountId` พร้อม UUID ของบัญชี ตัวรันจะอ่านบัญชีที่ลงชื่อเข้าใช้จาก MeTeam และเทียบกับระเบียนบัญชีเดียวกันใน Office ก่อนสร้างข้อมูล
+
+การรัน smoke เต็มจะตรวจว่า Office อ่านบัญชีทดสอบที่เพิ่งสมัครผ่าน MeTeam ได้ก่อนสร้างทีม โปรเจกต์ หรือข้อเสนอแนะ ใช้ HTTPS สำหรับเว็บ staging หรือ HTTP ผ่าน loopback tunnel สคริปต์ `readiness.ps1` สำหรับการหยุดฐานข้อมูลใช้เฉพาะชุด Docker ที่สร้างด้านบน บน staging ให้ยืนยันผล probe จาก ME Resource และจาก URL ของรุ่นที่กำลังรับทราฟฟิก
 
 ## ปิดชุดทดสอบที่จัดด้วยตนเอง
 

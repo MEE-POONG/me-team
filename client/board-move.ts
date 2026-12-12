@@ -1,4 +1,4 @@
-import { api, ApiError, createRequestId } from './ui';
+import { api, apiForAccount, ApiError, createRequestId } from './ui';
 
 export class BoardMoveUnconfirmed extends Error {
   constructor() {
@@ -6,10 +6,11 @@ export class BoardMoveUnconfirmed extends Error {
   }
 }
 
-export function createBoardMove(taskId: string, endpoint: 'board' | 'board-status', payload: Record<string, unknown>) {
+export function createBoardMove(taskId: string, endpoint: 'board' | 'board-status', accountId: string, payload: Record<string, unknown>) {
   const moveId = createRequestId();
   const taskPath = '/api/tasks/' + encodeURIComponent(taskId);
   return {
+    accountId,
     path: `${taskPath}/${endpoint}`,
     receiptPath: `${taskPath}/board-move?moveId=${moveId}`,
     body: { ...payload, moveId },
@@ -34,7 +35,7 @@ export async function sendBoardMove(move: BoardMoveRequest, retry = false, onChe
     if (await hasBoardMoveReceipt(move)) return;
   }
   try {
-    const result = await api<{ok: boolean}>(move.path,'PATCH',move.body);
+    const result = await apiForAccount(move.accountId)<{ok: boolean}>(move.path,'PATCH',move.body);
     if (result.ok !== true) throw new BoardMoveUnconfirmed();
   } catch (error) {
     if (error instanceof ApiError && error.status < 500 && error.status !== 408) throw error;

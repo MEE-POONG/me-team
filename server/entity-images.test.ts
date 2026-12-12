@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import test from 'node:test';
+import { expectedAccountConflictCode, expectedAccountHeader } from '../shared/request-account.ts';
 import { digest } from './accounts.ts';
 import type { ImageService } from './comment-files.ts';
 import { makeServer } from './main.ts';
@@ -28,6 +29,7 @@ test('entity images follow membership and ownership, handle racing replacements 
   const objects = new Map<string,Buffer>();
   const slots = new Set<string>();
   const models = new Set<string>();
+  const deletions:string[] = [];
   let unavailable = '';
   let onUpload = async () => {};
   const service:ImageService = {
@@ -45,6 +47,7 @@ test('entity images follow membership and ownership, handle racing replacements 
       return {mimeType:'image/png',bytes:objects.get(id)};
     },
     async deleteImage(id) {
+      deletions.push(id);
       if (id === unavailable) throw new Error('provider temporarily unavailable');
       objects.delete(id);
     },
@@ -55,23 +58,35 @@ test('entity images follow membership and ownership, handle racing replacements 
   t.after(() => new Promise<void>(done => server.close(() => done())));
   const address = server.address();
   assert.ok(address && typeof address === 'object');
-  const send = (actor:string,entity:string,method = 'GET',payload = 'example') => {
+  const base = 'http://127.0.0.1:' + address.port;
+  const send = (actor:string,entity:string,method = 'GET',payload = 'example',expectedPhoto?:string,expectedAccount?:string,expectedWorkspaceId?:string) => {
     const headers = new Headers();
     if (tokens[actor]) headers.set('cookie','meteam_session=' + tokens[actor]);
+    if (expectedAccount !== undefined) headers.set(expectedAccountHeader,expectedAccount);
     let body:FormData | undefined;
     if (method === 'PUT') {
       body = new FormData();
       body.set('image',new Blob([payload],{type:'image/png'}),'รูป.png');
     }
-    return fetch('http://127.0.0.1:' + address.port + '/api/' + entity + '/image',{method,headers,body});
+    const url = new URL('/api/' + entity + '/image',base);
+    if (expectedPhoto !== undefined) url.searchParams.set('expectedPhoto',expectedPhoto);
+    if (expectedWorkspaceId !== undefined) url.searchParams.set('expectedWorkspaceId',expectedWorkspaceId);
+    return fetch(url,{method,headers,body});
   };
+  const wrongAccount = await send('member','tasks/child','PUT','selected in an earlier session',undefined,'owner');
+  assert.equal(wrongAccount.status,409);
+  assert.equal((await wrongAccount.json()).code,expectedAccountConflictCode);
+  assert.equal(slots.size,0);
+  assert.equal(objects.size,0);
+  assert.equal(deletions.length,0);
   for (const entity of ['users/owner','workspaces/team','projects/project','tasks/parent','tasks/child']) {
     const task = entity.startsWith('tasks/');
     assert.equal((await send('',entity)).status,401);
     assert.equal((await send('stranger',entity)).status,404);
     assert.equal((await send('owner',entity)).status,404);
     if (!task) assert.equal((await send('member',entity,'PUT')).status,403);
-    const uploaded = await send(task ? 'member' : 'owner',entity,'PUT',entity);
+    const writer = task ? 'member' : 'owner';
+    const uploaded = await send(writer,entity,'PUT',entity,undefined,writer);
     assert.equal(uploaded.status,200);
     assert.deepEqual(await uploaded.json(),{url:'/api/' + entity + '/image'});
     const visible = await send('member',entity);
@@ -87,7 +102,7 @@ test('entity images follow membership and ownership, handle racing replacements 
   await rows(store,'projects').insertOne({_id:'member-project',id:'member-project',workspaceId:'team',creatorId:'member'});
   const memberProject = 'projects/member-project';
   assert.equal((await send('member',memberProject,'DELETE')).status,403);
-  assert.equal((await send('member',memberProject,'PUT','initial cover')).status,200);
+  assert.equal((await send('member',memberProject,'PUT','initial cover','none')).status,200);
   assert.equal(await (await send('owner',memberProject)).text(),'initial cover');
   assert.equal((await send('member',memberProject,'PUT','replacement')).status,403);
   assert.equal((await send('owner',memberProject,'DELETE')).status,200);
@@ -141,4 +156,93 @@ test('entity images follow membership and ownership, handle racing replacements 
   assert.equal(objects.has(projectCover),false);
   assert.equal(await rows(store,'image_cleanup').countDocuments(),0);
   assert.equal((await send('owner','projects/project')).status,404);
+
+  await t.test('conditional profile photo changes preserve concurrent updates and accept legacy or empty photos', async () => {
+    const portrait = 'users/owner';
+    async function displayedRevision() {
+      const response = await fetch(base + '/api/state',{headers:{cookie:'meteam_session=' + tokens.owner}});
+      assert.equal(response.status,200);
+      const {user} = await response.json();
+      return user.imageUrl ? new URL(user.imageUrl,base).searchParams.get('v') : 'none';
+    }
+    async function assertPhotoConflict(response:Response) {
+      assert.equal(response.status,409);
+      assert.equal((await response.json()).code,'profile_photo_changed');
+    }
+
+    // Profile images created before revision stamping have the same expectation as their displayed URL.
+    await rows(store,'users').updateOne({_id:'owner'},{$unset:{imageRevision:''}});
+    assert.equal(await displayedRevision(),'original');
+    assert.equal((await send('owner',portrait,'PUT','photo A','original')).status,200);
+    const photoA = await displayedRevision();
+    assert.match(photoA,/^[0-9a-f-]{36}$/);
+    assert.equal((await send('owner',portrait,'PUT','photo B',photoA)).status,200);
+    const photoB = await displayedRevision();
+    assert.notEqual(photoB,photoA);
+
+    const uploadsBefore = slots.size;
+    const deletesBefore = deletions.length;
+    await assertPhotoConflict(await send('owner',portrait,'DELETE',undefined,photoA));
+    await assertPhotoConflict(await send('owner',portrait,'PUT','stale replacement',photoA));
+    await assertPhotoConflict(await send('owner',portrait,'PUT','stale first photo','none'));
+    assert.equal(slots.size,uploadsBefore);
+    assert.equal(deletions.length,deletesBefore);
+    assert.equal(await (await send('owner',portrait)).text(),'photo B');
+    assert.equal((await send('member',portrait,'DELETE',undefined,photoB)).status,403);
+
+    onUpload = async () => {
+      onUpload = async () => {};
+      assert.equal((await send('owner',portrait,'PUT','photo C',photoB)).status,200);
+    };
+    await assertPhotoConflict(await send('owner',portrait,'PUT','overlapping upload',photoB));
+    assert.equal(await (await send('owner',portrait)).text(),'photo C');
+    assert.equal(await rows(store,'image_cleanup').countDocuments(),0);
+
+    assert.equal((await send('owner',portrait,'DELETE',undefined,await displayedRevision())).status,200);
+    assert.equal(await displayedRevision(),'none');
+    assert.equal((await send('owner',portrait,'PUT','new first photo','none')).status,200);
+  });
+
+  await t.test('conditional project cover changes preserve the latest cover and reject moves during upload', async () => {
+    const projects = rows(store,'projects');
+    const id = 'cover-project';
+    const path = `projects/${id}`;
+    const destination = 'cover-destination';
+    await rows(store,'workspaces').insertOne({_id:destination,id:destination,type:'organization'});
+    await rows(store,'members').insertOne({_id:JSON.stringify([destination,'owner']),workspaceId:destination,userId:'owner',role:'owner'});
+    await projects.insertOne({_id:id,id,workspaceId:'team',creatorId:'owner',memberIds:['owner']});
+    const put = (label:string,photo:string,workspaceId = 'team')=>send('owner',path,'PUT',label,photo,undefined,workspaceId);
+    const removeCover = (photo:string,workspaceId = 'team')=>send('owner',path,'DELETE',undefined,photo,undefined,workspaceId);
+    const latest = () => projects.findOne({_id:id});
+    async function expectConflict(response:Response,code:string) {
+      assert.equal(response.status,409);
+      assert.equal((await response.json()).code,code);
+    }
+    assert.equal((await put('cover A','none')).status,200);
+    const first = await latest();
+    assert.equal((await put('cover B',first.imageRevision)).status,200);
+    const second = await latest();
+    const uploadedBefore = slots.size;
+    const deletedBefore = deletions.length;
+    await expectConflict(await put('stale replacement',first.imageRevision),'project_cover_changed');
+    await expectConflict(await removeCover(first.imageRevision),'project_cover_changed');
+    await expectConflict(await put('wrong space',second.imageRevision,destination),'project_scope_changed');
+    await expectConflict(await removeCover(second.imageRevision,destination),'project_scope_changed');
+    assert.equal(slots.size,uploadedBefore);
+    assert.equal(deletions.length,deletedBefore);
+    assert.equal(await (await send('owner',path)).text(),'cover B');
+
+    onUpload = async () => {
+      onUpload = async () => {};
+      await projects.updateOne({_id:id},{$set:{workspaceId:destination}});
+    };
+    await expectConflict(await put('upload while moving',second.imageRevision),'project_scope_changed');
+    assert.equal(slots.size,uploadedBefore+1);
+    assert.equal(deletions.length,deletedBefore+1);
+    assert.equal((await latest()).imageRevision,second.imageRevision);
+    assert.equal(await (await send('owner',path)).text(),'cover B');
+    assert.equal(await rows(store,'image_cleanup').countDocuments(),0);
+    assert.equal((await removeCover(second.imageRevision,destination)).status,200);
+    assert.equal((await send('owner',path)).status,404);
+  });
 });

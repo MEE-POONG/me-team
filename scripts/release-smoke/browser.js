@@ -16,6 +16,40 @@ async (sessionPage, staging) => {
     throw Error('Open the signed-in Office staging tab and use separate MeTeam and Office origins');
   }
   const mailbox = 'http://127.0.0.1:20425';
+  const assert = (condition, message) => { if (!condition) throw Error(message); };
+  async function readProbe(request, url, message) {
+    const response = await request.get(url,{maxRedirects:0,timeout:10000});
+    assert(response.status() === 200 && response.headers()['content-type']?.startsWith('application/json'),message);
+    return response.json();
+  }
+  async function verifyAccountPair(mainRequest,officeRequest,{id,email}) {
+    const state = await readProbe(mainRequest,`${main}/api/state?view=summary`,
+      'MeTeam requires a signed-in test account for the database pairing check');
+    const user = state.user;
+    assert(typeof user?.id === 'string' && typeof user.email === 'string' && !user.demo && user.emailVerified === true
+      && user.email.endsWith('@example.test') && (!id || user.id === id) && (!email || user.email === email),
+    'The MeTeam session does not match the verified fixture account');
+    const record = await readProbe(officeRequest,`${office}/api/admin/records/users/${encodeURIComponent(user.id)}`,
+      'Office cannot find the MeTeam fixture account. Check that both apps use the same staging database');
+    assert(record.entry?.id === user.id && record.entry.context === user.email,
+      'Office returned a different fixture account. Check that both apps use the same staging database');
+  }
+  const request = sessionPage.request;
+  const readiness = await Promise.all([main,office].map(origin=>readProbe(request,`${origin}/api/health/ready`,
+    'Fixture not ready: ' + origin)));
+  assert(readiness.every(item=>item.ok === true),'One or both applications are not ready');
+  const mail = await readProbe(request,`${mailbox}/ready`,'The private release mailbox is unavailable');
+  assert(mail.fixture === 'meteam-release-mailbox' && mail.lostAcknowledgement === true,
+    'The private release mailbox lacks the lost acknowledgement fixture');
+  if (staging) {
+    const feedback = await readProbe(request,`${office}/api/admin/feedback?page=1`,
+      'Office staging requires an administrator session in the selected browser');
+    assert(feedback.total === 0 && Array.isArray(feedback.items) && feedback.items.length === 0,
+      'The release smoke expects an empty staging feedback inbox');
+    if (staging.fixtureAccountId) await verifyAccountPair(request,request,{id:staging.fixtureAccountId});
+    if (staging.checkOnly) return {readiness:true,privateMailbox:true,officeAdmin:true,emptyFeedback:true,
+      ...(staging.fixtureAccountId && {pairedFixtureAccount:true}), writes:0};
+  }
   const nonce = Date.now().toString(36);
   const subject = `Release QA ${nonce}`;
   const password = `Release QA ${await sessionPage.evaluate(() => crypto.randomUUID())}`;
@@ -35,11 +69,6 @@ async (sessionPage, staging) => {
     screen.setDefaultTimeout(14000);
     screen.on('pageerror', error => errors.push(error.message));
   }
-  const assert = (condition, message) => { if (!condition) throw Error(message); };
-  const ready = async (screen, origin) => {
-    const response = await screen.request.get(origin + '/api/health/ready',{maxRedirects:0});
-    assert(response.status() === 200 && (await response.json()).ok === true, 'Fixture not ready: ' + origin);
-  };
   const settleNotice = async (screen, message) => {
     const dialog = screen.getByRole('alertdialog');
     await dialog.getByText(message, {exact:true}).waitFor();
@@ -862,7 +891,7 @@ async (sessionPage, staging) => {
     const recipient = panel.getByRole('combobox',{name:/ค้นหาสมาชิกทีม/});
     await panel.locator('[data-invite-candidates]').waitFor({state:'hidden'});
     await recipient.fill('Release QA owner');
-    const suggestion = panel.getByRole('option',{name:'Release QA owner',exact:true});
+    const suggestion = panel.getByRole('option',{name:/^Release QA owner(?:\s|$)/});
     await panel.getByText('พิมพ์อีเมลหรือชื่อผู้ใช้เพื่อเชิญ',{exact:true}).waitFor();
     assert(!await suggestion.count(), 'A team owner with helper access was suggested for the helper role');
     const role = panel.getByRole('button',{name:'บทบาท',exact:true});
@@ -874,8 +903,19 @@ async (sessionPage, staging) => {
     await recipient.click();
     await suggestion.waitFor();
     assert(await suggestion.locator('.avatar').count() === 1, 'The person suggestion had no avatar or initials');
+    const ownerHandle = `@qaowner${nonce}`;
+    await suggestion.getByText(ownerHandle,{exact:true}).waitFor();
     assert(await people.evaluate(dialog=>dialog.getBoundingClientRect().height <= window.innerHeight * 0.96 + 1),
       'Person suggestions exceeded the modal height limit');
+    await recipient.press('Tab');
+    assert(await people.evaluate(dialog => dialog.contains(document.activeElement)), 'Tab left the people dialog while suggestions were open');
+    await recipient.click();
+    await recipient.fill(ownerHandle);
+    await suggestion.waitFor();
+    await recipient.press('Enter');
+    assert(await panel.locator('input[name="recipientId"]').inputValue(), 'Enter did not select the single visible suggestion');
+    assert(await recipient.getAttribute('aria-expanded') === 'false', 'Selecting a person left the suggestions open');
+    await panel.locator('[data-person-selection]').filter({hasText:ownerHandle}).waitFor();
     await recipient.fill(email);
     const sent = member.waitForResponse(response=>response.url()===invitations && response.request().method()==='POST');
     await panel.getByRole('button',{name:'ส่งคำเชิญ',exact:true}).click();
@@ -966,21 +1006,12 @@ async (sessionPage, staging) => {
   }
 
   try {
-    await Promise.all([ready(page, main), ready(admin, office)]);
-    const mailReady = await page.request.get(`${mailbox}/ready`,{maxRedirects:0});
-    const mail = mailReady.ok() && await mailReady.json();
-    assert(mail?.fixture === 'meteam-release-mailbox' && mail.lostAcknowledgement === true,
-      'The private release mailbox is unavailable or lacks the lost acknowledgement fixture');
     await page.context().clearCookies();
     await page.setViewportSize(desktop);
     await admin.setViewportSize(desktop);
     await admin.goto(office);
     assert(new URL(admin.url()).origin === office, 'Office redirected away from the configured origin');
-    if (staging) {
-      const session = await admin.request.get(`${office}/api/admin/feedback?page=1`,{maxRedirects:0});
-      assert(session.ok() && session.headers()['content-type']?.startsWith('application/json'),
-        'Office staging requires an administrator session in the selected browser');
-    } else {
+    if (!staging) {
       await admin.getByRole('textbox',{name:'อีเมล',exact:true}).fill('release-admin@example.test');
       await admin.getByRole('textbox',{name:'รหัสผ่าน',exact:true}).fill('release-office-test-12345');
       await admin.getByRole('button',{name:'เข้าสู่ระบบ',exact:true}).click();
@@ -1006,7 +1037,8 @@ async (sessionPage, staging) => {
     await failure.getByRole('button',{name:'ลองอีกครั้ง',exact:true}).click();
     await feedbackPanel.getByText('ยังไม่มีข้อเสนอแนะ',{exact:true}).waitFor();
 
-    await register(page, 'owner');
+    const ownerEmail = await register(page, 'owner');
+    await verifyAccountPair(page.request,admin.request,{email:ownerEmail});
     const teamName = `Release QA Team ${nonce}`;
     const teamReply = await page.request.post(main+'/api/workspaces',{headers:{Origin:main},data:{name:teamName,type:'group'}});
     assert(teamReply.status() === 201, 'Could not create isolated team');
@@ -1062,8 +1094,13 @@ async (sessionPage, staging) => {
     await settleNotice(member,'สร้างงานย่อยแล้ว');
     await parent.getByRole('button',{name:new RegExp(childTitle)}).waitFor();
     const savedProject = await member.request.get(`${main}/api/state?view=summary&projectId=${projectId}`);
-    assert(savedProject.ok() && (await savedProject.json()).tasks.some(task=>task.id === childId && task.parentId === parentId),
+    const projectState = await savedProject.json();
+    assert(savedProject.ok() && projectState.tasks.some(task=>task.id === childId && task.parentId === parentId),
       'Subtask was not saved under the parent');
+    const accountHeader = 'x-meteam-expected-account';
+    const memberId = projectState.user.id;
+    assert(await parentReply.request().headerValue(accountHeader) === memberId && await childReply.request().headerValue(accountHeader) === memberId,
+      'Creating a task or subtask did not bind the request to the open account');
     await parent.getByRole('button',{name:'ปิดหน้าต่าง',exact:true}).click();
     const otherProjectId = await verifyBackgroundInbox(team,projectId,projectName,parentId,parentTitle,memberEmail);
     await member.goto(`${main}/workspace/projects/${projectId}`);
@@ -1079,7 +1116,9 @@ async (sessionPage, staging) => {
     await titleForm.getByRole('textbox',{name:'ชื่องาน',exact:true}).fill(renamed);
     await priorityForm.getByRole('button',{name:'ความสำคัญ',exact:true}).click();
     await member.getByRole('option',{name:'สูง',exact:true}).click();
+    const priorityWrite = member.waitForRequest(request => request.method() === 'PATCH' && request.url() === `${main}/api/tasks/${parentId}`);
     await priorityForm.getByRole('button',{name:'บันทึก',exact:true}).click();
+    assert(await (await priorityWrite).headerValue(accountHeader) === memberId, 'The task field edit lost the open account');
     await memberTask.getByText('บันทึกความสำคัญแล้ว',{exact:true}).waitFor();
     await titleForm.getByRole('button',{name:'บันทึก',exact:true}).click();
     await ownerTask.getByRole('heading',{name:renamed,exact:true}).waitFor();
@@ -1189,7 +1228,7 @@ async (sessionPage, staging) => {
     await page.goto(main+'/workspace/projects/'+projectId);
     await page.getByRole('heading',{name:projectName,exact:true}).waitFor();
     assert(!errors.length,errors.join('\n'));
-    return {smtpVerifiedAccounts:3,joinedTeam:true,createdProject:true,subtaskSaved:true,boardNavigation:true,backgroundInboxIndependent:true,sharedProjectsScoped:true,sharedOverviewScoped:true,differentFieldsPreserved:true,sameFieldDraftPreserved:true,
+    return {smtpVerifiedAccounts:3,pairedFixtureAccount:true,joinedTeam:true,createdProject:true,subtaskSaved:true,taskWritesBoundToAccount:true,boardNavigation:true,backgroundInboxIndependent:true,sharedProjectsScoped:true,sharedOverviewScoped:true,differentFieldsPreserved:true,sameFieldDraftPreserved:true,
       profileConflictsReviewed:true,profileBoardReturn:true,memberProfilesDeferred:true,advisorApprovedWithoutTeamMembership:true,advisorPermissionsChecked:true,
       staleGuestRemovalRejected:true,guestRevokedAfterReview:true,
       invitationRecoveredAfterReload:true,duplicateEmailPrevented:true,

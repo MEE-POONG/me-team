@@ -1,6 +1,7 @@
 import { workspaceRoutePath } from '../shared/routes';
-import { readCollaborationId } from '../shared/collaboration';
-import { api, contentSkeleton, createRequestId, esc, icon, setButtonLoading } from './ui';
+import { projectAssistRoleConflictCode, readCollaborationId } from '../shared/collaboration';
+import { expectedAccountConflictCode } from '../shared/request-account';
+import { apiForAccount, contentSkeleton, createRequestId, esc, icon, setButtonLoading } from './ui';
 import type { AppState, Person, Task } from './types';
 import { bindPersonPicker, personPicker } from './person-picker';
 import type { CollaborationAction as InvitationAction, CollaborationDelivery as Delivery, CollaborationEmailFeedback, CollaborationEntry,
@@ -18,6 +19,8 @@ type Target = {
   senderId: string; scopeType: Scope; scopeId: string; title: string; roles: Role[]; section?: 'guests';
   sourceProjectId?: string; canShareRead?: boolean; openRead?: () => void; onChange?: () => void;
   teamPeople?: () => Person[]; loadTeamCandidates?: () => Promise<ProjectInvitationCandidates>; emailAvailable?: () => Promise<boolean>;
+  onAssistRoleConflict?: () => void;
+  onAccountChanged?: () => void;
 };
 type InvitationDraft = { identifier: string; recipientId: string; role: Role; delivery: Delivery; includeDescendants: boolean };
 type PendingInvitation = { requestId: string; draft: InvitationDraft; startedAt: number };
@@ -162,6 +165,7 @@ function dialogFor(title: string) {
 
 export function mountCollaborationForm(body: HTMLElement, target: Target) {
   const { scopeType, scopeId, sourceProjectId, roles } = target;
+  const request = apiForAccount(target.senderId);
   const key = pendingInvitationPrefix + target.senderId + ':' + JSON.stringify([scopeType, scopeId, sourceProjectId, target.section]);
   let pending = readPendingInvitation(key, roles);
   body.innerHTML = `<p class="share-task-title collaboration-trail">${esc(target.title)}</p>
@@ -194,6 +198,7 @@ export function mountCollaborationForm(body: HTMLElement, target: Target) {
   const candidatesHost = form.querySelector<HTMLElement>('[data-invite-candidates]');
   let candidates: ProjectInvitationCandidates | undefined;
   let candidateVersion = 0;
+  let selectionRequired = false;
   function draftFromForm(): InvitationDraft {
     return {identifier:identifierInput.value.trim(), recipientId:recipientInput?.value ?? '',
       role:roleInput.value as Role, delivery:deliveryInput.value as Delivery, includeDescendants:Boolean(descendantsInput?.checked)};
@@ -208,6 +213,10 @@ export function mountCollaborationForm(body: HTMLElement, target: Target) {
     result.textContent = 'คำเชิญครั้งก่อนยังรอตรวจผล กดส่งอีกครั้งเพื่อใช้คำขอเดิม';
   }
   function editedDraft() {
+    if (selectionRequired) {
+      selectionRequired = false;
+      error.textContent = '';
+    }
     if (pending && JSON.stringify(pending.draft) !== JSON.stringify(draftFromForm())) {
       result.textContent = '';
       error.textContent = '';
@@ -218,7 +227,11 @@ export function mountCollaborationForm(body: HTMLElement, target: Target) {
   function applyCandidates() {
     if (!candidates) return;
     const allowed = new Set(candidates[roleInput.value as Role]);
-    const people = target.teamPeople?.().filter(person=>allowed.has(person.id)) ?? [];
+    const identity = new Map(candidates.people?.map(person => [person.id, person]));
+    const people = target.teamPeople?.().filter(person => allowed.has(person.id)).map(person => {
+      const details = identity.get(person.id);
+      return {...person, username:details?.username, emailHint:details?.emailHint};
+    }) ?? [];
     const replaying = pending && JSON.stringify(pending.draft) === JSON.stringify(draftFromForm());
     if (search?.setPeople(people,replaying)) result.textContent = 'เลือกสมาชิกคนนี้สำหรับบทบาทนี้ไม่ได้ กรุณาเลือกสมาชิกอีกครั้ง';
   }
@@ -236,8 +249,12 @@ export function mountCollaborationForm(body: HTMLElement, target: Target) {
       candidatesHost.hidden = true;
       candidatesHost.replaceChildren();
       applyCandidates();
-    } catch {
+    } catch (failure) {
       if (!form.isConnected || version !== candidateVersion) return;
+      if ((failure.status === 401 || failure.code === expectedAccountConflictCode) && target.onAccountChanged) {
+        target.onAccountChanged();
+        return;
+      }
       candidatesHost.hidden = false;
       candidatesHost.innerHTML = '<p class="form-help" role="status">โหลดรายชื่อสมาชิกที่เชิญได้ไม่สำเร็จ</p><button type="button" class="secondary">โหลดรายชื่ออีกครั้ง</button>';
       candidatesHost.querySelector('button').onclick = () => void reloadCandidates();
@@ -250,6 +267,16 @@ export function mountCollaborationForm(body: HTMLElement, target: Target) {
     const draft = draftFromForm();
     const {identifier, recipientId, role, delivery, includeDescendants} = draft;
     if (!identifier) return identifierInput.focus();
+    if (search && !recipientId && !identifier.includes('@')) {
+      const query = identifier.normalize().toLocaleLowerCase('th');
+      if (target.teamPeople?.().some(person => person.name.trim().normalize().toLocaleLowerCase('th').includes(query))) {
+        selectionRequired = true;
+        result.textContent = '';
+        error.textContent = 'เลือกสมาชิกจากผลค้นหา หรือระบุ @ชื่อผู้ใช้หรืออีเมลเต็ม';
+        identifierInput.focus();
+        return;
+      }
+    }
     const signature = JSON.stringify(draft);
     if (!pending || JSON.stringify(pending.draft) !== signature) {
       pending = {draft, requestId: createRequestId(), startedAt: Date.now()};
@@ -266,14 +293,21 @@ export function mountCollaborationForm(body: HTMLElement, target: Target) {
     setButtonLoading(submit, true);
     let saved: DeliveryResult;
     try {
-      saved = await api<DeliveryResult>(collaborationEndpoint, 'POST', fields);
+      saved = await request<DeliveryResult>(collaborationEndpoint, 'POST', fields);
       clearPendingInvitation(key, requestId);
       pending = undefined;
     } catch (failure) {
-      if (failure.status && failure.status < 500) {
+      if (failure.status === 401 || failure.code === expectedAccountConflictCode) {
+        error.textContent = failure.message;
+        if (form.isConnected) target.onAccountChanged?.();
+      } else if (failure.status && failure.status !== 408 && failure.status < 500) {
         clearPendingInvitation(key, requestId);
         pending = undefined;
         error.textContent = failure.message;
+        if (form.isConnected && failure.code === projectAssistRoleConflictCode) {
+          void reloadCandidates();
+          target.onAssistRoleConflict?.();
+        }
       } else {
         error.textContent = 'ยังยืนยันผลการส่งคำเชิญไม่ได้ กดส่งอีกครั้งเพื่อตรวจคำขอเดิม';
       }
@@ -308,7 +342,7 @@ export function mountCollaborationForm(body: HTMLElement, target: Target) {
     } else if (saved.id) target.onChange?.();
   });
   body.querySelector('[data-open-view-share]')?.addEventListener('click', () => target.openRead?.());
-  const availability = target.emailAvailable ?? (() => api<CollaborationQueue>(collaborationEndpoint).then(queue => queue.emailAvailable));
+  const availability = target.emailAvailable ?? (() => request<CollaborationQueue>(collaborationEndpoint).then(queue => queue.emailAvailable));
   void availability().then(enabled => {
     form.querySelector<HTMLOptionElement>('option[value="email"]').disabled = !enabled;
   }).catch(() => {});
@@ -319,14 +353,18 @@ export function mountCollaborationForm(body: HTMLElement, target: Target) {
 export function openCollaborationInvite(target: Target) {
   const { scopeType, sourceProjectId } = target;
   const { dialog, close, body } = dialogFor(scopeType === 'team' ? (sourceProjectId ? 'ขอเชิญเข้าทีม' : 'เชิญเข้าทีม') : 'เชิญร่วมงาน');
-  mountCollaborationForm(body, { ...target, openRead: target.openRead && (() => { close(); target.openRead?.(); }) });
+  mountCollaborationForm(body, { ...target,
+    openRead: target.openRead && (() => { close(); target.openRead?.(); }),
+    onAccountChanged: target.onAccountChanged && (() => { close(); target.onAccountChanged(); }),
+  });
   body.querySelector<HTMLElement>('[name="identifier"]')?.setAttribute('autofocus', '');
   document.body.append(dialog);
   dialog.showModal();
   return close;
 }
 
-export function confirmInvitationAction(invite: CollaborationEntry, action: InvitationAction, draftReason = ''): Promise<string | null> {
+export function confirmInvitationAction(invite: CollaborationEntry, action: InvitationAction, draftReason = '', signal?:AbortSignal): Promise<string | null> {
+  if (signal?.aborted) return Promise.resolve(null);
   const mayDuplicateEmail = action === 'resend' && invite.deliveryUnconfirmed;
   if (!confirmsAction.has(action) && !mayDuplicateEmail) return Promise.resolve('');
   const { dialog, close, body } = dialogFor(actionLabel[action]);
@@ -337,7 +375,12 @@ export function confirmInvitationAction(invite: CollaborationEntry, action: Invi
     <div class="form-footer"><button class="secondary" type="button" data-cancel${reason ? '' : ' autofocus'}>กลับ</button><button class="primary" type="submit">${actionLabel[action]}</button></div></form>`;
   if (reason) body.querySelector<HTMLTextAreaElement>('textarea').value = draftReason;
   return new Promise(resolve => {
-    dialog.addEventListener('close', () => resolve(null), { once: true });
+    const abort = () => { resolve(null); close(); };
+    signal?.addEventListener('abort',abort,{once:true});
+    dialog.addEventListener('close', () => {
+      signal?.removeEventListener('abort',abort);
+      resolve(null);
+    }, { once: true });
     body.querySelector('[data-cancel]').addEventListener('click', close);
     body.querySelector('form').addEventListener('submit', event => {
       event.preventDefault();

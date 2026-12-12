@@ -78,7 +78,7 @@ export function checkTaskFieldExpectation(
     throw new ApiError(400, 'ข้อมูลสำหรับตรวจการแก้ไขไม่ถูกต้อง');
   }
   const inputs = field === 'description' ? ['description', 'descriptionHtml'] : [field];
-  if (Object.keys(input).some(key => !['version', 'expectedField', ...inputs].includes(key))) {
+  if (Object.keys(input).some(key => !['version', 'expectedField', 'expectedDraftScope', ...inputs].includes(key))) {
     throw new ApiError(400, 'บันทึกข้อมูลที่ตรวจการแก้ไขได้ครั้งละช่อง');
   }
   if ((input.version as number) > task.version) checkVersion(task, input.version);

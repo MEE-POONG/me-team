@@ -1,17 +1,12 @@
 import { entityImageSrc, imageEditor } from './entity-image';
 import { planFields } from './plan-fields';
 import type { AppState, Task } from './types';
+import type { TaskStructureDraft, TaskStructureField } from './task-drafts';
 import { assigneeChoices, esc, icon, priorityLabel } from './ui';
 import { planSummary, workflowNames, type Workflow } from '../shared/workflow';
 
 export type TaskDetailField = 'title' | 'startDate' | 'dueDate' | 'priority' | 'blocked' | 'parentId'
   | 'assigneeIds' | 'projectId' | 'workflow' | 'cover';
-
-type TaskStructureField = 'assigneeIds' | 'workflow' | 'projectId' | 'parentId';
-
-export function isTaskStructureField(field: string): field is TaskStructureField {
-  return field === 'assigneeIds' || field === 'workflow' || field === 'projectId' || field === 'parentId';
-}
 
 export const taskDetailLabels: Record<TaskDetailField, string> = {
   title: 'ชื่องาน',
@@ -136,11 +131,35 @@ export function taskDetailFieldChange(field: TaskDetailField, task: Task, formDa
   }
 }
 
-export function reviewTaskStructureField(field: TaskStructureField, holder: HTMLElement, before: Task, latest: Task,
-  state: AppState, draft: FormData): {current: string; notice?: string} {
+export function taskStructureDraft(field: TaskStructureField, task: Task, data: FormData): TaskStructureDraft | undefined {
+  switch (field) {
+    case 'assigneeIds': return {field,baseline:[...task.assigneeIds].sort(),selected:data.getAll('assigneeId').map(String).sort()};
+    case 'workflow': {
+      const workflow = data.get(field);
+      if (typeof workflow === 'string' && Object.hasOwn(workflowNames,workflow)) {
+        return {field,workflow:workflow as Workflow,requiresTest:data.get('requiresTest') === 'true'};
+      }
+      return;
+    }
+    case 'projectId': {
+      const destination = data.get(field);
+      if (typeof destination === 'string') return {field,destination:destination || null};
+      return;
+    }
+    case 'parentId': {
+      const destination = data.get(field);
+      if (typeof destination === 'string' && destination) return {field,destination};
+      return;
+    }
+  }
+}
+
+export function reviewTaskStructureField(holder: HTMLElement, latest: Task, state: AppState,
+  draft: TaskStructureDraft): {current: string; notice?: string} {
+  const {field} = draft;
   if (field === 'assigneeIds') {
-    const baseline = new Set(before.assigneeIds);
-    const requested = new Set(draft.getAll('assigneeId').map(String));
+    const baseline = new Set(draft.baseline);
+    const requested = new Set(draft.selected);
     const names = new Map(state.people.map(person => [person.id, person.name]));
     const available = new Set(eligibleTaskPeople(state,latest.workspaceId,latest.projectId,latest.workAccessRootId).map(person => person.id));
     const additions = [...requested].filter(id => !baseline.has(id));
@@ -150,15 +169,13 @@ export function reviewTaskStructureField(field: TaskStructureField, holder: HTML
     return {current, notice: selected.some(id => !available.has(id)) ? 'บางคนในรายการที่เลือกไว้ใช้ไม่ได้แล้ว กรุณาตรวจรายชื่อก่อนบันทึก' : undefined};
   }
   if (field === 'workflow') {
-    const requested = String(draft.get(field));
-    const workflow = Object.hasOwn(workflowNames,requested) ? requested as Workflow : latest.workflow;
-    holder.innerHTML = planFields(workflow,draft.get('requiresTest') === 'true');
+    holder.innerHTML = planFields(draft.workflow,draft.requiresTest);
     return {current: `${workflowNames[latest.workflow]} · ${planSummary(latest.workflow,latest.requiresTest)}`};
   }
 
   holder.innerHTML = taskDetailFieldInput(field,latest,state);
   const select = holder.querySelector<HTMLSelectElement>('select');
-  const requested = String(draft.get(field) ?? '');
+  const requested = draft.destination ?? '';
   const current = field === 'parentId' ? state.tasks.find(item => item.id === latest.parentId)?.title ?? 'งานหลักปัจจุบัน'
     : state.projects.find(item => item.id === latest.projectId)?.name ?? (latest.projectId ? 'โปรเจกต์ปัจจุบัน' : 'ไม่ได้ระบุ');
   if (field === 'parentId' && requested === latest.parentId) {

@@ -1,3 +1,4 @@
+import { expectedAccountHeader } from '../shared/request-account';
 import { paths } from './icons';
 import type { Person, Task } from './types';
 
@@ -122,13 +123,24 @@ export function createRequestId() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), byte=>byte.toString(16).padStart(2,'0')).join('');
 }
 
-export async function api<T = any>(path: string, method = 'GET', data?: unknown): Promise<T> {
+async function sendApi<T>(path: string, method: string, data?: unknown, accountId?: string): Promise<T> {
   const multipart = data instanceof FormData;
+  const headers: Record<string,string> = {};
+  if (data !== undefined && !multipart) headers['Content-Type'] = 'application/json';
+  if (accountId) headers[expectedAccountHeader] = accountId;
   const response = await fetch(path, {
-    method, credentials:'same-origin', headers: data === undefined || multipart ? {} : {'Content-Type':'application/json'},
+    method, credentials:'same-origin', headers,
     body: multipart ? data : JSON.stringify(data),
   });
   return apiJson<T>(response);
+}
+
+export function api<T = any>(path: string, method = 'GET', data?: unknown): Promise<T> {
+  return sendApi<T>(path,method,data);
+}
+
+export function apiForAccount(accountId:string): typeof api {
+  return <T = any>(path: string, method = 'GET', data?: unknown) => sendApi<T>(path,method,data,accountId);
 }
 
 export async function apiJson<T>(response: Response): Promise<T> {

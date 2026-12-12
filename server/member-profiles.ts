@@ -1,4 +1,4 @@
-import type { ProfileDetail, ProfileDisplay } from '../shared/profile.ts';
+import { profileDetailValue, type ProfileDetail, type ProfileDisplay } from '../shared/profile.ts';
 import { imageUrlFor } from './image-url.ts';
 import { rows, type Store } from './mongo.ts';
 import { ApiError } from './task-validation.ts';
@@ -20,7 +20,7 @@ export function visibleMemberProfile({bio,profileDisplay,profileDetails,...perso
     ...person,
     ...(bio && profileDisplay?.showBio !== false ? {bio} : {}),
     ...(profileDisplay?.showPhoto === false ? {hideProfilePhoto:true} : {}),
-    ...(profileDetails?.length ? {profileDetails:profileDetails.filter(detail=>detail.visible)} : {}),
+    ...(profileDetails?.length ? {profileDetails:profileDetails.filter(detail=>detail.visible).map(profileDetailValue)} : {}),
   };
 }
 

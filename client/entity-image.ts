@@ -15,7 +15,7 @@ export function checkImage(file: File): string {
 export function imageEditor(label: string, currentUrl = '') {
   const existing = /^\/api\/(?:(?:users|workspaces|projects|tasks)\/[\w-]+\/image(?:\?v=[\w-]+)?|theme\/image\/[\da-f-]{36})$/.test(currentUrl);
   return `<fieldset class="entity-image-editor"><legend>${esc(label)}</legend>
-    ${existing ? `<figure class="image-choice"><figcaption>รูปปัจจุบัน</figcaption><img class="entity-image-preview" src="${esc(currentUrl)}" alt="${esc(label)}ปัจจุบัน"></figure>` : ''}
+    ${existing ? `<figure class="image-choice" data-image-current><figcaption>รูปปัจจุบัน</figcaption><img class="entity-image-preview" src="${esc(currentUrl)}" alt="${esc(label)}ปัจจุบัน"></figure>` : ''}
     <figure class="image-choice" data-image-preview hidden><figcaption>ตัวอย่างรูปที่เลือก</figcaption><img class="entity-image-preview" alt="ตัวอย่าง${esc(label)}"></figure>
     <div class="entity-file-field">
       <label class="field"><span>${existing ? 'เลือกรูปใหม่' : 'เลือกรูป'}</span><span class="entity-file-picker">
@@ -98,19 +98,30 @@ export async function validateImageSelection(container: ParentNode) {
   }
 }
 
-export async function saveEntityImage(kind: ImageEntity, id: string, container: ParentNode) {
+export async function saveEntityImage(kind: ImageEntity, id: string, container: ParentNode,
+  {expectedPhoto,expectedWorkspaceId,request = api,isCurrent}: {expectedPhoto?: string; expectedWorkspaceId?:string; request?: typeof api; isCurrent?:()=>boolean} = {}) {
   await validateImageSelection(container);
+  if (isCurrent && !isCurrent()) return false;
   const picker = container.querySelector<HTMLInputElement>('[data-image-file]');
   const remove = container.querySelector<HTMLInputElement>('[data-image-remove]');
   const file = picker?.files?.[0];
+  const query = new URLSearchParams();
+  if (expectedPhoto !== undefined) query.set('expectedPhoto',expectedPhoto);
+  if (expectedWorkspaceId !== undefined) query.set('expectedWorkspaceId',expectedWorkspaceId);
+  const path = imagePath(kind, id) + (query.size ? `?${query}` : '');
   if (file) {
     const data = new FormData();
     data.set('image', file);
-    await api(imagePath(kind, id), 'PUT', data);
-    picker.value = '';
-    picker.dispatchEvent(new Event('change', {bubbles: true}));
+    await request(path, 'PUT', data);
+    if (!isCurrent || isCurrent()) {
+      picker.value = '';
+      picker.dispatchEvent(new Event('change', {bubbles: true}));
+    }
+    return true;
   } else if (remove?.checked) {
-    await api(imagePath(kind, id), 'DELETE');
-    remove.checked = false;
+    await request(path, 'DELETE');
+    if (!isCurrent || isCurrent()) remove.checked = false;
+    return true;
   }
+  return false;
 }

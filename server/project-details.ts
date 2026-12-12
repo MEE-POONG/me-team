@@ -1,5 +1,14 @@
 import { normalizeProjectRepositoryUrls, projectDescriptionLimit, projectDetailFields, projectDetailsConflictCode, projectRepositoryLimit, sameProjectDetail, type ProjectDetails } from '../shared/project-details.ts';
-import { ApiError, stringField } from './task-validation.ts';
+import { ApiError, idField, stringField } from './task-validation.ts';
+
+export function checkProjectWorkspace(workspaceId:string,expected:unknown) {
+  if (expected !== undefined && idField(expected) !== workspaceId) {
+    throw new ApiError(409,'พื้นที่ของโปรเจกต์เปลี่ยนแล้ว กรุณาเปิดโปรเจกต์ล่าสุดก่อนบันทึก','project_scope_changed');
+  }
+}
+
+export const projectSettingsChanged = () =>
+  new ApiError(409,'มีคนแก้ข้อมูลช่องเดียวกันแล้ว ระบบยังเก็บค่าที่คุณกรอกไว้',projectDetailsConflictCode);
 
 function repositoryUrls(values: unknown) {
   if (!Array.isArray(values) || values.length > projectRepositoryLimit) {
@@ -25,7 +34,7 @@ export function checkedProjectDetailChanges(current: ProjectDetails, changes: Pa
   const previous = expected as Partial<ProjectDetails> | undefined;
   const changed = projectDetailFields.filter(field => changes[field] !== undefined && !sameProjectDetail(changes[field], current[field]));
   if (changed.some(field => previous?.[field] !== undefined && !sameProjectDetail(previous[field], current[field]))) {
-    throw new ApiError(409, 'มีคนแก้ข้อมูลช่องเดียวกันแล้ว ระบบยังเก็บค่าที่คุณกรอกไว้', projectDetailsConflictCode);
+    throw projectSettingsChanged();
   }
   return {
     before: Object.fromEntries(changed.map(field => [field, current[field]])),

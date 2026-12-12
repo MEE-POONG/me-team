@@ -1,9 +1,10 @@
 import { workContributionRevision, type WorkContribution } from '../shared/work-access';
 import type { Person } from './types';
 import { bindPersonPicker, personPicker } from './person-picker';
-import { api, esc, setButtonLoading } from './ui';
+import { type api, esc, setButtonLoading } from './ui';
 
 type Context = {
+  request:typeof api;
   people:Person[];
   changed:(items:WorkContribution[],version:number)=>Promise<void>;
   refresh:()=>Promise<WorkContribution[]|undefined>;
@@ -136,7 +137,7 @@ export function drawWorkContributions(host:HTMLElement, taskId:string, items:Wor
     setButtonLoading(button,true);
     showState();
     try {
-      const result = await api<{workContributions:WorkContribution[];version:number}>(`/api/tasks/${encodeURIComponent(taskId)}/contributors`,'PATCH',{
+      const result = await context.request<{workContributions:WorkContribution[];version:number}>(`/api/tasks/${encodeURIComponent(taskId)}/contributors`,'PATCH',{
         action:button.value,userId:draft.userId,responsibility:draft.responsibility,expectedContribution:draft.expected,
       });
       editor.draft = undefined;

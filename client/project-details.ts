@@ -15,11 +15,15 @@ function repositoryInput(value: FormDataEntryValue | null) {
   return String(value ?? '').split(/\r?\n/).map(line => line.trim()).filter(Boolean);
 }
 
-export function readProjectDetails(data: FormData): ProjectDetails {
-  const input = repositoryInput(data.get('repositoryUrls'));
+export function projectRepositoryValues(text:FormDataEntryValue | null) {
+  const input = repositoryInput(text);
   const validated = normalizeProjectRepositoryUrls(input);
+  return 'urls' in validated ? validated.urls : input;
+}
+
+export function readProjectDetails(data: FormData): ProjectDetails {
   return {name: String(data.get('name') ?? '').trim(), description: String(data.get('description') ?? '').trim(),
-    repositoryUrls: 'urls' in validated ? validated.urls : input};
+    repositoryUrls: projectRepositoryValues(data.get('repositoryUrls'))};
 }
 
 export function validateProjectRepositories(form: HTMLFormElement, data: FormData) {

@@ -1,6 +1,6 @@
-import { api, avatar, createRequestId, creationDestination, esc, icon, contentSkeleton, loadingPopup, priorityLabel, setLoadingNotice, updateAssigneeCount, waitingNotice } from './ui';
+import { api, apiForAccount, avatar, createRequestId, creationDestination, esc, icon, contentSkeleton, loadingPopup, priorityLabel, setLoadingNotice, updateAssigneeCount, waitingNotice } from './ui';
 import { bindImagePreviews, dialogPreviewUrl, checkImage, entityImageSrc, imageEditor, imageTypes, saveEntityImage, validateImageSelection } from './entity-image';
-import { statusLabel, workflowNames, workflowSteps } from '../shared/workflow';
+import { planSummary, statusLabel, workflowNames, workflowSteps } from '../shared/workflow';
 import { handlePlanFieldChange, planFields, updatePlanFields } from './plan-fields';
 import { confirmAction } from './notice';
 import type { createDescriptionEditor } from './description-editor';
@@ -13,12 +13,15 @@ import { attachmentSelectionError } from '../shared/attachments';
 import { attachmentDraftList, attachmentList, fileUploadForm, type ListedAttachment } from './task-attachments';
 import { creationRequest } from './creation-request';
 import { openAttachmentPreview, type AttachmentPreviewCache } from './attachment-preview';
-import { canEditTaskDetailField, eligibleTaskPeople, isTaskStructureField, reviewTaskStructureField, taskAssigneeOptions,
-  taskDetailFieldChange, taskDetailFieldInput, taskDetailLabels, taskParentChoices, taskPriorityOptions, type TaskDetailField } from './task-detail-fields';
+import { canEditTaskDetailField, eligibleTaskPeople, reviewTaskStructureField, taskAssigneeOptions,
+  taskDetailFieldChange, taskDetailFieldInput, taskDetailLabels, taskParentChoices, taskPriorityOptions, taskStructureDraft, type TaskDetailField } from './task-detail-fields';
 import { drawWorkContributions, type WorkContributionEditor } from './work-contributions';
 import { workResponsibilityLabel, type WorkContribution, type WorkContributionAudit } from '../shared/work-access';
 import { isInlineTaskField, taskFieldConflictCode, taskFieldValue, type TaskFieldExpectation } from '../shared/task-inline-edit';
 import { checklistChangedCode, checklistStateLabel, type ChecklistHistoryChange, type ChecklistItem } from '../shared/task-checklist';
+import { canRetryChecklistAdd, isTaskStructureField, taskDraftStore, taskStructureFields, type PendingChecklistAdd, type PendingTaskComment, type TaskInlineDraft,
+  type TaskStructureDraft } from './task-drafts';
+import { expectedAccountConflictCode } from '../shared/request-account';
 
 type TaskDefaults = Partial<Pick<Task, 'workspaceId' | 'projectId' | 'parentId' | 'title' | 'priority' | 'assigneeIds' | 'startDate' | 'dueDate'>> & {
   folderId?:string; activity?: { tab:'comments' | 'history'; id:string };
@@ -30,7 +33,7 @@ type TaskComment = { id: string, authorId?: string, authorName: string, body: st
 type FieldChange = {field: string, before: string | boolean, after: string | boolean, beforeHtml?: string, afterHtml?: string, canUndo: boolean};
 type HistoryEvent = {id: string, authorName: string, body: string, createdAt: string, changes?: FieldChange[], reviewFeedback?: Feedback,
   contribution?: WorkContributionAudit, checklistChange?: ChecklistHistoryChange};
-type TaskDetail = {comments: TaskComment[], history: HistoryEvent[], reviewFeedback?: Feedback, checklist?: ChecklistItem[], attachments?: ListedAttachment[], description?: string, descriptionHtml?: string | null, descriptionRevision?: string, version?: number; workContributions?:WorkContribution[]};
+type TaskDetail = {comments: TaskComment[], history: HistoryEvent[], reviewFeedback?: Feedback, checklist?: ChecklistItem[], attachments?: ListedAttachment[], description?: string, descriptionHtml?: string | null, descriptionRevision?: string, version?: number; workContributions?:WorkContribution[]; accountId?:string; draftScope?:string};
 type ChecklistChange = {action:'add';title:string} | {action:'toggle';itemId:string;done:boolean}
   | {action:'remove';itemId:string;expectedDone:boolean};
 
@@ -176,6 +179,8 @@ function feedbackBlock(feedback?: Feedback) {
 }
 
 export function openTask(ctx: TaskContext, id: string | null = null, initial: TaskDefaults = {}) {
+  const accountId = ctx.getState().user.id;
+  const request = apiForAccount(accountId);
   activeDialog?.close();
   const dialog = document.createElement('dialog');
   dialog.className = 'td-dialog';
@@ -195,31 +200,38 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   let replyId = null;
   let commentDraft = '';
   let commentDraftHtml = '';
-  let pendingComment: {signature:string; attachments:(File | null)[]; requestId:string} | undefined;
+  let pendingComment: PendingTaskComment | undefined;
+  let commentHadFiles = false;
+  let commentStatus = '';
+  let commentHydrated = false;
+  let drafts: ReturnType<typeof taskDraftStore> | undefined;
+  let draftScope: string | undefined;
   bindImagePreviews(dialog);
   const commentPreview = dialogPreviewUrl(dialog);
   let selectedImage: File | null = null;
   let commentFiles: File[] = [];
   let taskFileDraft: File[] = [];
-  const submitTaskCreation = creationRequest('งาน').send;
+  const submitTaskCreation = creationRequest('งาน', request).send;
   let descriptionEditor: ReturnType<typeof createDescriptionEditor> | undefined;
   let inlineEdit: { field: InlineField; version: number; state: 'editing' | 'conflict' | 'saved' | 'blocked';
-    expectedField?: TaskFieldExpectation; reviewed?: boolean; notice?: string } | undefined;
+    expectedField?: TaskFieldExpectation; reviewed?: boolean; restored?: TaskInlineDraft; structure?:TaskStructureDraft;
+    notice?: string } | undefined;
   let commentEditor: ReturnType<typeof createDescriptionEditor> | undefined;
   let retryEditor: HTMLFieldSetElement | null = null;
   let busy = false;
   let loadEpoch = 0;
   let loadError = '';
   let checklistDraft = '';
+  let checklistHydrated = false;
+  let checklistStatus = '';
+  let pendingChecklistAdd:PendingChecklistAdd | undefined;
   let checklistHistoryDirty = false;
-  const pendingChecklistAdds = new Map<string,string>();
   let authorizedId = null;
   let closeShares: (() => void) | undefined;
   let closePreview: (() => void) | undefined;
   let rosterKey = '';
   let contributionEditor:WorkContributionEditor = {};
   const previewCache: AttachmentPreviewCache = {};
-  const accountId = ctx.getState().user?.id;
   const originalWorkspaceId = initial.workspaceId || ctx.getWorkspaceId();
   const protectedId = () => mode === 'create' ? defaults.parentId : taskId;
   const creatingInProject = () => mode === 'create' && Boolean(defaults.projectId);
@@ -262,6 +274,12 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       return;
     }
     if (!entry?.canShare && !entry?.canInvite) closeShares?.();
+    const moved = entry && task && (entry.workspaceId !== task.workspaceId || entry.projectId !== task.projectId ||
+      entry.parentId !== task.parentId || entry.workAccessRootId !== task.workAccessRootId || entry.shared !== task.shared);
+    if (mode === 'detail' && moved && inlineEdit?.state !== 'saved' && (inlineEdit || hasCommentDraft() || hasChecklistDraft())) {
+      closeForAccessChange('ขอบเขตของงานเปลี่ยนแล้ว กรุณาเปิดงานอีกครั้ง');
+      return;
+    }
     if (mode === 'create') updateSaveDestination(state);
     if (inlineEdit && entry && entry.workspaceId === task.workspaceId && entry.shared === task.shared
       && (entry.workAccessRootId === task.workAccessRootId || inlineEdit.field === 'parentId' && inlineEdit.state === 'saved')
@@ -269,7 +287,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       && (entry.projectId === task.projectId || inlineEdit.field === 'projectId')) {
       const field = inlineEdit.field;
       if (field === 'description' ? entry.canEdit !== false || entry.canEditAsAdvisor : canEditTaskDetailField(field,entry)
-        || field === 'workflow' && entry.canEdit !== false && (entry.creatorId === accountId || state.workspaces.some(workspace=>workspace.id === entry.workspaceId && workspace.role === 'owner'))) return;
+        || field === 'workflow' && canInspectWorkflowDraft(entry,state)) return;
       render();
       return;
     }
@@ -336,7 +354,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   function setBusy(value: boolean, label = 'กำลังบันทึกข้อมูล…') {
     busy = value;
     descriptionEditor?.setEditable(!value);
-    commentEditor?.setEditable(!value);
+    commentEditor?.setEditable(!value && !pendingComment);
     dialog.toggleAttribute('data-saving', value);
     dialog.querySelector('.td-scroll')?.setAttribute('aria-busy', String(value));
     setLoadingNotice(dialog, value ? label : '');
@@ -354,22 +372,20 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   function resetDetail(nextId: string, nextTab = 'comments') {
     if (taskId !== nextId) {
       previewCache.current = undefined;
-      checklistDraft = '';
-      pendingChecklistAdds.clear();
+      resetChecklistDraft();
+      checklistHydrated = false;
       contributionEditor = {};
+      drafts = undefined;
+      draftScope = undefined;
+      commentHydrated = false;
+      clearCommentState();
     }
     taskId = nextId;
     mode = 'detail';
     tab = nextTab;
     details = null;
     checklistHistoryDirty = false;
-    commentDraft = '';
-    commentDraftHtml = '';
-    pendingComment = undefined;
-    selectedImage = null;
-    commentFiles = [];
     taskFileDraft = [];
-    replyId = null;
     initialActivityId = undefined;
     authorizedId = null;
     loadError = '';
@@ -384,10 +400,30 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const opening = authorizedId !== target;
     if (opening && loadError) { loadError = ''; render(); }
     try {
-      const result = await api(`/api/tasks/${encodeURIComponent(target)}`);
+      const result = await api<TaskDetail>(`/api/tasks/${encodeURIComponent(target)}?includeDraftContext=1`);
       if (!current() || epoch !== loadEpoch) return;
+      if ((result.accountId && result.accountId !== accountId) || ctx.getState()?.user.id !== accountId) {
+        closeForAccessChange('บัญชีที่เปิดงานเปลี่ยนแล้ว กรุณาเปิดงานอีกครั้ง');
+        return false;
+      }
+      if (draftScope && !result.draftScope) {
+        if (reportError) ctx.notify('ตรวจขอบเขตงานล่าสุดไม่ได้ ข้อมูลที่แก้ไว้ยังอยู่');
+        return false;
+      }
+      if (mode === 'detail' && draftScope && result.draftScope !== draftScope && inlineEdit?.state !== 'saved' && (inlineEdit || hasCommentDraft() || hasChecklistDraft())) {
+        closeForAccessChange('ขอบเขตของงานเปลี่ยนแล้ว กรุณาเปิดงานอีกครั้ง');
+        return false;
+      }
       authorizedId = target;
       details = result;
+      if (mode === 'detail' && result.draftScope !== draftScope) {
+        clearCommentState();
+        commentHydrated = false;
+        resetChecklistDraft();
+        checklistHydrated = false;
+        draftScope = result.draftScope;
+        drafts = draftScope ? taskDraftStore(accountId, target, draftScope) : undefined;
+      }
       checklistHistoryDirty = false;
       loadError = '';
     } catch (error) {
@@ -398,7 +434,12 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       ctx.notify(loadError);
     }
     if (opening) render();
-    else if (mode === 'detail') { renderActivity(); renderChecklist(); renderTaskAttachments(); renderWorkContributions(); }
+    else if (mode === 'detail') {
+      hydrateCommentDraft();
+      hydrateChecklistDraft();
+      refreshInlineDraftControls();
+      renderActivity(); renderChecklist(); renderTaskAttachments(); renderWorkContributions();
+    }
     if (!loadError && initialActivityId) {
       const item = $(`[data-task-activity="${CSS.escape(initialActivityId)}"]`);
       initialActivityId = undefined;
@@ -473,20 +514,108 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   function checklistBody() {
     const items = details?.checklist ?? [];
     const editable = task.canEdit !== false;
+    const canSubmit = !pendingChecklistAdd || canRetryChecklistAdd(pendingChecklistAdd);
     return `<div class="td-section-head"><h3 id="td-checklist-title">เช็กลิสต์ <small aria-live="polite">${items.filter(item=>item.done).length}/${items.length}</small></h3></div>
       ${items.length ? `<ul class="td-checklist-items">${items.map(item=>`<li>
         <label><input type="checkbox" data-checklist-item="${esc(item.id)}"${item.done?' checked':''}${editable?'':' disabled'}><span>${esc(item.title)}</span></label>
         ${editable ? `<button type="button" class="td-icon-btn" data-act="remove-checklist" data-id="${esc(item.id)}" data-expected-done="${item.done}" aria-label="ลบรายการ ${esc(item.title)}">${icon('trash-2',15)}</button>` : ''}
       </li>`).join('')}</ul>` : editable ? '' : '<p class="td-empty-mini">ยังไม่มีรายการ</p>'}
       ${editable ? `<form class="td-checklist-form" data-form="checklist">
-        <input name="checklistTitle" aria-label="ชื่อรายการเช็กลิสต์" placeholder="เพิ่มรายการเช็กลิสต์" value="${esc(checklistDraft)}" maxlength="200" required>
-        <button type="submit" class="td-btn td-btn-secondary">${icon('plus',16)} เพิ่ม</button>
+        <input name="checklistTitle" aria-label="ชื่อรายการเช็กลิสต์" aria-describedby="td-checklist-draft-status" placeholder="เพิ่มรายการเช็กลิสต์" value="${esc(checklistDraft)}" maxlength="200" required${pendingChecklistAdd ? ' readonly' : ''}>
+        <button type="submit" class="td-btn td-btn-secondary" aria-describedby="td-checklist-draft-status"${canSubmit ? '' : ' disabled'}>${pendingChecklistAdd ? 'ลองเพิ่มอีกครั้ง' : `${icon('plus',16)} เพิ่ม`}</button>
       </form>` : ''}`;
   }
 
+  function checklistDraftActions() {
+    return pendingChecklistAdd && task.canEdit !== false
+      ? `${action('check-checklist-draft','ตรวจผลการเพิ่ม',null,'td-btn-secondary','aria-describedby="td-checklist-draft-status"')}
+        ${action('discard-checklist-draft','ล้างร่าง',null,'td-btn-plain')}` : '';
+  }
+
+  function updateChecklistStatus() {
+    const status = $('#td-checklist-draft-status');
+    if (status) status.textContent = task.canEdit !== false ? checklistStatus : '';
+  }
+
   function renderChecklist() {
-    const section = $('.td-checklist');
-    if (section) section.innerHTML = checklistBody();
+    const body = $('[data-checklist-body]');
+    if (!body) return;
+    body.innerHTML = checklistBody();
+    $('[data-checklist-draft-actions]').innerHTML = checklistDraftActions();
+    updateChecklistStatus();
+  }
+
+  function hasChecklistDraft() {
+    return Boolean(checklistDraft || pendingChecklistAdd);
+  }
+
+  function resetChecklistDraft(status = '') {
+    checklistDraft = '';
+    pendingChecklistAdd = undefined;
+    checklistStatus = status;
+  }
+
+  function hydrateChecklistDraft() {
+    if (checklistHydrated || !drafts || !task?.parentId || task.canEdit === false) return;
+    checklistHydrated = true;
+    const saved = drafts.readChecklist();
+    if (!saved) return;
+    checklistDraft = saved.text;
+    pendingChecklistAdd = saved.pending;
+    checklistStatus = pendingChecklistAdd ? 'คืนร่างเช็กลิสต์ที่ยังรอตรวจผลการเพิ่มแล้ว' : 'คืนร่างเช็กลิสต์แล้ว';
+  }
+
+  function writeChecklistDraft() {
+    drafts?.writeChecklist(hasChecklistDraft() ? {text:checklistDraft,pending:pendingChecklistAdd} : undefined);
+  }
+
+  function clearChecklistAttempt(store:typeof drafts, attempt:PendingChecklistAdd) {
+    if (store?.readChecklist()?.pending?.requestId === attempt.requestId) store.writeChecklist();
+  }
+
+  function checklistAccessChanged(error) {
+    if (error.code === 'task_draft_scope_changed') {
+      closeForAccessChange('ขอบเขตของงานเปลี่ยนแล้ว กรุณาเปิดงานอีกครั้ง');
+      return true;
+    }
+    if (error.code === expectedAccountConflictCode) {
+      closeForAccessChange('บัญชีที่เปิดงานเปลี่ยนแล้ว กรุณาเปิดงานอีกครั้ง');
+      return true;
+    }
+    return accessDenied(error);
+  }
+
+  async function checkChecklistDraft() {
+    const attempt = pendingChecklistAdd;
+    if (!attempt || task.canEdit === false) return;
+    const store = drafts;
+    const query = draftScope ? `?expectedDraftScope=${encodeURIComponent(draftScope)}` : '';
+    setBusy(true,'กำลังตรวจผลการเพิ่มเช็กลิสต์…');
+    try {
+      const result = await api<{accountId:string;saved:boolean;present?:boolean}>(`${endpoint()}/checklist-submissions/${attempt.requestId}${query}`);
+      if (result.accountId !== accountId) {
+        if (current()) closeForAccessChange('บัญชีที่เปิดงานเปลี่ยนแล้ว กรุณาเปิดงานอีกครั้ง');
+        return;
+      }
+      if (result.saved) clearChecklistAttempt(store,attempt);
+      if (!current() || pendingChecklistAdd !== attempt) return;
+      if (!result.saved) {
+        checklistStatus = canRetryChecklistAdd(attempt) ? 'ยังยืนยันผลจากคำขอนี้ไม่ได้ กดลองเพิ่มอีกครั้งเพื่อใช้คำขอเดิม'
+          : 'พ้นเวลาที่ส่งคำขอเดิมซ้ำได้แล้ว กรุณาตรวจเช็กลิสต์และประวัติ';
+        return;
+      }
+      resetChecklistDraft(result.present === false ? 'ตรวจพบว่าเคยเพิ่มรายการนี้แล้ว แต่รายการถูกนำออกภายหลัง'
+        : 'ตรวจพบว่าเพิ่มรายการเช็กลิสต์แล้ว');
+      const loaded = await loadDetail(false);
+      const refreshed = loaded && await ctx.refresh().then(()=>true,()=>false);
+      if (current() && !refreshed) checklistStatus += ' · โหลดรายการล่าสุดไม่ได้';
+    } catch (error) {
+      if (!current() || checklistAccessChanged(error)) return;
+      checklistStatus = error.message || 'ตรวจผลการเพิ่มไม่ได้ กรุณาลองอีกครั้ง';
+    } finally {
+      setBusy(false);
+      if (current()) { renderChecklist(); ($('[data-act="check-checklist-draft"]') ?? $('[name="checklistTitle"]'))?.focus({preventScroll:true}); }
+    }
   }
 
   function taskAttachmentsBody() {
@@ -507,7 +636,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     if (busy || !canUploadFiles()) return;
     setBusy(true, 'กำลังแนบไฟล์ในงาน…');
     try {
-      await api(`${endpoint()}/files`, 'POST', fileUploadForm(files));
+      await request(`${endpoint()}/files`, 'POST', fileUploadForm(files));
       if (current()) {
         await loadDetail();
         ctx.notify('แนบไฟล์ในงานแล้ว');
@@ -525,7 +654,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     if (!confirmed || !current() || busy || mode !== 'detail') return;
     setBusy(true, 'กำลังลบไฟล์แนบ…');
     try {
-      await api(`${endpoint()}/files/${encodeURIComponent(file.id)}`, 'DELETE');
+      await request(`${endpoint()}/files/${encodeURIComponent(file.id)}`, 'DELETE');
       if (current()) await loadDetail();
     } catch (error) { handleError(error); }
     finally { setBusy(false); }
@@ -533,35 +662,47 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
 
   async function saveChecklist(change: ChecklistChange) {
     if (busy || !details || task.canEdit === false) return;
-    const adding = change.action === 'add';
-    let payload: ChecklistChange & {requestId?:string} = change;
-    if (adding) {
-      const requestId = pendingChecklistAdds.get(change.title) ?? createRequestId();
-      pendingChecklistAdds.set(change.title,requestId);
-      payload = {...change,requestId};
+    const firstAttempt = change.action === 'add' && !pendingChecklistAdd;
+    if (change.action === 'add' && !pendingChecklistAdd) {
+      pendingChecklistAdd = {title:change.title,requestId:createRequestId(),startedAt:Date.now()};
+      checklistDraft = change.title;
+      writeChecklistDraft();
     }
+    const attempt = change.action === 'add' ? pendingChecklistAdd : undefined;
+    if (attempt && !canRetryChecklistAdd(attempt)) {
+      checklistStatus = 'พ้นเวลาที่ส่งคำขอเดิมซ้ำได้แล้ว กรุณาตรวจเช็กลิสต์และประวัติ';
+      renderChecklist();
+      $('[data-act="check-checklist-draft"]')?.focus({preventScroll:true});
+      return;
+    }
+    const store = drafts;
+    const payload = {...change,...(attempt ? {title:attempt.title,requestId:attempt.requestId} : {}),
+      ...(draftScope ? {expectedDraftScope:draftScope} : {})};
     setBusy(true, 'กำลังบันทึกเช็กลิสต์…');
     try {
-      const {checklist} = await api<{checklist:ChecklistItem[]}>(`${endpoint()}/checklist`,'PATCH',payload);
+      const {checklist} = await request<{checklist:ChecklistItem[]}>(`${endpoint()}/checklist`,'PATCH',payload);
+      if (attempt) clearChecklistAttempt(store,attempt);
       if (!current()) return;
       ++loadEpoch;
       details.checklist = checklist;
       checklistHistoryDirty = true;
-      if (adding) {
-        pendingChecklistAdds.delete(change.title);
-        if (checklistDraft.trim() === change.title) checklistDraft = '';
-      }
+      if (attempt && pendingChecklistAdd === attempt) resetChecklistDraft(firstAttempt ? 'เพิ่มรายการเช็กลิสต์แล้ว' : 'ตรวจคำขอเพิ่มเช็กลิสต์แล้ว');
       try { await ctx.refresh(); }
       catch { ctx.notify('บันทึกเช็กลิสต์แล้ว แต่โหลดความคืบหน้าล่าสุดบนการ์ดไม่ได้'); }
       await refreshChecklistHistory();
     } catch (error) {
-      if (!current()) return;
-      if (adding) {
-        if (!error.status || error.status >= 500) {
-          ctx.notify('ยังตรวจผลการเพิ่มเช็กลิสต์ไม่ได้ กดเพิ่มอีกครั้งเพื่อตรวจคำขอเดิม');
+      if (!current() || checklistAccessChanged(error)) return;
+      if (attempt && pendingChecklistAdd === attempt) {
+        if (!error.status || [408,429].includes(error.status) || error.status >= 500) {
+          checklistStatus = 'ยังตรวจผลการเพิ่มเช็กลิสต์ไม่ได้ ลองตรวจผลหรือเพิ่มอีกครั้งด้วยคำขอเดิม';
           return;
         }
-        pendingChecklistAdds.delete(change.title);
+        if (firstAttempt) {
+          pendingChecklistAdd = undefined;
+          writeChecklistDraft();
+        }
+        checklistStatus = error.message || 'เพิ่มรายการเช็กลิสต์ไม่ได้';
+        return;
       }
       const changed = error.code === checklistChangedCode;
       const refreshed = changed && await loadDetail(false);
@@ -571,7 +712,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       if (current()) {
         renderChecklist();
         const target = change.action !== 'add' && $<HTMLInputElement>(`[data-checklist-item="${CSS.escape(change.itemId)}"]`);
-        (target || $('[name="checklistTitle"]'))?.focus({preventScroll:true});
+        (target || $('[data-act="check-checklist-draft"]') || $('[name="checklistTitle"]'))?.focus({preventScroll:true});
       }
     }
   }
@@ -598,8 +739,8 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     </section>`;
   }
 
-  function taskFieldSlot(field: TaskDetailField, value: string) {
-    const editable = canEditTaskDetailField(field, task as Task);
+  function taskFieldSlot(field: TaskDetailField, value: string, hasChoices = true) {
+    const editable = hasChoices && canEditTaskDetailField(field, task as Task);
     const trigger = editable ? `<button type="button" class="td-icon-btn td-inline-trigger" data-act="edit-task-field" data-field="${field}" aria-label="แก้ไข${taskDetailLabels[field]}" title="แก้ไข${taskDetailLabels[field]}">${icon('pencil', 14)}</button>` : '';
     return `<div class="td-inline-field${editable ? ' td-inline-editable' : ''}" data-task-field="${field}">
       ${field === 'title' ? `<h2 id="td-title" tabindex="-1" data-task-field-value>${value}</h2>` : `<div data-task-field-value>${value}</div>`}${trigger}</div>`;
@@ -612,10 +753,12 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const assignees = state.people.filter(person => assigneeIds.has(person.id));
     const compact = Boolean(task.parentId);
     const editable = task.canEdit !== false;
+    const hasParentChoices = Boolean(parent) && taskParentChoices(task as Task,state).length > 0;
     const badges = `${compact ? '' : statusChip(task.status)}${task.shared ? `<span class="td-access-note">${icon(task.canEdit ? 'pencil' : 'eye', 14)}${task.canEdit ? 'แก้ไขได้' : 'ดูได้'}</span>` : ''}`;
     const meta = [
       !task.shared && (!compact || project) ? property('โปรเจกต์', taskFieldSlot('projectId', project ? esc(project.name) : 'ไม่ได้ระบุ')) : '',
-      parent && taskParentChoices(task as Task,state).length ? property('งานหลัก', taskFieldSlot('parentId',esc(parent.title))) : '',
+      hasParentChoices || task.parentId && drafts?.readStructure('parentId')
+        ? property('งานหลัก', taskFieldSlot('parentId',esc(parent?.title ?? 'งานหลักปัจจุบัน'),hasParentChoices)) : '',
       editable || !compact || task.startDate ? property('วันที่เริ่ม', taskFieldSlot('startDate', dueDate(task.startDate))) : '',
       editable || !compact || task.dueDate ? property('กำหนดส่ง', taskFieldSlot('dueDate', dueDate(task.dueDate))) : '',
       editable || !compact || task.priority !== 'normal' ? property('ความสำคัญ', taskFieldSlot('priority', esc(priorityLabel[task.priority]))) : '',
@@ -642,7 +785,11 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       <section class="td-section" data-task-cover>${taskCover()}</section>
       <p class="td-description-status" data-task-field-status role="status"></p>
       ${subtasks(state)}
-      ${compact ? `<section class="td-section td-checklist" aria-labelledby="td-checklist-title">${checklistBody()}</section>` : ''}
+      ${compact ? `<section class="td-section td-checklist" aria-labelledby="td-checklist-title">
+        <div data-checklist-body>${checklistBody()}</div>
+        <p id="td-checklist-draft-status" class="td-description-status" role="status">${task.canEdit !== false ? esc(checklistStatus) : ''}</p>
+        <div class="td-attach-actions" data-checklist-draft-actions>${checklistDraftActions()}</div>
+      </section>` : ''}
       ${compact && task.workAccessRootId ? '<section class="td-section" data-work-contributions aria-labelledby="work-contribution-title"></section>' : ''}
       <section class="td-section td-activity"><div class="td-tabbar" aria-label="กิจกรรมของงาน">${['comments', 'history'].map(item => `<button type="button" data-act="tab" data-tab="${item}" aria-pressed="${tab === item}">${icon(item === 'comments' ? 'message-square' : 'history', 16)}${item === 'comments' ? 'ความคิดเห็น' : 'ประวัติ'}</button>`).join('')}</div><div class="td-activity-panel"></div></section>`;
   }
@@ -656,6 +803,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const contributionTask = taskId;
     const stillEditing = () => current() && contributionTask === taskId;
     drawWorkContributions(host,taskId,details?.workContributions ?? [],contributionEditor,{
+      request,
       people:eligibleTaskPeople(state,entry.workspaceId,entry.projectId,entry.workAccessRootId),
       changed:async (items,version)=>{
         if (!stillEditing()) return;
@@ -701,6 +849,88 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     commentEditor = undefined;
   }
 
+  function clearCommentState() {
+    commentDraft = '';
+    commentDraftHtml = '';
+    commentStatus = '';
+    commentHadFiles = false;
+    pendingComment = undefined;
+    selectedImage = null;
+    commentFiles = [];
+    replyId = null;
+  }
+
+  function hasCommentDraft() {
+    return Boolean(commentDraft.trim() || commentDraftHtml && commentDraftHtml !== '<p></p>' || replyId || commentHadFiles || pendingComment);
+  }
+
+  function hydrateCommentDraft() {
+    if (commentHydrated || !drafts || task?.canEdit === false) return;
+    commentHydrated = true;
+    const saved = drafts.readComment();
+    if (!saved) return;
+    commentDraft = saved.text;
+    commentDraftHtml = saved.html ?? '';
+    replyId = saved.replyId ?? null;
+    commentHadFiles = Boolean(saved.hadFiles);
+    pendingComment = saved.pending;
+    commentStatus = pendingComment ? 'คืนร่างความคิดเห็นที่ยังรอตรวจผลการส่ง' : 'คืนร่างความคิดเห็นแล้ว';
+  }
+
+  function updateCommentDraftControls() {
+    const status = $('[data-comment-draft-status]');
+    if (!status) return;
+    const missingFiles = commentHadFiles && !selectedImage && !commentFiles.length;
+    status.textContent = [commentStatus, missingFiles ? 'เลือกไฟล์แนบใหม่ก่อนส่ง' : ''].filter(Boolean).join(' · ');
+    status.hidden = !status.textContent;
+    $('[data-comment-draft-actions]').hidden = !hasCommentDraft();
+    $('[data-act="check-comment-draft"]').hidden = !pendingComment;
+    $('[data-act="comment-text-only"]').hidden = !missingFiles || Boolean(pendingComment);
+    $('[data-act="discard-comment-draft"]').hidden = !hasCommentDraft();
+    const plainEditor = $<HTMLTextAreaElement>('textarea[name="body"]');
+    if (plainEditor) plainEditor.readOnly = Boolean(pendingComment);
+  }
+
+  function writeCommentDraft() {
+    drafts?.writeComment(hasCommentDraft() ? {
+      text:pendingComment?.body ?? commentDraft,
+      html:pendingComment ? pendingComment.bodyHtml : commentDraftHtml || undefined,
+      replyId:pendingComment ? pendingComment.parentId ?? undefined : replyId ?? undefined,
+      hadFiles:commentHadFiles, pending:pendingComment,
+    } : undefined);
+    updateCommentDraftControls();
+  }
+
+  function selectCommentFiles(value: boolean) {
+    commentHadFiles = value;
+    renderCommentFileDraft();
+    writeCommentDraft();
+  }
+
+  async function checkCommentDraft() {
+    const attempt = pendingComment;
+    if (!attempt) return;
+    setBusy(true, 'กำลังตรวจผลการส่งความคิดเห็น…');
+    try {
+      const {saved} = await api<{saved:boolean}>(`${endpoint()}/comment-submissions/${attempt.requestId}`);
+      if (!current() || pendingComment !== attempt) return;
+      if (saved) {
+        clearCommentState();
+        drafts?.writeComment();
+        commentStatus = 'ตรวจพบว่าส่งความคิดเห็นแล้ว';
+        renderActivity();
+        await loadDetail(false);
+      } else {
+        commentStatus = 'ยังไม่พบความคิดเห็นจากคำขอนี้ กดส่งอีกครั้งเพื่อใช้คำขอเดิม';
+        updateCommentDraftControls();
+      }
+    } catch (failure) {
+      if (!current() || accessDenied(failure)) return;
+      commentStatus = failure.message || 'ตรวจผลความคิดเห็นไม่ได้ กรุณาลองอีกครั้ง';
+      updateCommentDraftControls();
+    } finally { setBusy(false); }
+  }
+
   async function mountCommentEditor(focus: boolean) {
     const root = $('[data-comment-editor]');
     if (!root) return;
@@ -717,9 +947,14 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
             state.people.filter(person=>state.workspaces.find(workspace=>workspace.id === task.workspaceId)?.memberIds.includes(person.id));
           return people.filter(person=>person.id !== state.user.id);
         },
-        onUpdate({html, text}) { commentDraftHtml = html; commentDraft = text; },
+        onUpdate({html, text}) {
+          if (busy || pendingComment) return;
+          commentDraftHtml = html;
+          commentDraft = text;
+          writeCommentDraft();
+        },
       });
-      if (busy) commentEditor.setEditable(false);
+      if (busy || pendingComment) commentEditor.setEditable(false);
       else if (focus) commentEditor.focus();
     } catch {
       if (!current() || !root.isConnected) return;
@@ -730,6 +965,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         root.removeAttribute('aria-busy');
         submit.disabled = busy;
         if (busy) submit.dataset.pending = 'true';
+        updateCommentDraftControls();
       }
     }
   }
@@ -750,9 +986,15 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const target = details.comments.find(comment => comment.id === replyId);
     panel.innerHTML = `<div class="td-comments">${details.comments.length ? threadHtml(details.comments, taskId,ctx.getState().people,task.canEdit !== false) : '<p class="td-empty-mini">ยังไม่มีความคิดเห็น</p>'}</div>
       ${task.canEdit === false ? '' : `<form class="td-compose" data-form="comment">
-        ${target ? `<div class="td-reply-to">ตอบกลับ ${esc(target.authorName)} ${action('cancel-reply', 'ยกเลิก', '', 'td-btn-plain')}</div>` : ''}
+        ${replyId ? `<div class="td-reply-to">${target ? `ตอบกลับ ${esc(target.authorName)}` : 'ความคิดเห็นที่ตอบกลับไม่อยู่แล้ว'} ${action('cancel-reply', 'ยกเลิกการตอบกลับ', '', 'td-btn-plain')}</div>` : ''}
         <span class="td-sr" id="td-comment-label">ความคิดเห็น</span>
         <div class="td-description-editor td-comment-editor" data-comment-editor aria-busy="true">${contentSkeleton('กำลังเตรียมตัวแก้ไขความคิดเห็น…', 'form')}</div>
+        <p class="form-help" data-comment-draft-status role="status" hidden></p>
+        <div class="td-attach-actions" data-comment-draft-actions hidden>
+          ${action('check-comment-draft','ตรวจผลการส่ง',null,'td-btn-secondary','hidden')}
+          ${action('comment-text-only','ใช้ร่างโดยไม่แนบไฟล์',null,'td-btn-secondary','hidden')}
+          ${action('discard-comment-draft','ล้างร่างความคิดเห็น',null,'td-btn-plain','hidden')}
+        </div>
         <div class="td-compose-actions">
           <div class="td-attach-actions">
             ${action('attach-image', 'แนบรูป', 'plus', 'td-btn-secondary', 'aria-describedby="td-image-help"')}
@@ -760,13 +1002,14 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
             ${canUploadFiles() ? `${action('attach-comment-files', 'แนบไฟล์', 'folder-open', 'td-btn-secondary', 'aria-label="แนบไฟล์ในความคิดเห็น" aria-describedby="td-image-help"')}
               <input name="comment-files" type="file" multiple hidden>` : ''}
           </div>
-          <button type="submit" class="td-btn td-btn-primary" disabled>${icon('send', 14)} <span>ส่งความคิดเห็น</span></button>
+          <button type="submit" class="td-btn td-btn-primary" disabled>${icon('send', 14)} <span>${pendingComment ? 'ลองส่งอีกครั้ง' : 'ส่งความคิดเห็น'}</span></button>
         </div>
         <small id="td-image-help">${canUploadFiles() ? 'แนบได้สูงสุด 10 ไฟล์ รวมกันไม่เกิน 20 MB · ' : 'รูปไม่เกิน 20 MB · '}รูป JPG, PNG, GIF หรือ WebP เปิดได้ด้วยลิงก์รูป</small>
         <div class="td-image-selection" aria-live="polite"></div>
         <div data-comment-file-draft aria-live="polite"></div>
       </form>`}`;
     renderCommentFileDraft();
+    updateCommentDraftControls();
     void mountCommentEditor(focusComment);
   }
 
@@ -819,10 +1062,87 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     descriptionEditor = undefined;
   }
 
+  const inlineLabel = (field: InlineField) => field === 'description' ? 'รายละเอียด' : taskDetailLabels[field];
+  const editableField = (field: InlineField) => field === 'description'
+    ? task.canEdit !== false || task.canEditAsAdvisor : canEditTaskDetailField(field, task as Task);
+
+  function canInspectWorkflowDraft(entry: DraftTask, state: AppState) {
+    return !entry.shared && !entry.parentId && entry.canEdit !== false && (entry.creatorId === accountId
+      || state.workspaces.some(workspace=>workspace.id === entry.workspaceId && workspace.role === 'owner'));
+  }
+
+  function refreshInlineDraftControls() {
+    const host = $<HTMLElement>('[data-inline-drafts]');
+    if (!host) return;
+    const fields = !inlineEdit && drafts ? [
+      ...drafts.readInline().map(item=>item.field).filter(editableField),
+      ...taskStructureFields.filter(field=>drafts.readStructure(field)
+        && (editableField(field) || field === 'workflow' && canInspectWorkflowDraft(task,ctx.getState()))),
+    ] : [];
+    host.hidden = !fields.length;
+    host.innerHTML = fields.map(field => action('resume-inline-draft', `เปิดฉบับร่าง · ${inlineLabel(field)}`, null, 'td-btn-secondary', `data-field="${field}"`)).join('');
+  }
+
+  function rememberInlineValue(value: string | boolean, html?: string) {
+    const draft = inlineEdit;
+    if (!draft?.expectedField || !isInlineTaskField(draft.field) || draft.state === 'saved') return;
+    const {field,version,expectedField} = draft;
+    const normalized = field === 'title' && typeof value === 'string' ? value.trim() : value;
+    if (field !== 'description' && normalized === expectedField.value) drafts?.writeInline(field);
+    else drafts?.writeInline(field,{field,version,expectedField,value,html});
+  }
+
+  function restoreInlineField(form: HTMLFormElement) {
+    if (!inlineEdit) return;
+    const saved = drafts?.readInline().find(item => item.field === inlineEdit.field);
+    if (!saved || !inlineEdit.expectedField) return;
+    const {field} = saved;
+    const changed = saved.expectedField.value !== inlineEdit.expectedField.value;
+    inlineEdit = {...inlineEdit, version:saved.version, expectedField:saved.expectedField, restored:saved,
+      state:changed ? 'conflict' : 'editing'};
+    if (field !== 'description') {
+      const input = form.elements.namedItem(field) as HTMLInputElement | HTMLSelectElement;
+      if (input instanceof HTMLInputElement && input.type === 'checkbox') input.checked = Boolean(saved.value);
+      else if (input) input.value = String(saved.value);
+    }
+    form.querySelector('[data-description-error]').textContent = changed
+      ? 'คืนฉบับร่างแล้ว · งานช่องนี้เปลี่ยนไป กรุณาดูค่าล่าสุดก่อนบันทึก' : 'คืนฉบับร่างที่ยังไม่ได้บันทึกแล้ว';
+    if (changed) {
+      const submit = form.querySelector<HTMLButtonElement>('[type="submit"]');
+      submit.formNoValidate = true;
+      submit.textContent = 'ดูค่าล่าสุด';
+    }
+  }
+
+  function rememberStructureField(form: HTMLFormElement, data = new FormData(form)) {
+    const draft = inlineEdit;
+    if (!draft || !isTaskStructureField(draft.field) || draft.state === 'saved' || draft.state === 'blocked'
+      || form.querySelector<HTMLElement>('[data-inline-inputs]').inert) return;
+    const invalid = form.querySelector<HTMLSelectElement>('select:invalid');
+    if (invalid) return;
+    const field = draft.field;
+    draft.structure = taskStructureDraft(field,task as Task,data);
+    drafts?.writeStructure(field,Object.keys(taskDetailFieldChange(field,task as Task,data)).length ? draft.structure : undefined);
+  }
+
+  function showStructureReview(form: HTMLFormElement, latest: Task, saved: TaskStructureDraft) {
+    const holder = form.querySelector<HTMLElement>('[data-inline-inputs]');
+    const review = reviewTaskStructureField(holder,latest,ctx.getState(),saved);
+    if (saved.field === 'assigneeIds') updateAssigneeCount(holder);
+    const preview = form.querySelector<HTMLElement>('[data-conflict-preview]');
+    const draftPlan = saved.field === 'workflow' && !canEditTaskDetailField(saved.field,latest)
+      ? `<div><strong>ขั้นตอนในฉบับร่าง</strong></div><div>${esc(`${workflowNames[saved.workflow]} · ${planSummary(saved.workflow,saved.requiresTest)}`)}</div>` : '';
+    preview.innerHTML = `<div><strong>${taskDetailLabels[saved.field]}ล่าสุด</strong></div><div>${esc(review.current)}</div>${draftPlan}`;
+    preview.hidden = false;
+    return review.notice;
+  }
+
   async function mountDescriptionEditor(focus = false) {
     const root = $('[data-description-editor]');
     const submit = $<HTMLButtonElement>(focus ? '[data-form="description"] button[type="submit"]' : 'button[form="td-edit-form"]');
-    const { description, descriptionHtml } = task;
+    const saved = focus ? inlineEdit?.restored : undefined;
+    const description = saved ? String(saved.value) : task.description;
+    const descriptionHtml = saved ? saved.html : task.descriptionHtml;
     submit.disabled = true;
     try {
       const { createDescriptionEditor } = await import('./description-editor');
@@ -831,7 +1151,9 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       const onEscape = focus ? () => {
         if (current() && root.isConnected && !busy) finishInlineEdit();
       } : undefined;
-      descriptionEditor = createDescriptionEditor(root, content, { onEscape });
+      descriptionEditor = createDescriptionEditor(root, content, { onEscape,
+        ...(focus && {onUpdate({html,text}) { if (!busy) rememberInlineValue(text,html); }}),
+      });
     } catch {
       if (!current() || !root.isConnected) return;
       root.innerHTML = `<textarea name="description" aria-labelledby="td-description-label" maxlength="10000" rows="3" placeholder="เพิ่มรายละเอียดของงาน">${esc(description)}</textarea>`;
@@ -863,15 +1185,20 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       <div class="td-description-actions">${action('cancel-task-field', 'ยกเลิก', null, 'td-btn-secondary')}
         <button type="submit" class="td-btn td-btn-primary">บันทึกรายละเอียด</button></div>
     </form>`;
+    restoreInlineField(panel.querySelector('form'));
+    refreshInlineDraftControls();
     $<HTMLButtonElement>('[data-act="cancel-task-field"]').focus({ preventScroll: true });
     void mountDescriptionEditor(true);
   }
 
   function startInlineTaskField(field: TaskDetailField) {
-    if (busy || mode !== 'detail' || inlineEdit || !canEditTaskDetailField(field, task as Task)) return;
+    if (busy || mode !== 'detail' || inlineEdit) return;
+    const structure = isTaskStructureField(field) ? drafts?.readStructure(field) : undefined;
+    const editable = canEditTaskDetailField(field, task as Task);
+    if (!editable && !(structure && field === 'workflow' && canInspectWorkflowDraft(task,ctx.getState()))) return;
     const slot = $(`[data-task-field="${field}"]`);
     if (!slot) return;
-    inlineEdit = { field, version: task.version ?? base.version, state: 'editing',
+    inlineEdit = { field, version: base.version, state: structure ? (editable ? 'conflict' : 'blocked') : 'editing', structure,
       expectedField: isInlineTaskField(field) ? {field, value: taskFieldValue(field, task)} : undefined };
     $('[data-task-field-status]').textContent = '';
     slot.innerHTML = `${field === 'title' ? `<h2 class="skeleton-status" id="td-title">${esc(task.title)}</h2>` : ''}
@@ -882,14 +1209,35 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         <div class="td-description-actions">${action('cancel-task-field', 'ยกเลิก', null, 'td-btn-secondary')}
           <button type="submit" class="td-btn td-btn-primary">บันทึก</button></div>
       </form>`;
-    if (field === 'assigneeIds') updateAssigneeCount(slot);
-    slot.querySelector<HTMLElement>('input:not([type="hidden"]), select, textarea')?.focus({ preventScroll: true });
+    const form = slot.querySelector<HTMLFormElement>('form');
+    if (structure) {
+      const notice = showStructureReview(form,task as Task,structure);
+      form.querySelector<HTMLElement>('[data-inline-inputs]').inert = true;
+      const submit = form.querySelector<HTMLButtonElement>('[type="submit"]');
+      submit.disabled = !editable;
+      submit.formNoValidate = true;
+      submit.textContent = 'ดูค่าล่าสุด';
+      form.querySelector('[data-description-error]').textContent = editable
+        ? ['คืนฉบับร่างแล้ว กรุณาดูค่าล่าสุดก่อนบันทึก',notice].filter(Boolean).join(' · ')
+        : 'งานอยู่ในสถานะที่แก้ช่องนี้ไม่ได้แล้ว ร่างยังแสดงเพื่อให้ตรวจได้';
+      (editable ? submit : form.querySelector<HTMLButtonElement>('[data-act="cancel-task-field"]')).focus({preventScroll:true});
+    } else {
+      restoreInlineField(form);
+      slot.querySelector<HTMLElement>('input:not([type="hidden"]), select, textarea')?.focus({ preventScroll: true });
+    }
+    refreshInlineDraftControls();
+    if (field === 'assigneeIds' && !structure) updateAssigneeCount(slot);
   }
 
-  function finishInlineEdit(message = '') {
+  function finishInlineEdit(message = '', discardDraft = true) {
     const draft = inlineEdit;
     if (!draft) return;
+    if (discardDraft) {
+      if (isInlineTaskField(draft.field)) drafts?.writeInline(draft.field);
+      else if (isTaskStructureField(draft.field)) drafts?.writeStructure(draft.field);
+    }
     inlineEdit = undefined;
+    refreshInlineDraftControls();
     const state = ctx.getState();
     $('[data-task-overview]').innerHTML = taskOverview(state);
     if (draft.field === 'description') {
@@ -927,7 +1275,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     }
     feedback.textContent = '';
     const data = new FormData(form);
-    const before = task;
+    if (isTaskStructureField(field) && (draft.state === 'editing' || !draft.structure)) rememberStructureField(form,data);
     setBusy(true, draft.state === 'editing' ? `กำลังบันทึก${label}…` : 'กำลังโหลดข้อมูลล่าสุด…');
     try {
       if (draft.state === 'editing') {
@@ -936,9 +1284,10 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
           if (!file && !form.querySelector<HTMLInputElement>('[data-image-remove]')?.checked) {
             setBusy(false); finishInlineEdit(); return;
           }
-          await saveEntityImage('tasks', taskId, form);
+          await saveEntityImage('tasks', taskId, form, {request});
         } else {
-          const html = draft.reviewed ? descriptionEditor?.content().html : descriptionEditor?.changedHtml();
+          const html = descriptionEditor ? (draft.reviewed || draft.restored ? descriptionEditor.content().html : descriptionEditor.changedHtml())
+            : draft.restored?.html;
           const text = data.get('description');
           const description = typeof text === 'string' ? text.trim() : undefined;
           const change = field !== 'description' ? taskDetailFieldChange(field, task as Task, data)
@@ -947,7 +1296,17 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
           if (!Object.keys(change).length) { setBusy(false); finishInlineEdit(); return; }
           const path = field === 'parentId' ? endpoint() + '/parent'
             : task.canEdit === false && task.canEditAsAdvisor ? endpoint() + '/advisor-details' : endpoint();
-          await api(path, 'PATCH', { ...change, version: draft.version, expectedField: draft.expectedField });
+          const store = drafts;
+          const stored = store?.readInline().find(item => item.field === field);
+          const storedStructure = isTaskStructureField(field) ? store?.readStructure(field) : undefined;
+          await request(path, 'PATCH', { ...change, version: draft.version, expectedField: draft.expectedField,
+            ...((isInlineTaskField(field) || isTaskStructureField(field)) && draftScope ? {expectedDraftScope:draftScope} : {}) });
+          if (stored && isInlineTaskField(field) && JSON.stringify(store.readInline().find(item => item.field === field)) === JSON.stringify(stored)) {
+            store.writeInline(field);
+          }
+          if (storedStructure && isTaskStructureField(field) && JSON.stringify(store.readStructure(field)) === JSON.stringify(storedStructure)) {
+            store.writeStructure(field);
+          }
           const invites = field === 'assigneeIds' && !task.workAccessRootId && ctx.getState().workspaces.some(space => space.id === task.workspaceId && space.type === 'group')
             && (change.assigneeIds as string[])?.some(id => id !== accountId && !task.assigneeIds.includes(id));
           if (invites) {
@@ -972,13 +1331,13 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       task = { ...(latest ?? task),
         description: details.description ?? task.description, descriptionHtml: details.descriptionHtml };
       base = { ...task, version: Math.min(task.version, details.version ?? task.version) };
-      if (draft.state === 'conflict' && isTaskStructureField(field) && latest) {
+      if (draft.state === 'conflict' && isTaskStructureField(field)) {
+        if (!latest || !draft.structure) {
+          feedback.textContent = 'ตรวจข้อมูลล่าสุดไม่ได้ ข้อมูลที่แก้ไว้ยังอยู่';
+          return;
+        }
         const holder = form.querySelector<HTMLElement>('[data-inline-inputs]');
-        const review = reviewTaskStructureField(field,holder,before as Task,latest,ctx.getState(),data);
-        if (field === 'assigneeIds') updateAssigneeCount(holder);
-        const preview = form.querySelector<HTMLElement>('[data-conflict-preview]');
-        preview.innerHTML = `<div><strong>${label}ล่าสุด</strong></div><div>${esc(review.current)}</div>`;
-        preview.hidden = false;
+        const notice = showStructureReview(form,latest,draft.structure);
         if (!canEditTaskDetailField(field,latest)) {
           draft.state = 'blocked';
           holder.inert = true;
@@ -986,8 +1345,10 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
           return;
         }
         draft.state = 'editing';
-        draft.version = latest.version;
-        feedback.textContent = review.notice ?? 'ตรวจค่าที่บันทึกล่าสุดแล้วเลือกบันทึกค่าของคุณหรือยกเลิก';
+        draft.version = base.version;
+        holder.inert = false;
+        submit.formNoValidate = false;
+        feedback.textContent = notice ?? 'ตรวจค่าที่บันทึกล่าสุดแล้วเลือกบันทึกค่าของคุณหรือยกเลิก';
         submit.textContent = 'บันทึกค่าของฉัน';
         return;
       }
@@ -1003,6 +1364,9 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         draft.version = version;
         draft.state = 'editing';
         draft.reviewed = true;
+        submit.formNoValidate = false;
+        const prior = drafts?.readInline().find(item => item.field === field);
+        if (prior) drafts?.writeInline(prior.field,{...prior,expectedField:draft.expectedField,version});
         const preview = form.querySelector<HTMLElement>('[data-conflict-preview]');
         const current = expected.field === 'description' ? task.description ?? '' : value;
         const html = expected.field === 'description' ? task.descriptionHtml : undefined;
@@ -1019,18 +1383,23 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       }
       const message = draft.state === 'conflict' ? `${reloadLabel}แล้ว` : draft.notice ?? `บันทึก${label}แล้ว`;
       setBusy(false);
-      finishInlineEdit(refreshed ? message : `${message} แต่ยังโหลดรายการงานล่าสุดไม่ได้`);
+      finishInlineEdit(refreshed ? message : `${message} แต่ยังโหลดรายการงานล่าสุดไม่ได้`,draft.state !== 'saved');
     } catch (error) {
       if (!current() || !form.isConnected) return;
+      if (error.code === 'task_draft_scope_changed') { closeForAccessChange('ขอบเขตของงานเปลี่ยนแล้ว กรุณาเปิดงานอีกครั้ง'); return; }
       const destinationDenied = (field === 'projectId' || field === 'parentId') && [403,404].includes(error.status);
+      const selectionStale = (field === 'parentId' && error.code === 'task_parent_incompatible')
+        || (field === 'assigneeIds' && error.code === 'task_assignee_ineligible');
       // A move can fail because of its destination while the card itself is still readable.
       if (destinationDenied) {
         await loadDetail(false);
         if (!current() || !form.isConnected) return;
       } else if (accessDenied(error)) return;
-      if (error.status === 409 || destinationDenied) {
+      if (error.status === 409 || destinationDenied || selectionStale) {
         draft.state = 'conflict';
+        submit.formNoValidate = true;
         form.querySelector<HTMLElement>('[data-conflict-preview]').hidden = true;
+        if (selectionStale) form.querySelector<HTMLElement>('[data-inline-inputs]').inert = true;
         submit.textContent = reviewLabel;
         feedback.textContent = destinationDenied ? 'ย้ายไปปลายทางที่เลือกไม่ได้ กรุณาดูตัวเลือกล่าสุด'
           : isTaskStructureField(field) || error.code === taskFieldConflictCode ? error.message
@@ -1077,14 +1446,15 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     base = mode !== 'create' && Number.isSafeInteger(details?.version)
       ? { ...task, version: Math.min(task.version, details.version) } : task;
     const isDetail = mode === 'detail';
+    if (isDetail) hydrateChecklistDraft();
     dialog.dataset.mode = mode;
     dialog.toggleAttribute('data-subtask', Boolean(task.parentId));
     dialog.innerHTML = `<header class="td-top">${trail(state)}
       <div class="td-window-actions">${isDetail ? copyTaskLinkButton(task.id, 'data-act') : ''}<button type="button" class="td-icon-btn td-fullscreen-btn" data-act="fullscreen" aria-label="${fullscreenLabel()}" title="${fullscreenLabel()}">${fullscreenContent()}</button>
       <button type="button" class="td-icon-btn" data-act="close" aria-label="ปิดหน้าต่าง">${icon('x', 19)}</button></div></header>
-      <div class="td-scroll">${action('reload', 'โหลดข้อมูลล่าสุด', null, 'td-btn-secondary td-reload', 'hidden')}${isDetail ? detailBody(state) : createBody(state)}</div>
+      <div class="td-scroll">${action('reload', 'โหลดข้อมูลล่าสุด', null, 'td-btn-secondary td-reload', 'hidden')}${isDetail ? `<div class="td-attach-actions" data-inline-drafts hidden></div>${detailBody(state)}` : createBody(state)}</div>
       <footer class="td-footer">${isDetail ? `${task.canDelete === false ? '' : action('delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger-plain')}<div class="td-push"></div>${task.canManageWorkAccess ? action('work-access','สมาชิกงาน','users','td-btn-secondary') : ''}${task.canShare || task.canInvite ? action('share', task.canInvite ? 'เชิญร่วมงาน' : task.projectId ? 'แชร์โปรเจกต์' : 'แชร์งาน', 'user-plus', 'td-btn-secondary') : ''}` : `${creationDestination(saveDestination(state),'td-save-destination')}${action('cancel', 'ยกเลิก', '', 'td-btn-secondary')} <button type="submit" form="td-edit-form" class="td-btn td-btn-primary" aria-describedby="td-save-destination">${icon('plus', 16)} ${task.parentId ? 'สร้างงานย่อย' : 'สร้างงาน'}</button>`}</footer>`;
-    if (isDetail) { renderActivity(); renderWorkContributions(); }
+    if (isDetail) { hydrateCommentDraft(); refreshInlineDraftControls(); renderActivity(); renderWorkContributions(); }
     else {
       updateAssigneeCount(dialog);
       void mountDescriptionEditor();
@@ -1161,8 +1531,24 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   }, { once: true });
   dialog.addEventListener('input', event => {
     const input = event.target as HTMLInputElement | HTMLTextAreaElement;
-    if (input.name === 'body') { commentDraft = input.value; commentDraftHtml = ''; }
-    if (input.name === 'checklistTitle') checklistDraft = input.value;
+    if (input.name === 'body' && !pendingComment) {
+      commentDraft = input.value;
+      commentDraftHtml = '';
+      writeCommentDraft();
+    }
+    if (inlineEdit?.field === input.name && input.closest('form[data-form="task-field"],form[data-form="description"]')) {
+      if (input.name === 'description' && inlineEdit.restored?.html !== undefined && !descriptionEditor) {
+        inlineEdit.restored = {...inlineEdit.restored,html:undefined};
+        ctx.notify('บันทึกการแก้ครั้งนี้เป็นข้อความธรรมดา');
+      }
+      rememberInlineValue(input instanceof HTMLInputElement && input.type === 'checkbox' ? input.checked : input.value);
+    }
+    if (input.name === 'checklistTitle' && !pendingChecklistAdd) {
+      checklistDraft = input.value;
+      checklistStatus = '';
+      updateChecklistStatus();
+      writeChecklistDraft();
+    }
     if (input.name === 'title') input.setCustomValidity('');
     if (mode === 'create' && ['startDate', 'dueDate'].includes(input.name)) {
       const startDate = input.form.elements.namedItem('startDate') as HTMLInputElement;
@@ -1179,6 +1565,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     }
     if (picker instanceof HTMLInputElement && picker.name === 'assigneeId') {
       updateAssigneeCount(dialog);
+      if (picker.form?.dataset.form === 'task-field') rememberStructureField(picker.form);
       return;
     }
     if (picker instanceof HTMLInputElement && picker.name === 'image') {
@@ -1188,7 +1575,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       const error = checkImage(file) || attachmentSelectionError([file,...commentFiles])?.message;
       if (error) { ctx.notify(error); return; }
       selectedImage = file;
-      renderCommentFileDraft();
+      selectCommentFiles(true);
       return;
     }
     if (picker instanceof HTMLInputElement && ['task-files','comment-files'].includes(picker.name)) {
@@ -1202,7 +1589,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       if (problem) { ctx.notify(problem.message); return; }
       if (inComment) {
         commentFiles = next;
-        renderCommentFileDraft();
+        selectCommentFiles(true);
       } else if (mode === 'detail') {
         void uploadTaskFiles(files);
       } else {
@@ -1212,6 +1599,9 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       return;
     }
     handlePlanFieldChange(event);
+    if (picker instanceof HTMLSelectElement && picker.form?.dataset.form === 'task-field' && isTaskStructureField(picker.name)) {
+      rememberStructureField(picker.form);
+    }
     const input = event.target as HTMLSelectElement;
     if (mode !== 'create' || input.name !== 'projectId' || task.parentId) return;
     const state = ctx.getState();
@@ -1237,6 +1627,27 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     if (!button || busy) return;
     switch (button.dataset.act) {
       case 'close': dismiss(); break;
+      case 'check-checklist-draft': await checkChecklistDraft(); break;
+      case 'discard-checklist-draft': {
+        const attempt = pendingChecklistAdd;
+        if (!attempt) break;
+        const confirmed = await confirmAction('รายการนี้อาจเพิ่มไปแล้ว การล้างจะลบเฉพาะร่างในแท็บนี้', {
+          title:'ล้างร่างเช็กลิสต์',confirmLabel:'ล้างร่าง',destructive:true,
+        });
+        if (!confirmed || !current() || !button.isConnected || busy || pendingChecklistAdd !== attempt) break;
+        clearChecklistAttempt(drafts,attempt);
+        resetChecklistDraft();
+        renderChecklist();
+        $('[name="checklistTitle"]')?.focus({preventScroll:true});
+        break;
+      }
+      case 'resume-inline-draft': {
+        const field = button.dataset.field;
+        if (field === 'description') startInlineDescription();
+        else if (isTaskStructureField(field)) startInlineTaskField(field);
+        else if (isInlineTaskField(field) && field !== 'description') startInlineTaskField(field);
+        break;
+      }
       case 'fullscreen': toggleFullscreen(); break;
       case 'copy-task-link': await copyTaskLink(button.dataset.id, ctx.notify); break;
       case 'remove-checklist':
@@ -1250,7 +1661,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       case 'retry-cover':
         setBusy(true, 'กำลังบันทึกรูปปก…');
         try {
-          await saveEntityImage('tasks',taskId,retryEditor);
+          await saveEntityImage('tasks',taskId,retryEditor,{request});
           await finishCover();
         } catch (error) { handleError(error); }
         finally { setBusy(false); }
@@ -1261,9 +1672,12 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         renderActivity();
         await refreshChecklistHistory();
         break;
-      case 'attach-image': $('input[name="image"]').click(); break;
+      case 'attach-image':
+      case 'attach-comment-files':
+        if (pendingComment && !pendingComment.withAttachments) ctx.notify('ตรวจผลการส่งร่างนี้ก่อนเพิ่มไฟล์');
+        else $(button.dataset.act === 'attach-image' ? 'input[name="image"]' : 'input[name="comment-files"]')?.click();
+        break;
       case 'attach-task-files': $('input[name="task-files"]')?.click(); break;
-      case 'attach-comment-files': $('input[name="comment-files"]')?.click(); break;
       case 'preview-file': {
         const comment = button.dataset.commentId;
         const files = comment ? details?.comments.find(item => item.id === comment)?.attachments : details?.attachments;
@@ -1282,7 +1696,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         const inComment = button.dataset.scope === 'comment';
         const draft = inComment ? commentFiles : taskFileDraft;
         draft.splice(Number(button.dataset.index),1);
-        if (inComment) renderCommentFileDraft();
+        if (inComment) selectCommentFiles(Boolean(selectedImage || commentFiles.length || pendingComment?.withAttachments));
         else renderTaskFileDraft();
         $(`[data-act="attach-${inComment ? 'comment' : 'task'}-files"]`)?.focus({preventScroll:true});
         break;
@@ -1290,11 +1704,33 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       case 'remove-image':
         selectedImage = null;
         $<HTMLInputElement>('input[name="image"]').value = '';
-        renderCommentFileDraft();
+        selectCommentFiles(Boolean(commentFiles.length || pendingComment?.withAttachments));
         $('[data-act="attach-image"]').focus();
         break;
       case 'reply':
-      case 'cancel-reply': replyId = button.dataset.id || null; renderActivity(true); break;
+      case 'cancel-reply':
+        if (pendingComment) { ctx.notify('ตรวจผลการส่งร่างนี้ก่อนเปลี่ยนข้อความที่ตอบกลับ'); break; }
+        replyId = button.dataset.id || null;
+        writeCommentDraft();
+        renderActivity(true);
+        break;
+      case 'check-comment-draft': await checkCommentDraft(); break;
+      case 'comment-text-only':
+        if (!pendingComment) {
+          commentHadFiles = false;
+          writeCommentDraft();
+        }
+        break;
+      case 'discard-comment-draft': {
+        const confirmed = await confirmAction(pendingComment ? 'ความคิดเห็นอาจส่งแล้ว ร่างในแท็บนี้จะถูกล้าง' : 'ทิ้งฉบับร่างความคิดเห็นในแท็บนี้?', {
+          title:'ล้างร่างความคิดเห็น',confirmLabel:'ล้างร่าง',destructive:true,
+        });
+        if (!confirmed || !current() || !button.isConnected || busy) break;
+        clearCommentState();
+        drafts?.writeComment();
+        renderActivity(true);
+        break;
+      }
       case 'reload-detail':
         if (authorizedId !== protectedId()) { await loadDetail(); break; }
         setBusy(true, 'กำลังโหลดรายละเอียดงาน…');
@@ -1311,7 +1747,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         if (!confirmed) { button.focus({ preventScroll: true }); break; }
         setBusy(true);
         try {
-          await api(`${endpoint()}/undo`, 'POST', { historyId, field, version });
+          await request(`${endpoint()}/undo`, 'POST', { historyId, field, version });
           await synchronizeAfterSave(() => { ctx.notify(`ย้อนค่า${label}แล้ว`); resetDetail(taskId, 'history'); });
         } catch (error) { handleError(error, error.status === 409); }
         finally { setBusy(false); }
@@ -1328,13 +1764,14 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         const state = ctx.getState();
         const target = { id: task.id, title: task.title };
         const group = state.workspaces.some(space => space.id === task.workspaceId && space.type === 'group');
-        const openRead = () => { closeShares = openTaskShares(target, ctx.notify, false, group); };
+        const openRead = () => { closeShares = openTaskShares(target, ctx.notify, false, group, request); };
         if (task.canInvite) {
-          closeShares = openCollaborationInvite({ senderId: state.user.id, scopeType: 'task', scopeId: task.id, title: taskInvitationTrail(state, task),
-            roles: ['helper', 'responsible'], canShareRead: task.canShare, openRead, onChange: ctx.onCollaborationChange });
+          closeShares = openCollaborationInvite({ senderId: accountId, scopeType: 'task', scopeId: task.id, title: taskInvitationTrail(state, task),
+            roles: ['helper', 'responsible'], canShareRead: task.canShare, openRead, onChange: ctx.onCollaborationChange,
+            onAccountChanged: () => ctx.onAccountChanged?.(accountId) });
         } else if (!group && task.projectId) {
           const project = state.projects.find(item => item.id === task.projectId);
-          if (project?.canShare) closeShares = openProjectShares(project, ctx.notify, target);
+          if (project?.canShare) closeShares = openProjectShares(project, ctx.notify, target, request);
         } else openRead();
         break;
       }
@@ -1371,17 +1808,23 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     if (form.dataset.form === 'comment') {
       if (form.querySelector('[data-comment-editor][aria-busy="true"]')) return;
       const rich = commentEditor?.content();
-      const body = (rich?.text ?? String(data.get('body') || '')).trim();
-      const bodyHtml = rich && !rich.empty ? rich.html : undefined;
       const hasAttachments = Boolean(selectedImage || commentFiles.length);
-      if (!body && !bodyHtml && !hasAttachments) { $('#td-comment')?.focus(); ctx.notify('กรุณาเขียนความคิดเห็นหรือแนบไฟล์ก่อนส่ง'); return; }
-      const signature = JSON.stringify([body,bodyHtml,replyId]);
-      const attachments = [selectedImage,...commentFiles];
-      if (pendingComment?.signature !== signature || pendingComment.attachments.length !== attachments.length ||
-          !attachments.every((file,index) => file === pendingComment.attachments[index])) {
-        pendingComment = {signature,attachments,requestId:createRequestId()};
+      if (commentHadFiles && !hasAttachments) { ctx.notify('เลือกไฟล์แนบใหม่ก่อนส่งความคิดเห็น'); return; }
+      if (!pendingComment) {
+        if (replyId && !details.comments.some(comment => comment.id === replyId)) {
+          ctx.notify('เลือกความคิดเห็นที่จะตอบกลับ หรือยกเลิกการตอบกลับก่อนส่ง'); return;
+        }
+        const body = (rich?.text ?? String(data.get('body') || '')).trim();
+        const bodyHtml = rich ? (!rich.empty ? rich.html : undefined) : commentDraftHtml || undefined;
+        if (!body && !bodyHtml && !hasAttachments) { $('#td-comment')?.focus(); ctx.notify('กรุณาเขียนความคิดเห็นหรือแนบไฟล์ก่อนส่ง'); return; }
+        if (body.length > 4000 || (bodyHtml?.length ?? 0) > 65536) { ctx.notify('ความคิดเห็นยาวเกินกำหนด กรุณาย่อข้อความก่อนส่ง'); return; }
+        pendingComment = {body,bodyHtml,parentId:replyId,withAttachments:hasAttachments,requestId:createRequestId()};
       }
-      const {requestId} = pendingComment;
+      const attempt = pendingComment;
+      const {body,bodyHtml,parentId,requestId,withAttachments} = attempt;
+      if (withAttachments !== hasAttachments) { ctx.notify('เลือกไฟล์แนบเดิมให้ครบก่อนลองส่งอีกครั้ง'); return; }
+      const sentStore = drafts;
+      writeCommentDraft();
       setBusy(true, hasAttachments ? 'กำลังส่งความคิดเห็นและไฟล์แนบ…' : 'กำลังส่งความคิดเห็น…');
       try {
         if (hasAttachments) {
@@ -1390,26 +1833,31 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
           upload.set('requestId',requestId);
           if (bodyHtml) upload.set('bodyHtml', bodyHtml);
           if (selectedImage) upload.set('image', selectedImage);
-          if (replyId) upload.set('parentId', replyId);
-          await api(`${endpoint()}/comments`, 'POST', upload);
+          if (parentId) upload.set('parentId', parentId);
+          if (draftScope) upload.set('expectedDraftScope',draftScope);
+          await request(`${endpoint()}/comments`, 'POST', upload);
         } else {
-          await api(`${endpoint()}/comments`, 'POST', { body, ...(bodyHtml ? {bodyHtml} : {}), parentId: replyId, requestId });
+          await request(`${endpoint()}/comments`, 'POST', { body, ...(bodyHtml ? {bodyHtml} : {}), parentId, requestId,
+            ...(draftScope ? {expectedDraftScope:draftScope} : {}) });
         }
-        pendingComment = undefined;
-        commentDraft = ''; commentDraftHtml = ''; replyId = null;
-        selectedImage = null;
-        commentFiles = [];
+        if (sentStore?.readComment()?.pending?.requestId === requestId) sentStore.writeComment();
+        if (!current() || pendingComment !== attempt) return;
+        clearCommentState();
         await synchronizeAfterSave(() => { ctx.notify('ส่งความคิดเห็นแล้ว'); });
         if (current()) await loadDetail();
       } catch (error) {
+        if (current() && error.code === 'task_draft_scope_changed') { closeForAccessChange('ขอบเขตของงานเปลี่ยนแล้ว กรุณาเปิดงานอีกครั้ง'); return; }
         if (current() && !accessDenied(error)) {
-          if (error.status && error.status < 500) {
+          if (error.status && error.status < 500 && ![408,409].includes(error.status)) {
             pendingComment = undefined;
-            ctx.notify(error.message || 'ส่งความคิดเห็นไม่ได้ กรุณาลองอีกครั้ง');
+            commentStatus = error.message || 'ส่งความคิดเห็นไม่ได้ กรุณาลองอีกครั้ง';
           } else {
             const reason = error.status && error.message || 'ยังยืนยันผลส่งความคิดเห็นไม่ได้';
-            ctx.notify(`${reason} กดส่งอีกครั้งเพื่อตรวจคำขอเดิม`);
+            commentStatus = `${reason} · ตรวจผลหรือกดส่งอีกครั้งเพื่อใช้คำขอเดิม`;
           }
+          writeCommentDraft();
+          const label = form.querySelector('button[type="submit"] span');
+          if (label) label.textContent = pendingComment ? 'ลองส่งอีกครั้ง' : 'ส่งความคิดเห็น';
         }
       } finally {
         setBusy(false);
@@ -1458,7 +1906,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       taskFileDraft = [];
       if (file || remove) {
         if (!current()) return;
-        try { await saveEntityImage('tasks',savedId,editor); }
+        try { await saveEntityImage('tasks',savedId,editor,{request}); }
         catch (error) {
           if (current() && !accessDenied(error)) retryCover(savedId,editor,error);
           return;

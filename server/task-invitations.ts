@@ -2,7 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import { workspacePath } from '../shared/routes.ts';
 import { normalizeUsername } from '../shared/account.ts';
-import { currentUser, digest, emailAddress } from './accounts.ts';
+import { currentUser, digest, emailAddress, maskedEmail } from './accounts.ts';
 import { atomic, rows, type Store } from './mongo.ts';
 import { appMail } from './recovery-mail.ts';
 import { ApiError, choice, noAccess } from './task-validation.ts';
@@ -51,11 +51,6 @@ async function requireShareManager(store:Store, actor:Actor, taskId:string, writ
   if (!['owner','manager'].includes(member.role)) throw new ApiError(403,'เฉพาะเจ้าของพื้นที่หรือผู้จัดการเท่านั้นที่แชร์งานได้');
   if (write) await lockWorkspace(store,task.workspaceId);
   return task;
-}
-
-function maskedEmail(email: string) {
-  const [local, domain] = email.split('@');
-  return `${local[0]}•••@${domain?.[0] ?? ''}•••`;
 }
 
 export async function findTaskInviteRecipients(store:Store, actor:Actor, taskId:string, input:string | null) {

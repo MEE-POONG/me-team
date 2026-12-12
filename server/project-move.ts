@@ -5,29 +5,41 @@ import { ApiError, idField, noAccess } from './task-validation.ts';
 import { closeCollaborationGrants } from './collaboration-invitations.ts';
 import { recordProjectAudit } from './project-audit.ts';
 import type { WorkAccessFields } from './work-visibility.ts';
+import { checkProjectWorkspace } from './project-details.ts';
+import { projectOperationReceipt, replayProjectOperation, saveProjectOperation } from './project-operation-receipts.ts';
 
-export async function moveProject(store:Store, actorId:string, projectId:string, destination:unknown, confirmation?:unknown) {
+export async function moveProject(store:Store, actorId:string, projectId:string, destination:unknown, confirmation?:unknown,
+  expectedWorkspaceId?:unknown,requestId?:unknown) {
   const destinationId = idField(destination);
+  const receipt = projectOperationReceipt('move',actorId,projectId,requestId,expectedWorkspaceId,confirmation,destinationId);
+  if (await replayProjectOperation(store,receipt)) return {ok:true,replayed:true};
   const options = {session:store.session};
   const projects = rows(store,'projects');
   const project = await projects.findOne({_id:projectId},options);
   if (!project) throw noAccess();
   const sourceId = project.workspaceId;
-  if (sourceId===destinationId) throw new ApiError(400,'เลือกพื้นที่ปลายทางที่ต่างจากพื้นที่เดิม');
-  const workspaceIds = [sourceId,destinationId].sort();
+  const sameWorkspace = sourceId === destinationId;
+  const invalidDestination = () => new ApiError(400,'เลือกพื้นที่ปลายทางที่ต่างจากพื้นที่เดิม');
+  if (sameWorkspace && expectedWorkspaceId === undefined) throw invalidDestination();
+  const workspaceIds = [...new Set([sourceId,destinationId])].sort();
   const workspaces = rows(store,'workspaces');
   const members = rows(store,'members');
   const spaces = await workspaces.find({_id:{$in:workspaceIds}},options).toArray();
   const owners = await members.countDocuments({workspaceId:{$in:workspaceIds},userId:actorId,role:'owner'},options);
-  if (spaces.length!==2 || owners!==2) throw noAccess();
+  if (spaces.length !== workspaceIds.length || owners !== workspaceIds.length) throw noAccess();
+  checkProjectWorkspace(sourceId,expectedWorkspaceId);
+  if (sameWorkspace) throw invalidDestination();
   if (!spaces.some(space=>space.type==='organization')) throw new ApiError(400,'พื้นที่ต้นทางหรือปลายทางต้องเป็นพื้นที่บริษัท');
+  const projectName = project.name;
+  const sourceName = spaces.find(space=>space._id === sourceId).name;
+  const destinationName = spaces.find(space=>space._id === destinationId).name;
   if (confirmation !== undefined) {
     // All task and membership writes serialize through the workspace mutation counter.
     for (const id of workspaceIds) await workspaces.updateOne({_id:id},{$inc:{mutationVersion:1}},options);
   }
   const source = {workspaceId:sourceId,projectId};
   const tasks = rows(store,'tasks');
-  const moving = await tasks.find(source,{...options,projection:{_id:1,parentId:1}}).sort({_id:1}).toArray();
+  const moving = await tasks.find(source,{...options,projection:{_id:1,parentId:1,deletedBatch:1}}).sort({_id:1}).toArray();
   const linked = {taskId:{$in:moving.map(task=>task._id)}};
   const destinationMembers = await members.find({workspaceId:destinationId},{...options,projection:{userId:1}}).toArray();
   const eligibleMembers = new Set(destinationMembers.map(member=>member.userId));
@@ -58,23 +70,26 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
   const codeIds = await codes.distinct('_id',linked,options);
   const projectShareIds = await projectShares.distinct('_id',{projectId},options);
   const review = createHash('sha256').update(JSON.stringify([
-    projectId,sourceId,destinationId,moving.map(task=>task._id),destinationMembers.map(member=>member.userId).sort(),
+    actorId,projectId,sourceId,destinationId,projectName,sourceName,destinationName,project.boardRevision ?? null,
+    moving.map(task=>[task._id,task.parentId ?? null,task.deletedBatch ?? null]),destinationMembers.map(member=>member.userId).sort(),
     projectMembers,managerIds,projectAssignees,removed.map(row=>row._id),shareIds.sort(),codeIds.sort(),projectShareIds.sort(),
-    invitations.map(invite=>[invite._id,invite.status]),project.publication?.status ?? null,
+    invitations.map(invite=>[invite._id,invite.status,invite.role,invite.applied ?? null]),project.publication?.status ?? null,
     project.publication?.revision ?? null,project.publication?.revisionRequest?.revision ?? null,
   ])).digest('hex');
   if (confirmation === undefined) {
     const removedTaskAssigneeIds = new Set(removed.map(row=>row.userId));
     const people = await rows(store,'users').find({_id:{$in:[...removedTaskAssigneeIds,...removedProjectAssigneeIds]}},
       {...options,projection:{name:1}}).sort({_id:1}).toArray();
+    const active = moving.filter(task=>!task.deletedBatch);
     return {
-      review, tasks:moving.filter(task=>!task.parentId).length, subtasks:moving.filter(task=>task.parentId).length,
+      review,projectName,sourceName,destinationName,tasks:active.filter(task=>!task.parentId).length,
+      subtasks:active.filter(task=>task.parentId).length,trash:moving.length-active.length,
       removedAssignees:people.filter(person=>removedTaskAssigneeIds.has(person._id)).map(person=>person.name), removedAssignments:removed.length,
       removedProjectAssignees:people.filter(person=>removedProjectAssigneeIds.has(person._id)).map(person=>person.name),
       revokedShares:shareIds.length+codeIds.length+projectShareIds.length+invitations.length+Number(project.publication?.status === 'published'), revokedProjectManagers:managerIds.length,
     };
   }
-  if (confirmation!==review) throw new ApiError(409,'ข้อมูลเปลี่ยนไป กรุณาเปิดหน้าตรวจสอบการย้ายอีกครั้ง');
+  if (confirmation!==review) throw new ApiError(409,'ข้อมูลเปลี่ยนไป กรุณาเปิดหน้าตรวจสอบการย้ายอีกครั้ง','project_move_review_changed');
   const creatorId = project.creatorId ?? actorId;
   await requireProjectSlot(store,creatorId,destinationId,projectId);
   await closeCollaborationGrants(store,{workspaceId:sourceId,projectId},actorId);
@@ -96,5 +111,6 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
   await tasks.updateMany(source,{$set:{workspaceId:destinationId},$inc:{version:1}},options);
   await projects.updateOne({_id:projectId,workspaceId:sourceId},{$set:{workspaceId:destinationId,memberIds,managerIds:[],assigneeIds,creatorId,boardRevision:randomUUID()},
     $unset:{publication:'',donation:''},$max:{lastActivityAt:new Date().toISOString()}},options);
+  await saveProjectOperation(store,receipt);
   return {ok:true};
 }

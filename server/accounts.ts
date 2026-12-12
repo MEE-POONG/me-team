@@ -6,8 +6,11 @@ import { rows, nextSeq, type Store } from './mongo.ts';
 import { ApiError, createWorkspace, stringField } from './tasks.ts';
 import { imageUrlFor } from './image-url.ts';
 import { normalizeUsername, usernameHint } from '../shared/account.ts';
-import { profileDetailLimit, profileDisplayFields, profileEditFields, profileEditValues, profileEditConflictCode,
-  sameProfileValue, type ProfileDetail, type ProfileDisplay, type ProfileEditValues, type ProfileSnapshot } from '../shared/profile.ts';
+import { expectedAccountConflictCode, expectedAccountHeader } from '../shared/request-account.ts';
+import { legacyProfileDetailIdPattern, mergeProfileDetailChanges, profileDetailConflictCode, profileDetailIdPattern, profileDetailLimit, profileDetailLimitCode,
+  profileDetailRowsOf, profileDetailValue, profileDisplayFields, profileEditFields, profileEditValues, profileEditConflictCode,
+  sameProfileValue, type ProfileDetail, type ProfileDetailChange, type ProfileDetailRow, type ProfileDisplay,
+  type ProfileEditValues, type ProfileSnapshot } from '../shared/profile.ts';
 import { defaultTheme, normalizeThemeAccent, themeChoice, type Theme } from '../shared/theme.ts';
 import { revokeAccountMcpConnections } from './mcp-project-tokens.ts';
 import { closeCollaborationGrants } from './collaboration-invitations.ts';
@@ -34,6 +37,11 @@ export function emailAddress(value:unknown):string | null {
   if (typeof value !== 'string' || value.length > 254) return null;
   const email = value.trim().toLowerCase();
   return /^[^\s@,;<>\x00-\x1f\x7f]+@[^\s@,;<>\x00-\x1f\x7f]+\.[^\s@,;<>\x00-\x1f\x7f]+$/.test(email) ? email : null;
+}
+
+export function maskedEmail(email:string) {
+  const [local,domain] = email.split('@');
+  return `${local[0]}•••@${domain?.[0] ?? ''}•••`;
 }
 
 export function requireUsername(value:unknown) {
@@ -122,6 +130,10 @@ export async function currentUser(store:Store, req:IncomingMessage) {
     {$replaceWith:'$user'},
   ],{session:store.session}).next();
   if (!user) return null;
+  const expectedAccount = req.headers[expectedAccountHeader];
+  if (expectedAccount !== undefined && expectedAccount !== user.id) {
+    throw new ApiError(409,'บัญชีที่เปิดอยู่ในแท็บนี้เปลี่ยนแล้ว กรุณาโหลดหน้าล่าสุด',expectedAccountConflictCode);
+  }
   const appearance = user.theme;
   const theme: Theme = {
     accent: normalizeThemeAccent(appearance?.accent) ?? normalizeThemeAccent(user.accent) ?? defaultTheme.accent,
@@ -131,14 +143,15 @@ export async function currentUser(store:Store, req:IncomingMessage) {
     cards: themeChoice('cards', appearance?.cards) ?? defaultTheme.cards,
     fit: themeChoice('fit', appearance?.fit) ?? defaultTheme.fit,
   };
+  const profileDetailRows = profileDetailRowsOf(Array.isArray(user.profileDetails) ? user.profileDetails : []);
   return {id:user.id, name:user.name, email:user.email ?? '', demo:Boolean(user.demo), accent:user.accent, mode:user.mode,
     theme, themeVersion:user.themeRevision ?? null,
     ...(user.themeImageRevision ? {themeImageUrl:'/api/theme/image/' + user.themeImageRevision} : {}),
     emailVerified:Boolean(user.emailVerifiedAt), hasPassword:user.hasPassword,
     ...(user.username ? {username:user.username} : {}),
     ...(user.bio ? {bio:user.bio} : {}), ...(user.imageUrl ? {imageUrl:user.imageUrl} : {}),
-    ...(user.profileDisplay ? {profileDisplay:user.profileDisplay} : {}),
-    ...(user.profileDetails?.length ? {profileDetails:user.profileDetails} : {})};
+    ...(user.profileDisplay ? {profileDisplay:user.profileDisplay} : {}), profileDetailRows,
+    ...(profileDetailRows.length ? {profileDetails:profileDetailRows.map(profileDetailValue)} : {})};
 }
 
 export async function register(store:Store, input) {
@@ -173,8 +186,37 @@ export async function authenticate(store:Store, input) {
   return user.id;
 }
 
-export async function editProfile(store:Store,user:Actor & ProfileSnapshot,input:{name?:unknown,bio?:unknown,username?:unknown,
-  profileDisplay?:unknown,profileDetails?:unknown,expectedProfile?:unknown}) {
+function readProfileDetail(input:unknown):ProfileDetail {
+  const detail = input as Partial<ProfileDetail> | null;
+  if (!detail || typeof detail.visible !== 'boolean') throw new ApiError(400,'รายละเอียดโปรไฟล์ไม่ถูกต้อง');
+  return {label:stringField(detail.label,'หัวข้อ',40,true),value:stringField(detail.value,'รายละเอียด',200,true),visible:detail.visible};
+}
+
+function readProfileDetailChanges(input:unknown):ProfileDetailChange[] {
+  const invalid = () => new ApiError(400,'ข้อมูลการแก้ไขรายละเอียดโปรไฟล์ไม่ถูกต้อง');
+  if (!Array.isArray(input) || !input.length || input.length > 2 * profileDetailLimit) throw invalid();
+  const ids = new Set<string>();
+  return input.map(operation => {
+    const {id,expected,next} = (operation ?? {}) as Partial<ProfileDetailChange>;
+    if (typeof id !== 'string' || !profileDetailIdPattern.test(id) || ids.has(id)
+      || (expected === null && (legacyProfileDetailIdPattern.test(id) || next === null))) throw invalid();
+    ids.add(id);
+    return {id,expected:expected === null ? null : readProfileDetail(expected),next:next === null ? null : readProfileDetail(next)};
+  });
+}
+
+function replaceLegacyProfileDetails(current:ProfileDetailRow[], replacement:ProfileDetail[]):ProfileDetailRow[] {
+  const unmatched = [...current];
+  return replacement.map(detail => {
+    const index = unmatched.findIndex(row => sameProfileValue(profileDetailValue(row),detail));
+    if (index < 0) return {id:randomUUID(),...detail};
+    return unmatched.splice(index,1)[0];
+  });
+}
+
+export async function editProfile(store:Store,user:Actor & ProfileSnapshot & {profileDetailRows:ProfileDetailRow[]},
+  input:{name?:unknown,bio?:unknown,username?:unknown,profileDisplay?:unknown,profileDetails?:unknown,
+    profileDetailChanges?:unknown,expectedProfile?:unknown}) {
   if (user.demo) throw new ApiError(403,'กรุณาเข้าสู่ระบบด้วยบัญชีจริง');
   const changes:Partial<ProfileEditValues> = {};
   if (input.name !== undefined) changes.name = stringField(input.name,'ชื่อที่แสดง',100,true);
@@ -188,33 +230,50 @@ export async function editProfile(store:Store,user:Actor & ProfileSnapshot,input
     }
     for (const field of fields) changes[field] = display[field];
   }
+  const rowChanges = input.profileDetailChanges === undefined ? undefined : readProfileDetailChanges(input.profileDetailChanges);
   if (input.profileDetails !== undefined) {
+    if (rowChanges) throw new ApiError(400,'กรุณาใช้วิธีแก้รายละเอียดโปรไฟล์แบบเดียวต่อครั้ง');
     if (!Array.isArray(input.profileDetails) || input.profileDetails.length > profileDetailLimit) {
       throw new ApiError(400,`เพิ่มรายละเอียดโปรไฟล์ได้สูงสุด ${profileDetailLimit} รายการ`);
     }
-    changes.profileDetails = input.profileDetails.map((detail:Partial<ProfileDetail> | null):ProfileDetail => {
-      if (!detail || typeof detail.visible !== 'boolean') throw new ApiError(400,'รายละเอียดโปรไฟล์ไม่ถูกต้อง');
-      return {label:stringField(detail.label,'หัวข้อ',40,true),value:stringField(detail.value,'รายละเอียด',200,true),visible:detail.visible};
-    });
+    changes.profileDetails = input.profileDetails.map(readProfileDetail);
   }
   const fields = profileEditFields.filter(field=>Object.hasOwn(changes,field));
-  if (!fields.length) throw new ApiError(400,'กรุณาระบุข้อมูลโปรไฟล์');
+  if (!fields.length && !rowChanges) throw new ApiError(400,'กรุณาระบุข้อมูลโปรไฟล์');
   const current = profileEditValues(user);
   if (input.expectedProfile !== undefined) {
-    const expected = input.expectedProfile as Partial<ProfileEditValues>;
-    if (!expected || typeof expected !== 'object' || Object.keys(expected).length !== fields.length || fields.some(field=>!Object.hasOwn(expected,field))) {
+    const expected = input.expectedProfile as Partial<ProfileEditValues> & {accountId?:string;profileDetailChanges?:true};
+    if (expected?.accountId !== undefined && expected.accountId !== user.id) {
+      throw new ApiError(409,'บัญชีที่เข้าสู่ระบบเปลี่ยนแล้ว กรุณาเปิดหน้าแก้ไขโปรไฟล์ใหม่','profile_account_changed');
+    }
+    // Old API nodes reject these extra keys instead of silently ignoring the preconditions.
+    const markers = Number(rowChanges && expected?.profileDetailChanges === true || false) + Number(expected?.accountId === user.id);
+    if (!expected || typeof expected !== 'object' || Object.keys(expected).length !== fields.length + markers || fields.some(field=>!Object.hasOwn(expected,field))) {
       throw new ApiError(400,'ข้อมูลสำหรับตรวจการแก้โปรไฟล์ไม่ถูกต้อง');
     }
     if (fields.some(field=>!sameProfileValue(current[field],expected[field]) && !sameProfileValue(current[field],changes[field]))) {
       throw new ApiError(409,'ข้อมูลโปรไฟล์เปลี่ยนไปแล้ว กรุณาตรวจค่าล่าสุด',profileEditConflictCode);
     }
   }
-  const {showPhoto,showBio,...details} = changes;
+  const {showPhoto,showBio,profileDetails:replacement,...details} = changes;
+  let profileDetails:ProfileDetailRow[] | undefined;
+  if (rowChanges) {
+    const merged = mergeProfileDetailChanges(user.profileDetailRows,rowChanges);
+    if (merged.conflicts.length) {
+      throw new ApiError(409,'รายละเอียดโปรไฟล์บางรายการเปลี่ยนไปแล้ว กรุณาตรวจค่าล่าสุด',profileDetailConflictCode);
+    }
+    if (merged.rows.length > profileDetailLimit) {
+      throw new ApiError(409,`เพิ่มรายละเอียดโปรไฟล์ได้สูงสุด ${profileDetailLimit} รายการ กรุณาตรวจรายการล่าสุด`,profileDetailLimitCode);
+    }
+    profileDetails = merged.rows;
+  } else if (replacement) {
+    profileDetails = replaceLegacyProfileDetails(user.profileDetailRows,replacement);
+  }
   const display = showPhoto === undefined && showBio === undefined ? {} : {
     profileDisplay:{showPhoto:showPhoto ?? current.showPhoto, showBio:showBio ?? current.showBio},
   };
   try {
-    await rows(store,'users').updateOne({_id:user.id},{$set:{...details,...display}},{session:store.session});
+    await rows(store,'users').updateOne({_id:user.id},{$set:{...details,...display,...(profileDetails && {profileDetails})}},{session:store.session});
   } catch (error) {
     throw accountConflict(error);
   }

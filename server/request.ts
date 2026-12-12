@@ -59,10 +59,12 @@ export async function readCommentForm(req:IncomingMessage) {
   validateFileEntries([...images,...files]);
   const bodyHtml = form.get('bodyHtml');
   const requestId = form.get('requestId');
+  const expectedDraftScope = form.get('expectedDraftScope');
   return {
     image:images[0] as File | undefined,files:files as File[],
     input:{body:form.get('body') ?? '',parentId:form.get('parentId'),
-      ...(bodyHtml !== null ? {bodyHtml} : {}),...(requestId !== null ? {requestId} : {})},
+      ...(bodyHtml !== null ? {bodyHtml} : {}),...(requestId !== null ? {requestId} : {}),
+      ...(expectedDraftScope !== null ? {expectedDraftScope} : {})},
   };
 }
 

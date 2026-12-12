@@ -24,15 +24,17 @@ import { recordTaskActivity } from './notifications.ts';
 import { attachmentPath, type Attachment } from '../shared/attachments.ts';
 import { canCreateWorkspaceProject } from '../shared/workspace-permissions.ts';
 import { canCreateProjectTask, collaborationTaskGrant, hasCollaborationProjectGrant, taskCollaborationPermissions } from './collaboration-access.ts';
-import { checkProjectRoleExpectation, closeCollaborationGrants, queueCollaborationForMember, withdrawProjectGrants, type CollaborationInvitation } from './collaboration-invitations.ts';
+import { checkProjectRoleExpectation, closeCollaborationGrants, queueCollaborationForMember, readProjectCollaborationClosure, withdrawProjectGrants, type CollaborationInvitation } from './collaboration-invitations.ts';
 import { projectRoleChangedCode, type ProjectWithdrawalReview } from '../shared/collaboration.ts';
-import { checkedProjectDetailChanges, projectDetails } from './project-details.ts';
+import { checkedProjectDetailChanges, checkProjectWorkspace, projectDetails, projectSettingsChanged } from './project-details.ts';
 import { projectDeleteReviewChangedCode, type ProjectDeleteReview } from '../shared/project-details.ts';
 import { checklistChangedCode, type ChecklistHistoryChange, type ChecklistItem } from '../shared/task-checklist.ts';
 import { taskDeleteReviewChangedCode, type TaskDeleteReview } from '../shared/task-deletion.ts';
-import { commentSubmission, findSubmittedComment, type CommentSubmission } from './comment-submission.ts';
-import type { TaskCreationReceipt } from './task-creation.ts';
+import { taskProjectMoveScopeChangedCode, taskProjectMoveSourceChangedCode, type TaskProjectMoveExpectation, type TaskProjectMoveReview } from '../shared/task-project-move.ts';
+import { commentSubmission, findSubmittedComment, hasSubmittedComment, requireCommentRequestId, type CommentSubmission } from './comment-submission.ts';
+import type { QuickTaskCreation, TaskCreationReceipt } from './task-creation.ts';
 import { creationRequestHash, orderedCreationFields, readCreationRequest } from './creation-request.ts';
+import { projectOperationReceipt, replayProjectOperation, saveProjectOperation } from './project-operation-receipts.ts';
 
 export { ApiError, choice, stringField } from './task-validation.ts';
 export { statusLabel as statusNames } from '../shared/workflow.ts';
@@ -158,21 +160,55 @@ export async function editProject(s:Store, actorId:string, id:string, input:Inpu
   if (!project) throw noAccess();
   const role = await workspaceRole(s,actorId,project.workspaceId,true);
   if (!projectManagementAccess(project,actorId,role).canManage) throw new ApiError(403,'คุณไม่มีสิทธิ์ตั้งค่าโปรเจกต์นี้');
+  checkProjectWorkspace(project.workspaceId,input.expectedWorkspaceId);
   const current = {name:project.name,description:project.description ?? '',repositoryUrls:project.repositoryUrls ?? []};
   const requestedDetails = projectDetails(input);
   const details = checkedProjectDetailChanges(current,requestedDetails,input.expectedDetails);
-  const plan = input.workflow !== undefined || input.requiresTest !== undefined
-    ? resolvePlan(input,{workflow:project.workflow,requiresTest:project.requiresTest}) : null;
-  const changes = {...details.after,...(plan && {workflow:plan.workflow,requiresTest:Number(plan.requiresTest)}),
-    ...(input.color === undefined ? {} : {color:projectColor(input.color)})};
+  const expected = input.expectedDetails as Record<string,unknown> | undefined;
+  const before:AuditValues = {...details.before};
+  const after:AuditValues = {...details.after};
+  const changes:Input = {...details.after};
+  if (input.color !== undefined) {
+    const color = projectColor(input.color);
+    const previous = project.color ?? null;
+    const expectedColor = expected?.color;
+    const changed = expectedColor === undefined ? color !== previous : color.toLowerCase() !== previous?.toLowerCase();
+    if (expectedColor !== undefined) {
+      const baseline = expectedColor === null ? null : projectColor(expectedColor);
+      if (changed && baseline?.toLowerCase() !== previous?.toLowerCase()) throw projectSettingsChanged();
+    }
+    if (changed) {
+      changes.color = after.color = color;
+      before.color = previous;
+    }
+  }
+  if (input.workflow !== undefined || input.requiresTest !== undefined) {
+    const previous:Plan = {workflow:project.workflow ?? basePlan.workflow,requiresTest:Boolean(project.requiresTest)};
+    const hasExpectedPlan = expected?.workflow !== undefined || expected?.requiresTest !== undefined;
+    if (hasExpectedPlan && (expected?.workflow === undefined || typeof expected.requiresTest !== 'boolean')) {
+      throw new ApiError(400,'กรุณาระบุกระบวนการและขั้นทดสอบเดิมที่แสดงในโปรเจกต์');
+    }
+    const baseline = hasExpectedPlan ? resolvePlan({workflow:expected.workflow,requiresTest:expected.requiresTest}) : previous;
+    const plan = resolvePlan(input,baseline);
+    const workflowChanged = plan.workflow !== previous.workflow;
+    const testingChanged = plan.requiresTest !== previous.requiresTest;
+    if (hasExpectedPlan && (workflowChanged || testingChanged) &&
+      (baseline.workflow !== previous.workflow || baseline.requiresTest !== previous.requiresTest)) throw projectSettingsChanged();
+    if (workflowChanged) {
+      changes.workflow = after.workflow = plan.workflow;
+      before.workflow = project.workflow ?? null;
+    }
+    if (testingChanged) {
+      changes.requiresTest = Number(plan.requiresTest);
+      after.requiresTest = plan.requiresTest;
+      before.requiresTest = previous.requiresTest;
+    }
+  }
   if (!Object.keys(changes).length) return;
   const change = await rows(s,'projects').updateOne({_id:id},{$set:changes},opt(s));
   if (change.modifiedCount) {
     await recordProjectAudit(s,{projectId:id,workspaceId:project.workspaceId,actorId,entity:'project',entityId:id,
-      action:'update',title:requestedDetails.name ?? project.name,
-      before:{...details.before,...(plan && {workflow:project.workflow ?? null,requiresTest:Boolean(project.requiresTest)}),
-        ...(changes.color && {color:project.color ?? null})},
-      after:{...details.after,...(plan && {workflow:plan.workflow,requiresTest:plan.requiresTest}),...(changes.color && {color:changes.color})}});
+      action:'update',title:requestedDetails.name ?? project.name,before,after});
     await updateProjectActivity(s,id);
   }
 }
@@ -285,25 +321,46 @@ function projectDeletionTasks(s:Store, workspaceId:string, projectId:string) {
     {...opt(s),projection:{_id:1,deletedBatch:1}}).sort({_id:1}).toArray();
 }
 
-function projectDeleteReview(project:Awaited<ReturnType<typeof projectForDeletion>>, affected:ProjectDeletionTask[]):ProjectDeleteReview {
+async function projectDeleteReview(s:Store,project:Awaited<ReturnType<typeof projectForDeletion>>,
+  affected:ProjectDeletionTask[],actorId:string):Promise<ProjectDeleteReview> {
+  const now = Date.now();
   const trash = affected.filter(task=>Boolean(task.deletedBatch)).length;
+  const collaboration = await readProjectCollaborationClosure(s,project.workspaceId,project._id,now);
+  const shares = await rows(s,'project_shares').find({projectId:project._id,workspaceId:project.workspaceId},{...opt(s),projection:{
+    userId:1,email:1,targetUserId:1,createdBy:1,expiresAt:1,inApp:1,tokenDigest:1,
+  }}).sort({_id:1}).toArray();
+  const viewGrants = shares.filter(share=>Boolean(share.userId));
+  const viewInvitations = shares.filter(share=>!share.userId && share.expiresAt > now && (share.tokenDigest || share.inApp && share.targetUserId));
+  const publication = project.publication;
+  const access = {...collaboration.counts,pendingViewInvitations:viewInvitations.length,
+    activeViewGrants:viewGrants.length,publicRead:publication?.status === 'published'};
   const review = createHash('sha256').update(JSON.stringify([
-    project._id,project.workspaceId,project.name,project.boardRevision ?? null,
+    actorId,project._id,project.workspaceId,project.name,project.boardRevision ?? null,
     affected.map(task=>[task._id,task.deletedBatch ?? null]),
+    collaboration.signature,
+    viewGrants.map(share=>[share._id,share.userId]),
+    viewInvitations.map(share=>[share._id,share.email,share.targetUserId,share.createdBy,share.expiresAt,share.inApp,share.tokenDigest]),
+    access.publicRead ? [publication.key,publication.revision] : null,
   ])).digest('hex');
-  return {name:project.name,active:affected.length-trash,trash,review};
+  return {name:project.name,active:affected.length-trash,trash,access,review};
 }
 
-export async function reviewProjectDeletion(s:Store, actorId:string, id:string):Promise<ProjectDeleteReview> {
+export async function reviewProjectDeletion(s:Store, actorId:string, id:string,expectedWorkspaceId?:unknown):Promise<ProjectDeleteReview> {
   const project = await projectForDeletion(s,actorId,idField(id),false);
-  return projectDeleteReview(project,await projectDeletionTasks(s,project.workspaceId,project._id));
+  checkProjectWorkspace(project.workspaceId,expectedWorkspaceId);
+  return projectDeleteReview(s,project,await projectDeletionTasks(s,project.workspaceId,project._id),actorId);
 }
 
-export async function deleteProject(s:Store, actorId:string, id:string, confirmation?:unknown):Promise<UploadedImage | undefined> {
+export async function deleteProject(s:Store, actorId:string, id:string, confirmation?:unknown,expectedWorkspaceId?:unknown,requestId?:unknown):Promise<{
+  image?:UploadedImage; replayed?:true;
+}> {
   const projectId = idField(id);
+  const receipt = projectOperationReceipt('delete',actorId,projectId,requestId,expectedWorkspaceId,confirmation);
+  if (await replayProjectOperation(s,receipt)) return {replayed:true};
   const project = await projectForDeletion(s,actorId,projectId,true);
+  checkProjectWorkspace(project.workspaceId,expectedWorkspaceId);
   const affected = await projectDeletionTasks(s,project.workspaceId,projectId);
-  if (confirmation !== undefined && confirmation !== projectDeleteReview(project,affected).review) {
+  if (confirmation !== undefined && confirmation !== (await projectDeleteReview(s,project,affected,actorId)).review) {
     throw new ApiError(409,'ข้อมูลโปรเจกต์เปลี่ยนแล้ว กรุณาตรวจผลกระทบล่าสุดก่อนยืนยันอีกครั้ง',projectDeleteReviewChangedCode);
   }
   const projects = rows(s,'projects');
@@ -325,14 +382,16 @@ export async function deleteProject(s:Store, actorId:string, id:string, confirma
     );
   }
   await closeCollaborationGrants(s,{workspaceId:project.workspaceId,projectId},actorId);
-  if (project.image?.resourceId) {
+  const image = project.image as UploadedImage | undefined;
+  if (image?.resourceId) {
     await rows(s,'image_cleanup').updateOne(
-      {_id:project.image.resourceId},
+      {_id:image.resourceId},
       {$set:{queuedAt:new Date()}},
       {...opt(s),upsert:true},
     );
-    return project.image as UploadedImage;
   }
+  await saveProjectOperation(s,receipt);
+  return {image};
 }
 
 async function checkedProject(s:Store, workspaceId:string, id:unknown) {
@@ -369,8 +428,11 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
     if (action === 'set-role' || action === 'remove') checkProjectRoleExpectation(input.expectedRole,null);
     throw new ApiError(400,'เลือกผู้ใช้จากสมาชิกในพื้นที่นี้');
   }
+  if (['set-role','remove','remove-manager'].includes(action) && (targetRole === 'owner' || userId === project.creatorId)) {
+    throw new ApiError(403,'เปลี่ยนบทบาทของเจ้าของทีมหรือผู้สร้างโปรเจกต์ไม่ได้');
+  }
   if (action === 'set-role') {
-    if (!canManageManagers || targetRole === 'owner' || userId === project.creatorId) {
+    if (!canManageManagers) {
       throw new ApiError(403,'เปลี่ยนบทบาทของสมาชิกคนนี้ไม่ได้');
     }
     checkProjectRoleExpectation(input.expectedRole,previousRole);
@@ -436,10 +498,10 @@ async function checkedAssignees(s:Store, workspaceId:string, ids:unknown, projec
   const selected = [...new Set(ids.map(idField))].sort();
   if (!selected.length) return selected;
   const memberCount = await rows(s,'members').countDocuments({workspaceId,userId:{$in:selected}},opt(s));
-  if (memberCount !== selected.length) throw new ApiError(400,'เลือกผู้รับผิดชอบจากสมาชิกในพื้นที่นี้');
+  if (memberCount !== selected.length) throw new ApiError(400,'เลือกผู้รับผิดชอบจากสมาชิกในพื้นที่นี้','task_assignee_ineligible');
   if (project) {
     const projectMembers = new Set(project.memberIds);
-    if (selected.some(id => !projectMembers.has(id))) throw new ApiError(400,'เลือกผู้รับผิดชอบจากสมาชิกโปรเจกต์');
+    if (selected.some(id => !projectMembers.has(id))) throw new ApiError(400,'เลือกผู้รับผิดชอบจากสมาชิกโปรเจกต์','task_assignee_ineligible');
   }
   return selected;
 }
@@ -448,7 +510,7 @@ async function checkedWorkPeople(s:Store, task:{workspaceId:string;workPolicy?:W
   const selected = await checkedAssignees(s,task.workspaceId,ids);
   if (!task.workPolicy || !selected.length) return selected;
   const allowed = await allowedWorkPeople(s,task.workspaceId,task.workPolicy);
-  if (selected.some(id=>!allowed.has(id))) throw new ApiError(400,'เลือกเฉพาะสมาชิกของงานนี้');
+  if (selected.some(id=>!allowed.has(id))) throw new ApiError(400,'เลือกเฉพาะสมาชิกของงานนี้','task_assignee_ineligible');
   return selected;
 }
 
@@ -547,8 +609,92 @@ type AuthorizedTask = Record<string,any> & {
   workAccessRootId?:string; workPolicy?:WorkPolicy;
 };
 
+function taskDraftScope(task:AuthorizedTask) {
+  return createHash('sha256').update(JSON.stringify([
+    task.workspaceId,task.projectId ?? null,task.parentId ?? null,task.workAccessRootId ?? null,task.shared,
+  ])).digest('hex');
+}
+
+export function checkTaskDraftScope(task:AuthorizedTask,expected:unknown) {
+  if (expected === undefined) return;
+  if (typeof expected !== 'string' || !/^[a-f0-9]{64}$/.test(expected)) throw new ApiError(400,'ข้อมูลขอบเขตฉบับร่างไม่ถูกต้อง');
+  if (expected !== taskDraftScope(task)) {
+    throw new ApiError(409,'ขอบเขตงานเปลี่ยนแล้ว กรุณาเปิดงานล่าสุดก่อนบันทึกฉบับร่าง','task_draft_scope_changed');
+  }
+}
+
+function quickCreateScopeChanged() {
+  return new ApiError(409,'ตำแหน่งสร้างงานเปลี่ยนแล้ว กรุณาเลือกตำแหน่งล่าสุดก่อนสร้าง','task_quick_create_scope_changed');
+}
+
+function checkQuickCreateScope(quick:QuickTaskCreation,parent:AuthorizedTask|null) {
+  if (!parent) {
+    if (quick.boardColumn !== null) throw quickCreateScopeChanged();
+    return;
+  }
+  if (parent.shared) {
+    if (quick.workspaceId !== '' || quick.projectId !== null || quick.parentScope !== taskDraftScope(parent)) throw quickCreateScopeChanged();
+  } else if (quick.workspaceId !== parent.workspaceId || quick.projectId !== (parent.projectId ?? null) ||
+    (quick.parentScope !== undefined && quick.parentScope !== taskDraftScope(parent))) throw quickCreateScopeChanged();
+  const lane = quick.boardColumn;
+  const board = parent.board ?? {};
+  const canCreateInLane = lane === 'todo' ? taskBoardColumnIds(board).includes(lane) : board.columns?.some(column=>column.id === lane);
+  if (!canCreateInLane) throw quickCreateScopeChanged();
+}
+
+async function checkedQuickCreateTarget<T>(read:Promise<T>,quick:QuickTaskCreation|undefined) {
+  try { return await read; }
+  catch (error) {
+    if (quick && error instanceof ApiError && error.status === 404) throw quickCreateScopeChanged();
+    throw error;
+  }
+}
+
 function requireTaskStructure(task: { canManageStructure: boolean }) {
   if (!task.canManageStructure) throw new ApiError(403,'คุณไม่มีสิทธิ์จัดการโครงสร้างของงานนี้');
+}
+
+function requireRootTaskProjectMove(task:AuthorizedTask,expectedWorkspaceId:unknown) {
+  if (task.shared || task.parentId) throw noAccess();
+  requireTaskStructure(task);
+  if (expectedWorkspaceId !== undefined && idField(expectedWorkspaceId) !== task.workspaceId) {
+    throw new ApiError(409,'พื้นที่ของงานเปลี่ยนแล้ว กรุณาตรวจสอบก่อนย้ายอีกครั้ง',taskProjectMoveScopeChangedCode);
+  }
+}
+
+function canMoveTaskToProject(task:AuthorizedTask,actorId:string,project:Parameters<typeof projectManagementAccess>[0]) {
+  return !task.team || ['owner','manager'].includes(task.role) || projectManagementAccess(project,actorId,task.role).canManage;
+}
+
+function requireTaskMoveDestination(task:AuthorizedTask,actorId:string,project:Awaited<ReturnType<typeof checkedProject>>) {
+  if (project && !canMoveTaskToProject(task,actorId,project)) {
+    throw new ApiError(403,'คุณไม่มีสิทธิ์ย้ายงานเข้าโปรเจกต์นี้');
+  }
+}
+
+export async function reviewTaskProjectMove(s:Store,actorId:string,id:string,expectedWorkspaceId?:unknown):Promise<TaskProjectMoveReview> {
+  const task = await getTask(s,actorId,id,false,'edit');
+  requireRootTaskProjectMove(task,expectedWorkspaceId);
+  const projects = await rows(s,'projects').find({workspaceId:task.workspaceId},{...opt(s),projection:{
+    name:1,creatorId:1,memberIds:1,managerIds:1,
+  }}).sort({seq:1,_id:1}).toArray();
+  const projectId = task.projectId ?? null;
+  return {
+    accountId:actorId,workspaceId:task.workspaceId,title:task.title,projectId,
+    projectName:projects.find(project=>project._id === projectId)?.name ?? null,
+    destinations:projects.filter(project=>canMoveTaskToProject(task,actorId,project)).map(project=>({id:project._id,name:project.name})),
+  };
+}
+
+export async function moveRootTaskProject(s:Store,actorId:string,id:string,input:Input) {
+  const expectation = input.expectedProjectMove as Partial<TaskProjectMoveExpectation> | null;
+  if (Object.keys(input).length !== 2 || !Object.hasOwn(input,'projectId') || !expectation || typeof expectation !== 'object' ||
+      Array.isArray(expectation) || Object.keys(expectation).length !== 2 || !Object.hasOwn(expectation,'projectId')) {
+    throw new ApiError(400,'กรุณาตรวจสอบตำแหน่งงานและเลือกโปรเจกต์ปลายทาง');
+  }
+  const projectId = input.projectId === null ? null : idField(input.projectId);
+  const expected = {workspaceId:idField(expectation.workspaceId),projectId:expectation.projectId === null ? null : idField(expectation.projectId)};
+  return editTask(s,actorId,id,{projectId},null,false,false,expected);
 }
 
 function checkGuestFields(input:Input) {
@@ -621,14 +767,14 @@ async function recalculateAncestors(s:Store, workspaceId:string, id:string | nul
 }
 
 function requireAdvisorFields(input:Input, edit = false) {
-  const fields = ['title','description','descriptionHtml',...(edit ? ['version','expectedField'] : [])];
+  const fields = ['title','description','descriptionHtml',...(edit ? ['version','expectedField','expectedDraftScope'] : [])];
   if (Object.keys(input).some(key=>!fields.includes(key))) {
     throw new ApiError(403,'ที่ปรึกษาระบุได้เฉพาะชื่องานและรายละเอียด');
   }
 }
 
 export async function createTask(s:Store, actorId:string, input:Input,
-  options:{demoSeed?:boolean; advisorProjectId?:string; creation?:TaskCreationReceipt} = {},
+  options:{demoSeed?:boolean; advisorProjectId?:string; creation?:TaskCreationReceipt; quick?:QuickTaskCreation} = {},
 ) {
   const advisor = options.advisorProjectId !== undefined;
   if (advisor) {
@@ -640,15 +786,19 @@ export async function createTask(s:Store, actorId:string, input:Input,
       Boolean(await memberRole(s,actorId,project.workspaceId)),['advisor'])) throw noAccess();
     input = {...input,projectId:project.id,workspaceId:project.workspaceId};
   }
-  const parent = input.parentId ? await getTask(s,actorId,input.parentId,false,'child') : null;
+  const quick = options.quick;
+  const parentId = quick ? quick.parentId : input.parentId;
+  const parent = parentId ? await checkedQuickCreateTarget(getTask(s,actorId,parentId,false,'child'),quick) : null;
+  if (quick) checkQuickCreateScope(quick,parent);
   if (parent && !parent.workAccessRootId) requireTaskStructure(parent);
   if (parent?.shared) checkGuestFields(input);
   const workspaceId = parent?.shared ? parent.workspaceId : idField(input.workspaceId ?? parent?.workspaceId);
   const role = advisor ? undefined : parent?.role ?? await workspaceRole(s,actorId,workspaceId,true);
   if (parent && workspaceId !== parent.workspaceId) throw noAccess();
-  const project = await checkedProject(s,workspaceId,input.projectId || parent?.projectId);
+  const targetProject = quick ? (parent?.shared ? parent.projectId : quick.projectId) : input.projectId || parent?.projectId;
+  const project = await checkedQuickCreateTarget(checkedProject(s,workspaceId,targetProject),quick);
   const projectId = project?.id ?? null;
-  if (parent && projectId !== parent.projectId) throw new ApiError(400,'งานย่อยต้องอยู่ในโปรเจกต์เดียวกับงานแม่');
+  if (parent && projectId !== (quick ? parent.projectId ?? null : parent.projectId)) throw new ApiError(400,'งานย่อยต้องอยู่ในโปรเจกต์เดียวกับงานแม่');
   const consentRequired = !advisor && !options.demoSeed && !parent?.shared && !parent?.workAccessRootId && await teamWorkspace(s,workspaceId);
   if (!parent && project && consentRequired && !canCreateProjectTask(project,actorId,role)) {
     throw new ApiError(403,'คุณไม่มีสิทธิ์สร้างงานในโปรเจกต์นี้');
@@ -663,8 +813,8 @@ export async function createTask(s:Store, actorId:string, input:Input,
   const selected = parent?.shared ? [] : parent?.workAccessRootId ? await checkedWorkPeople(s,parent,input.assigneeIds ?? []) :
     await checkedAssignees(s,workspaceId,input.assigneeIds ?? [],consentRequired ? null : project);
   const ids = consentRequired ? selected.filter(userId=>userId === actorId) : selected;
-  const boardColumn = input.boardColumn;
-  if (boardColumn !== undefined && !parent?.board?.columns?.some(column => column.id === boardColumn)) {
+  const boardColumn = quick ? (quick.boardColumn === 'todo' ? null : quick.boardColumn) ?? undefined : input.boardColumn;
+  if (!quick && boardColumn !== undefined && !parent?.board?.columns?.some(column => column.id === boardColumn)) {
     throw new ApiError(400,'ไม่พบคอลัมน์ของงานแม่');
   }
   const id = randomUUID();
@@ -684,7 +834,7 @@ export async function createTask(s:Store, actorId:string, input:Input,
   if (!options.demoSeed) await recordWorkAudit(s,{id,projectId,workspaceId,parentId:parent?.id,title:fields.title,workAccessRootId:parent?.workAccessRootId},actorId,'create',{},
     {title:fields.title,status:fields.status,assigneeIds:ids});
   await recordTaskActivity(s,id,actorId,ids,{kind:'assigned'});
-  if (input.folderId !== undefined && input.folderId !== null) await setTaskFolder(s,actorId,id,input.folderId);
+  if (input.folderId !== undefined && input.folderId !== null) await checkedQuickCreateTarget(setTaskFolder(s,actorId,id,input.folderId),quick);
   await recalculateAncestors(s,workspaceId,parent?.id,true);
   await updateProjectActivity(s,projectId,true);
   return id;
@@ -760,10 +910,22 @@ async function propagate(s:Store, task:Task, actorId:string, fields:Input, messa
   await rows(s,'history').insertMany(ids.map(id => eventDocument(id,actorId,message)),opt(s));
 }
 
-export async function editTask(s:Store, actorId:string, id:string, input:Input, undoOf:string | null = null, fromMainBoard = false, advisorDetails = false) {
+export async function editTask(s:Store, actorId:string, id:string, input:Input, undoOf:string | null = null, fromMainBoard = false,
+  advisorDetails = false, projectMove?:TaskProjectMoveExpectation) {
   if (advisorDetails) requireAdvisorFields(input,true);
   const task = await getTask(s,actorId,id,false,advisorDetails ? 'advisor-details' : fromMainBoard ? 'board' : 'write');
-  if (input.expectedField === undefined) checkVersion(task,input.version);
+  checkTaskDraftScope(task,input.expectedDraftScope);
+  if (projectMove) {
+    requireRootTaskProjectMove(task,projectMove.workspaceId);
+    const current = task.projectId ?? null;
+    if (current === input.projectId) {
+      requireTaskMoveDestination(task,actorId,await checkedProject(s,task.workspaceId,input.projectId));
+      return;
+    }
+    if (current !== projectMove.projectId) {
+      throw new ApiError(409,'โปรเจกต์ของงานเปลี่ยนแล้ว กรุณาตรวจสอบก่อนย้ายอีกครั้ง',taskProjectMoveSourceChangedCode);
+    }
+  } else if (input.expectedField === undefined) checkVersion(task,input.version);
   if (fromMainBoard && (task.parentId || task.shared)) throw noAccess();
   if (fromMainBoard && !task.canManageStructure && !task.canClaim) requireTaskStructure(task);
   if (fromMainBoard) requireTeamStatusAuthority(task,input.status);
@@ -788,9 +950,7 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
     if (task.parentId && task.projectId !== fields.projectId) throw new ApiError(400,'โปรเจกต์ของงานย่อยอิงตามงานแม่');
     if ((task.projectId ?? null) !== fields.projectId) {
       requireTaskStructure(task);
-      if (task.team && project && !['owner','manager'].includes(task.role) && !projectManagementAccess(project,actorId,task.role).canManage) {
-        throw new ApiError(403,'คุณไม่มีสิทธิ์ย้ายงานเข้าโปรเจกต์นี้');
-      }
+      requireTaskMoveDestination(task,actorId,project);
       if (fields.status) await requireProjectPredecessors(s,{id:task.id,projectId:fields.projectId,
         workspaceId:task.workspaceId,parentId:task.parentId,status:task.status,shared:task.shared,actorId},fields.status);
     }
@@ -920,6 +1080,7 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
 
 export async function moveTaskCard(s:Store, actorId:string, id:string, input:Input) {
   const card = await getTask(s,actorId,id,false,'write');
+  checkTaskDraftScope(card,input.expectedDraftScope);
   checkVersion(card,input.version);
   requireTaskStructure(card);
   if (card.shared || !card.projectId || !card.parentId) throw noAccess();
@@ -928,7 +1089,7 @@ export async function moveTaskCard(s:Store, actorId:string, id:string, input:Inp
   requireTaskStructure(source);
   requireTaskStructure(destination);
   if (source.parentId || destination.parentId || destination.shared || destination.workspaceId !== card.workspaceId ||
-    destination.projectId !== card.projectId) throw new ApiError(400,'เลือกงานหลักปลายทางในโปรเจกต์เดียวกัน');
+    destination.projectId !== card.projectId) throw new ApiError(400,'เลือกงานหลักปลายทางในโปรเจกต์เดียวกัน','task_parent_incompatible');
   if (source.id === destination.id) return {ok:true};
   if (destination.workflow !== card.workflow || Boolean(destination.requiresTest) !== Boolean(card.requiresTest)) {
     throw new ApiError(409,'กระบวนการของการ์ดต้องตรงกับงานหลักปลายทาง');
@@ -1237,6 +1398,7 @@ export async function restoreTask(s:Store, actorId:string, id:string, version:un
 
 export async function validateComment(s:Store, actorId:string, taskId:string, input:Input, withAttachment:boolean, forWrite = false) {
   const task = await getTask(s,actorId,taskId,false,forWrite ? 'write' : 'edit');
+  checkTaskDraftScope(task,input.expectedDraftScope);
   const source = 'bodyHtml' in input ? stringField(input.bodyHtml,'รูปแบบความคิดเห็น',65536) : null;
   const tagged = task.shared || !source ? [] : commentMentionIds(source).filter(id => id !== actorId);
   const visible = task.workPolicy && tagged.length ? await allowedWorkPeople(s,task.workspaceId,task.workPolicy) : null;
@@ -1276,6 +1438,12 @@ export async function addComment(s:Store, actorId:string, taskId:string, input:I
   return {id,created:true};
 }
 
+export async function readCommentSubmission(s:Store,actorId:string,taskId:string,request:unknown) {
+  const requestId = requireCommentRequestId(request);
+  await getTask(s,actorId,taskId,false,'edit');
+  return {saved:await hasSubmittedComment(s,taskId,actorId,requestId)};
+}
+
 async function historyForTask(s:Store, taskId:string) {
   return rows(s,'history').find({taskId},opt(s)).sort({seq:-1,createdAt:-1,_id:-1}).toArray();
 }
@@ -1303,20 +1471,39 @@ async function fieldHistory(s:Store, task:Task, events:Record<string,any>[]) {
   });
 }
 
+function requireChecklistRequestId(value:unknown) {
+  if (typeof value !== 'string' || !/^[a-f0-9]{32}$/.test(value)) {
+    throw new ApiError(400,'รหัสคำขอเพิ่มเช็กลิสต์ไม่ถูกต้อง');
+  }
+  return value;
+}
+
+export async function readChecklistSubmission(s:Store,actorId:string,taskId:string,request:unknown,expectedDraftScope?:unknown) {
+  const requestId = requireChecklistRequestId(request);
+  const task = await getTask(s,actorId,taskId,false,'edit');
+  if (!task.parentId) throw noAccess();
+  checkTaskDraftScope(task,expectedDraftScope);
+  const receipt = await rows(s,'checklist_add_receipts').findOne<{itemId?:string}>(
+    {_id:composite(actorId,taskId,requestId)},{...opt(s),projection:{itemId:1}},
+  );
+  if (!receipt) return {accountId:actorId,saved:false};
+  if (!receipt.itemId) return {accountId:actorId,saved:true};
+  const checklist:ChecklistItem[] = task.checklist ?? [];
+  return {accountId:actorId,saved:true,present:checklist.some(item=>item.id===receipt.itemId)};
+}
+
 export async function editChecklist(s:Store, actorId:string, taskId:string, input:Input) {
   const task = await getTask(s,actorId,taskId,false,'write');
   if (!task.parentId) throw new ApiError(400,'เพิ่มเช็กลิสต์ได้ในงานย่อย');
+  checkTaskDraftScope(task,input.expectedDraftScope);
   const checklist:ChecklistItem[] = task.checklist ?? [];
   const action = choice(input.action,['add','toggle','remove'] as const);
   let receipt: { _id: string; taskId: string; titleHash: string; expiresAt: Date } | undefined;
   let checklistChange:ChecklistHistoryChange;
   if (action === 'add') {
     const title = stringField(input.title,'ชื่อรายการ',200,true);
-    const requestId = input.requestId;
-    if (requestId !== undefined) {
-      if (typeof requestId !== 'string' || !/^[a-f0-9]{32}$/.test(requestId)) {
-        throw new ApiError(400,'รหัสคำขอเพิ่มเช็กลิสต์ไม่ถูกต้อง');
-      }
+    if (input.requestId !== undefined) {
+      const requestId = requireChecklistRequestId(input.requestId);
       const _id = composite(actorId,taskId,requestId);
       const titleHash = createHash('sha256').update(title).digest('hex');
       const existing = await rows(s,'checklist_add_receipts').findOne({_id},opt(s));
@@ -1353,7 +1540,7 @@ export async function editChecklist(s:Store, actorId:string, taskId:string, inpu
   }
   const written = await rows(s,'tasks').updateOne({_id:taskId},{$set:{checklist}},opt(s));
   if (!written.matchedCount) throw noAccess();
-  if (receipt) await rows(s,'checklist_add_receipts').insertOne(receipt,opt(s));
+  if (receipt) await rows(s,'checklist_add_receipts').insertOne({...receipt,itemId:checklistChange.itemId},opt(s));
   const messages = {add:'เพิ่มรายการเช็กลิสต์',toggle:'เปลี่ยนสถานะเช็กลิสต์',remove:'ลบรายการเช็กลิสต์'};
   const workScope = task.workAccessRootId ? {workspaceId:task.workspaceId,workAccessRootId:task.workAccessRootId} : undefined;
   await recordEvent(s,taskId,actorId,messages[action],{checklistChange,...(workScope ? {workScope} : {})});
@@ -1362,7 +1549,7 @@ export async function editChecklist(s:Store, actorId:string, taskId:string, inpu
   return {checklist};
 }
 
-export async function taskDetails(s:Store, actorId:string, taskId:string) {
+export async function taskDetails(s:Store, actorId:string, taskId:string, includeDraftContext = false) {
   const task = await getTask(s,actorId,taskId);
   const rawComments = await rows(s,'comments').find({taskId},opt(s)).sort({seq:1,createdAt:1,_id:1}).toArray();
   const storedFiles = await rows(s,'attachments').find({taskId},opt(s)).sort({seq:1,_id:1}).toArray();
@@ -1409,9 +1596,11 @@ export async function taskDetails(s:Store, actorId:string, taskId:string) {
       ...(contribution ? {contribution:{...contribution,personName:names.get(contribution.userId) ?? 'ผู้ร่วมงานเดิม'}} : {}),
       ...(checklistChange ? {checklistChange} : {})};
   });
+  const draftScope = includeDraftContext && taskDraftScope(task);
   return {comments,history,reviewFeedback,checklist:task.checklist ?? [],attachments:taskFiles,
     taskKey:task.taskKey,description:task.description ?? '',descriptionHtml:task.descriptionHtml ?? null,version:task.version,
     descriptionRevision:taskDescriptionRevision(task),
+    ...(draftScope ? {accountId:actorId,draftScope} : {}),
     ...(task.workAccessRootId && task.parentId ? {workContributions:task.workContributions ?? []} : {})};
 }
 

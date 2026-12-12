@@ -2,16 +2,38 @@ import { esc, icon } from './ui';
 
 export type DropdownOption = readonly [value: string | number, label: string, disabled?: boolean];
 
-export function positionFieldPopover(trigger: HTMLElement, popup: HTMLElement, minWidth: number, maxHeight: number) {
-  const rect = trigger.getBoundingClientRect();
+export type FieldViewportBounds = { left:number; top:number; width:number; height:number };
+
+export function fieldViewportBounds(useVisibleViewport = false): FieldViewportBounds {
+  const viewport = useVisibleViewport ? window.visualViewport : null;
+  if (viewport) return {left:viewport.offsetLeft,top:viewport.offsetTop,width:viewport.width,height:viewport.height};
   const screen = document.documentElement;
-  const above = rect.top - 10;
-  const below = screen.clientHeight - rect.bottom - 10;
-  popup.style.minWidth = `${Math.min(screen.clientWidth - 16, Math.max(rect.width, minWidth))}px`;
-  popup.style.maxHeight = `${Math.min(maxHeight, Math.max(above, below))}px`;
-  const dropUp = popup.offsetHeight > below && above > below;
-  popup.style.top = `${Math.max(8, dropUp ? rect.top - popup.offsetHeight - 5 : rect.bottom + 5)}px`;
-  popup.style.left = `${Math.max(8, Math.min(rect.left, screen.clientWidth - popup.offsetWidth - 8))}px`;
+  return {left:0,top:0,width:screen.clientWidth,height:screen.clientHeight};
+}
+
+function fitOffset(desired:number, start:number, space:number, size:number) {
+  const margin = Math.min(8,Math.max(0,(space - size) / 2));
+  return Math.max(start + margin, Math.min(desired,start + space - size - margin));
+}
+
+export function positionFieldPopover(trigger: HTMLElement, popup: HTMLElement, minWidth: number, maxHeight: number,
+  bounds?: FieldViewportBounds) {
+  const rect = trigger.getBoundingClientRect();
+  const viewport = bounds ?? fieldViewportBounds();
+  const above = rect.top - viewport.top - 10;
+  const below = viewport.top + viewport.height - rect.bottom - 10;
+  const availableWidth = Math.max(0,viewport.width - 16);
+  popup.style.minWidth = `${Math.min(availableWidth, Math.max(0,rect.width,minWidth))}px`;
+  popup.style.maxHeight = `${Math.max(0,Math.min(maxHeight,viewport.height - 16,Math.max(above,below)))}px`;
+  if (bounds) {
+    popup.style.boxSizing = 'border-box';
+    popup.style.maxWidth = `${availableWidth}px`;
+  }
+  const size = bounds ? popup.getBoundingClientRect() : {width:popup.offsetWidth,height:popup.offsetHeight};
+  const dropUp = size.height > below && above > below;
+  const top = dropUp ? rect.top - size.height - 5 : rect.bottom + 5;
+  popup.style.top = `${fitOffset(top,viewport.top,viewport.height,size.height)}px`;
+  popup.style.left = `${fitOffset(rect.left,viewport.left,viewport.width,size.width)}px`;
 }
 
 function optionMarkup(items: readonly DropdownOption[]) {

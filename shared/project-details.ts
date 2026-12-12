@@ -4,7 +4,17 @@ export const projectRepositoryInputLimit = 3600;
 export const projectDetailsConflictCode = 'project_details_conflict';
 export const projectDeleteReviewChangedCode = 'project_delete_review_changed';
 
-export type ProjectDeleteReview = { name: string; active: number; trash: number; review: string };
+export type ProjectDeleteAccess = {
+  pendingInvitations: number;
+  activeGrants: number;
+  helpers: number;
+  advisors: number;
+  pendingViewInvitations: number;
+  activeViewGrants: number;
+  publicRead: boolean;
+};
+
+export type ProjectDeleteReview = { name: string; active: number; trash: number; access: ProjectDeleteAccess; review: string };
 
 export type ProjectDetails = {
   name: string;

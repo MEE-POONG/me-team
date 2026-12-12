@@ -11,15 +11,28 @@ import { taskInviteRecipientImage } from './task-invitations.ts';
 import { projectShareAccess } from './project-share-access.ts';
 import { hasCollaborationProjectGrant } from './collaboration-access.ts';
 import { updateProjectActivity } from './project-activity.ts';
+import { checkProjectWorkspace } from './project-details.ts';
 import { canCreateWorkspaceProject } from '../shared/workspace-permissions.ts';
 
 const models = {users:'User', workspaces:'Workspace', projects:'Project', tasks:'Task'} as const;
 type Kind = keyof typeof models;
 type Target = {kind:Kind; id:string};
 type ImageMethod = 'GET' | 'PUT' | 'DELETE';
-type ImageState = {image?:UploadedImage; imageRevision?:string; shared?:boolean; projectId?:string | null; restricted?:boolean};
+type ImageState = {image?:UploadedImage; imageRevision?:string; shared?:boolean; workspaceId?:string; projectId?:string | null; restricted?:boolean};
+type ImageExpectation = {photo:string|null;workspaceId:string|null};
 
 const missing = () => new ApiError(404,'ไม่พบรายการนี้ในพื้นที่ที่เข้าถึงได้');
+const imageChanged = (kind:Kind,conditionalPhotoEdit:boolean) => new ApiError(
+  409,'รูปภาพมีการเปลี่ยนแปลง กรุณาโหลดข้อมูลล่าสุดแล้วลองอีกครั้ง',
+  conditionalPhotoEdit ? kind === 'projects' ? 'project_cover_changed' : 'profile_photo_changed' : undefined,
+);
+
+function checkImageExpectation(kind:Kind,state:ImageState,expected:ImageExpectation) {
+  if (kind === 'projects') checkProjectWorkspace(state.workspaceId,expected.workspaceId ?? undefined);
+  if (expected.photo !== null && expected.photo !== (state.image ? state.imageRevision ?? 'original' : 'none')) {
+    throw imageChanged(kind,true);
+  }
+}
 
 async function imageState(store:Store, target:Target, userId:string, method:ImageMethod, lock = false):Promise<ImageState> {
   const {kind,id} = target;
@@ -55,7 +68,7 @@ async function imageState(store:Store, target:Target, userId:string, method:Imag
     }
     if (lock && kind === 'projects') await rows(store,'workspaces').updateOne({_id:workspaceId},{$inc:{mutationVersion:1}},options);
   }
-  return {image:document.image,imageRevision:document.imageRevision};
+  return {image:document.image,imageRevision:document.imageRevision,...(kind === 'projects' ? {workspaceId:document.workspaceId} : {})};
 }
 
 export async function queueCleanup(store:Store, resourceId:string) {
@@ -91,7 +104,7 @@ export async function cleanupQueuedImages(store: Store, service: ImageService, r
   for (const id of resourceIds) await cleanup(store, service, id);
 }
 
-async function persistChange(store:Store, req:IncomingMessage, target:Target, userId:string, before:ImageState, replacement:UploadedImage | null, revision:string) {
+async function persistChange(store:Store, req:IncomingMessage, target:Target, userId:string, before:ImageState, replacement:UploadedImage | null, revision:string, expected:ImageExpectation) {
   const {kind,id} = target;
   const token = sessionToken(req);
   await atomic(store,async tx => {
@@ -101,9 +114,10 @@ async function persistChange(store:Store, req:IncomingMessage, target:Target, us
     );
     if (!session.matchedCount) throw new ApiError(401,'กรุณาเข้าสู่ระบบอีกครั้ง');
     const current = await imageState(tx,target,userId,replacement ? 'PUT' : 'DELETE',true);
+    checkImageExpectation(kind,current,expected);
     if (current.restricted && replacement?.publicUrl) throw new ApiError(409,'งานเปลี่ยนเป็นสิทธิ์เฉพาะงานแล้ว กรุณาแนบรูปอีกครั้ง');
     if (before.imageRevision !== current.imageRevision || before.image?.resourceId !== current.image?.resourceId) {
-      throw new ApiError(409,'รูปภาพมีการเปลี่ยนแปลง กรุณาโหลดข้อมูลล่าสุดแล้วลองอีกครั้ง');
+      throw imageChanged(kind,expected.photo !== null);
     }
     const change = replacement ? {$set:{image:replacement,imageRevision:revision}} :
       {$unset:{image:''},$set:{imageRevision:revision}};
@@ -165,12 +179,28 @@ export async function handleEntityImage(store:Store,req:IncomingMessage,res:Serv
     }
     return true;
   }
+  const query = new URL(req.url,'http://localhost').searchParams;
+  const expected = {
+    photo:target.kind === 'users' || target.kind === 'projects' ? query.get('expectedPhoto') : null,
+    workspaceId:target.kind === 'projects' ? query.get('expectedWorkspaceId') : null,
+  };
+  checkImageExpectation(target.kind,before,expected);
   if (method === 'PUT' || before.image) {
     const revision = randomUUID();
-    const replacement = method === 'PUT'
-      ? await service.uploadImage((await readImageForm(req)).image,revision,models[target.kind],'image',before.restricted ? 'PRIVATE' : 'PUBLIC') : null;
+    let replacement:UploadedImage | null = null;
+    if (method === 'PUT') {
+      const {image} = await readImageForm(req);
+      if (target.kind === 'projects' && (expected.photo !== null || expected.workspaceId !== null)) {
+        await atomic(store,async tx => {
+          const user = await currentUser(tx,req);
+          if (!user || user.id !== userId) throw new ApiError(401,'กรุณาเข้าสู่ระบบอีกครั้ง');
+          checkImageExpectation(target.kind,await imageState(tx,target,user.id,method),expected);
+        });
+      }
+      replacement = await service.uploadImage(image,revision,models[target.kind],'image',before.restricted ? 'PRIVATE' : 'PUBLIC');
+    }
     try {
-      await persistChange(store,req,target,userId,before,replacement,revision);
+      await persistChange(store,req,target,userId,before,replacement,revision,expected);
     } catch (error) {
       if (error.hasErrorLabel?.('UnknownTransactionCommitResult')) {
         // An indeterminate commit may still own the upload. Only acknowledge our own revision.

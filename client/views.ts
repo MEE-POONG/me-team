@@ -46,7 +46,8 @@ export interface ViewContext {
   onMoveMainCard: (id: string, status: Status) => void;
   onCreate: (initial: { dueDate?: string }) => void;
   onQuickCreate: (title: string, columnId?: string) => Promise<void>;
-  quickCreateDraft?: (columnId?:string) => {title:string; saving:boolean} | undefined;
+  quickCreateDraft?: (columnId?:string) => {title:string; saving:boolean; pending:boolean; expired:boolean} | undefined;
+  onQuickCreateDraft?: (title:string, columnId?:string) => void;
   notify: (message: string) => void;
 }
 type ViewEnv = ReturnType<typeof scope>;
@@ -311,8 +312,8 @@ function board(env: ViewEnv) {
       </header>
       <div class="mt-card-list">${tasks.map(task => boardCard(task, env)).join('')}</div>
       ${(id === 'todo' || isCustom) && env.canCreate !== false ? `<details class="mt-board-add"${draft ? ' open' : ''}><summary>${icon('plus', 15)} ${env.taskBoard ? 'เพิ่มงานย่อย' : 'เพิ่มงาน'}</summary>
-        <form data-board-create${isCustom ? ` data-column-id="${esc(id)}"` : ''}>${env.saveDestination ? creationDestination(env.saveDestination) : ''}<input name="title" aria-label="ชื่องาน" placeholder="ชื่องาน" maxlength="200" value="${esc(draft?.title ?? '')}" required${draft?.saving ? ' readonly' : ''}>
-          <button type="submit" class="primary"${draft?.saving ? ' disabled' : ''}>เพิ่ม</button>
+        <form data-board-create${isCustom ? ` data-column-id="${esc(id)}"` : ''}>${env.saveDestination ? creationDestination(env.saveDestination) : ''}<input name="title" aria-label="ชื่องาน" placeholder="ชื่องาน" maxlength="200" value="${esc(draft?.title ?? '')}" required${draft?.saving || draft?.pending ? ' readonly' : ''}>
+          <button type="submit" class="primary"${draft?.saving || draft?.expired ? ' disabled' : ''}>${draft?.pending ? 'ลองส่งคำขอเดิม' : 'เพิ่ม'}</button>
         </form></details>` : ''}
     </section>`;
   }).join('')}</div>`;
@@ -465,6 +466,8 @@ function canPlaceBoardCard(task: Task, target: Status, env: ViewEnv) {
 function closest(target: EventTarget | null, selector: string): HTMLElement | null {
   return target instanceof Element ? target.closest<HTMLElement>(selector) : null;
 }
+export const quickCreateTitleSelector = '[data-board-create]:not([data-column-action]) input[name="title"]';
+
 export function renderViews(container: HTMLElement, ctx: ViewContext) {
   const env = scope(ctx);
   container.innerHTML = `<div class="mt-view">${(views[ctx.view] || list)(env)}</div>`;
@@ -551,10 +554,10 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
     try {
       if (form.dataset.columnAction) {
         await ctx.onBoardChange({action:form.dataset.columnAction,columnId:form.dataset.columnId,title});
+        form.reset();
       } else {
         await ctx.onQuickCreate(title,form.dataset.columnId);
       }
-      form.reset();
     } catch (error) {
       ctx.notify(error.message);
     } finally {
@@ -564,9 +567,8 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
   };
   container.oninput = event => {
     const input = event.target;
-    if (!(input instanceof HTMLInputElement) || !input.form?.matches('[data-board-create]:not([data-column-action])')) return;
-    const draft = ctx.quickCreateDraft?.(input.form.dataset.columnId);
-    if (draft) draft.title = input.value;
+    if (!(input instanceof HTMLInputElement) || !input.matches(quickCreateTitleSelector)) return;
+    ctx.onQuickCreateDraft?.(input.value,input.form.dataset.columnId);
   };
   let dragging: Task | undefined;
   const highlights = ['mt-drop', 'mt-place-before', 'mt-place-after'];

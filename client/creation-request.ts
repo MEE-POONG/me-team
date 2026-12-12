@@ -1,7 +1,7 @@
 import { taskUploadPayload } from './task-attachments';
 import { api, ApiError, createRequestId } from './ui';
 
-export function creationRequest(label:string) {
+export function creationRequest(label:string, request = api) {
   let pending: {path:string; signature:string; files:File[]; requestId:string} | undefined;
   const matches = (path:string, fields:object, files:File[] = []) => pending?.path === path &&
     pending.signature === JSON.stringify(fields) && pending.files.length === files.length &&
@@ -12,7 +12,7 @@ export function creationRequest(label:string) {
       pending = {path,signature,files:[...files],requestId:createRequestId()};
     }
     try {
-      const result = await api<{id:string}>(path,'POST',taskUploadPayload({...fields,requestId:pending.requestId},files));
+      const result = await request<{id:string}>(path,'POST',taskUploadPayload({...fields,requestId:pending.requestId},files));
       pending = undefined;
       return result;
     } catch (error) {

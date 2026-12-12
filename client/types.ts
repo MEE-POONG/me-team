@@ -1,6 +1,6 @@
 import type { Plan, Status } from '../shared/workflow';
 import type { Theme } from '../shared/theme';
-import type { ProfileDetail, ProfileDisplay } from '../shared/profile';
+import type { ProfileDetail, ProfileDetailRow, ProfileDisplay } from '../shared/profile';
 import type { ExecutionMode, TaskDependency } from '../shared/project-sequence';
 import type { PublicationStatus } from '../shared/project-publication';
 
@@ -13,6 +13,7 @@ export interface User extends Person {
   emailVerified: boolean; hasPassword: boolean; username?: string;
   theme: Theme; themeVersion: string | null; themeImageUrl?: string;
   profileDisplay?: ProfileDisplay;
+  profileDetailRows?: ProfileDetailRow[];
 }
 export interface Workspace {
   id: string; name: string; type: 'personal' | 'group' | 'organization';
@@ -60,6 +61,7 @@ export interface AppState {
 export interface TaskContext {
   getState: () => AppState; getWorkspaceId: () => string; refresh: () => Promise<void>; notify: (message:string) => void;
   onCollaborationChange?: () => void;
+  onAccountChanged?: (accountId:string) => void;
   onTaskOpen: (id:string) => void;
   onTaskDismiss: (id:string) => void;
   onDeleteTask: (id:string,onDeleted:()=>void) => void;

@@ -6,6 +6,7 @@ type ShareRole = 'view' | 'edit';
 type Share = { id: string; email: string; recipientLabel?:string; role: ShareRole; status: 'pending' | 'accepted'; expiresAt?: string };
 type InviteCode = {id:string;role:ShareRole;expiresAt:string};
 type RecipientSuggestion = {id:string;name:string;username?:string;emailHint:string;hasImage?:boolean};
+const recipientName = (match:RecipientSuggestion) => match.name || match.username || match.emailHint;
 const shareTime = new Intl.DateTimeFormat('th-TH', {dateStyle:'medium', timeStyle:'short', timeZone:'Asia/Bangkok'});
 const roleOptions = (role: ShareRole) => `<option value="view"${role === 'view' ? ' selected' : ''}>ดูได้</option><option value="edit"${role === 'edit' ? ' selected' : ''}>แก้ไขได้</option>`;
 
@@ -40,17 +41,19 @@ function shareStatus(share: Share) {
   return expiration <= Date.now() ? 'คำเชิญหมดอายุ' : `รอรับคำเชิญ · ถึง ${shareTime.format(expiration)}`;
 }
 
-export function openTaskShares(task: Pick<Task, 'id' | 'title'>, notify: (message: string) => void, collaboration = false, readOnly = false): () => void {
-  return openShares(task, notify, 'task', collaboration, { readOnly });
+export function openTaskShares(task: Pick<Task, 'id' | 'title'>, notify: (message: string) => void, collaboration = false, readOnly = false,
+  request: typeof api = api): () => void {
+  return openShares(task, notify, 'task', collaboration, { readOnly }, request);
 }
 
 export function openProjectShares(project: Pick<Project, 'id' | 'name'>, notify: (message: string) => void,
-  legacyTask?: Pick<Task, 'id' | 'title'>): () => void {
-  return openShares({ id: project.id, title: project.name }, notify, 'project', false, { legacyTask });
+  legacyTask?: Pick<Task, 'id' | 'title'>, request: typeof api = api): () => void {
+  return openShares({ id: project.id, title: project.name }, notify, 'project', false, { legacyTask }, request);
 }
 
 function openShares(target: { id: string; title: string }, notify: (message: string) => void, kind: ShareInvite['kind'],
-  collaboration = false, { legacyTask, manageOnly = false, readOnly = false }: { legacyTask?: Pick<Task, 'id' | 'title'>; manageOnly?: boolean; readOnly?: boolean } = {}): () => void {
+  collaboration: boolean, { legacyTask, manageOnly = false, readOnly = false }: { legacyTask?: Pick<Task, 'id' | 'title'>; manageOnly?: boolean; readOnly?: boolean },
+  request: typeof api): () => void {
   const dialog = document.createElement('dialog');
   const project = kind === 'project';
   const targetPath = `/api/${project ? 'projects' : 'tasks'}/${encodeURIComponent(target.id)}`;
@@ -125,8 +128,15 @@ function openShares(target: { id: string; title: string }, notify: (message: str
     selectedRecipients.delete(id);
     updateRecipientSelection();
   }
+  function loadRecipientImage(badge:HTMLElement, match:RecipientSuggestion) {
+    if (!match.hasImage) return;
+    const photo = new Image();
+    photo.alt = '';
+    photo.addEventListener('load', () => { if (badge.isConnected) badge.replaceChildren(photo); }, {once:true});
+    photo.src = `${targetPath}/invite-recipients/${encodeURIComponent(match.id)}/image`;
+  }
   function addSelectedRecipient(match:RecipientSuggestion) {
-    const name = match.name || match.username || match.emailHint;
+    const name = recipientName(match);
     const button = document.createElement('button');
     button.type = 'button';
     button.dataset.removeRecipient = match.id;
@@ -136,13 +146,7 @@ function openShares(target: { id: string; title: string }, notify: (message: str
     recipientPreview.append(button);
     selectedRecipients.set(match.id,button);
     updateRecipientSelection();
-    if (match.hasImage) {
-      const badge = button.querySelector<HTMLElement>('.avatar');
-      const photo = new Image();
-      photo.alt = '';
-      photo.addEventListener('load',()=>badge.replaceChildren(photo),{once:true});
-      photo.src = `${targetPath}/invite-recipients/${encodeURIComponent(match.id)}/image`;
-    }
+    loadRecipientImage(button.querySelector<HTMLElement>('.avatar'),match);
   }
   function chooseRecipient(index:number) {
     const matching = matches[index];
@@ -160,14 +164,16 @@ function openShares(target: { id: string; title: string }, notify: (message: str
     searchTimer = setTimeout(async()=>{
       recipientLoading.hidden = false;
       try {
-        const {recipients} = await api<{recipients:RecipientSuggestion[]}>(`${targetPath}/invite-recipients?q=${encodeURIComponent(query)}`);
+        const {recipients} = await request<{recipients:RecipientSuggestion[]}>(`${targetPath}/invite-recipients?q=${encodeURIComponent(query)}`);
         if (generation !== searchGeneration || !dialog.open) return;
         matches = recipients.filter(match=>!selectedRecipients.has(match.id));
         suggestions.innerHTML = matches.map((match,index)=>`<button type="button" id="share-recipient-${index}" tabindex="-1"
           role="option" aria-selected="false" data-recipient-index="${index}" class="share-suggestion">
-          <strong>${esc(match.name || match.username || match.emailHint)}</strong>
-          <small>${esc([match.username ? '@'+match.username : '',match.emailHint].filter(Boolean).join(' · '))}</small>
+          <span aria-hidden="true">${avatar({id:match.id,name:recipientName(match)})}</span>
+          <span class="share-suggestion-text"><strong>${esc(recipientName(match))}</strong>
+            <small>${esc([match.username ? '@'+match.username : '',match.emailHint].filter(Boolean).join(' · '))}</small></span>
         </button>`).join('');
+        suggestions.querySelectorAll<HTMLElement>('.avatar').forEach((badge,index)=>loadRecipientImage(badge,matches[index]));
         suggestions.hidden = !matches.length;
         identifier.setAttribute('aria-expanded',String(matches.length>0));
         setRecipientStatus(matches.length ? '' : 'ไม่พบบัญชีที่ตรงกัน');
@@ -243,7 +249,7 @@ function openShares(target: { id: string; title: string }, notify: (message: str
     identifier.disabled = value || delivery.value==='code';
   }
   async function load() {
-    const {shares, codes = [], emailAvailable} = await api<{shares: Share[]; codes?: InviteCode[]; emailAvailable?: boolean}>(endpoint);
+    const {shares, codes = [], emailAvailable} = await request<{shares: Share[]; codes?: InviteCode[]; emailAvailable?: boolean}>(endpoint);
     if (!dialog.open) return;
     const emailOption = delivery.querySelector<HTMLOptionElement>('option[value="email"]');
     emailOption.disabled = emailAvailable === false;
@@ -296,7 +302,7 @@ function openShares(target: { id: string; title: string }, notify: (message: str
   dialog.addEventListener('cancel', event => { if (changing) event.preventDefault(); });
   dialog.querySelector('[data-close-shares]').addEventListener('click', () => { if (!changing) close(); });
   dialog.querySelector('[data-legacy-shares]')?.addEventListener('click', () => {
-    closeLegacy = openShares(legacyTask, notify, 'task', false, { manageOnly: true });
+    closeLegacy = openShares(legacyTask, notify, 'task', false, { manageOnly: true }, request);
   });
   delivery.addEventListener('change', () => {
     clearSuggestions();
@@ -357,7 +363,7 @@ function openShares(target: { id: string; title: string }, notify: (message: str
         let firstError = '';
         for (const recipientId of recipientIds) {
           try {
-            await api(endpoint,'POST',{recipientId,role,delivery:mode});
+            await request(endpoint,'POST',{recipientId,role,delivery:mode});
             removeSelectedRecipient(recipientId);
             sent++;
           } catch (error) {
@@ -367,7 +373,7 @@ function openShares(target: { id: string; title: string }, notify: (message: str
         const failed = recipientIds.length - sent;
         return [sent ? `ส่งคำเชิญแล้ว ${sent} คน` : '', failed ? `ส่งคำเชิญไม่สำเร็จ ${failed} คน · ${firstError}` : ''].filter(Boolean).join('\n');
       }
-      const {link,code,codeId} = await api<{ok:boolean;link?:string;code?:string;codeId?:string}>(endpoint,'POST',
+      const {link,code,codeId} = await request<{ok:boolean;link?:string;code?:string;codeId?:string}>(endpoint,'POST',
         {identifier:recipient,role,delivery:mode});
       identifier.value = '';
       if (link) {
@@ -388,7 +394,7 @@ function openShares(target: { id: string; title: string }, notify: (message: str
     const {shareId, currentRole} = select.dataset;
     void perform(async () => {
       try {
-        await api(`${endpoint}/${encodeURIComponent(shareId)}`, 'PATCH', {role:select.value});
+        await request(`${endpoint}/${encodeURIComponent(shareId)}`, 'PATCH', {role:select.value});
       } catch (error) {
         select.value = currentRole;
         throw error;
@@ -403,7 +409,7 @@ function openShares(target: { id: string; title: string }, notify: (message: str
     if (button?.dataset.revokeCode) {
       const id = button.dataset.revokeCode;
       void perform(async () => {
-        await api(`${targetPath}/invite-codes/${encodeURIComponent(id)}`,'DELETE');
+        await request(`${targetPath}/invite-codes/${encodeURIComponent(id)}`,'DELETE');
         if (id === lastCodeId) {
           created.hidden = true;
           created.replaceChildren();
@@ -415,7 +421,7 @@ function openShares(target: { id: string; title: string }, notify: (message: str
     }
     if (!button?.hasAttribute('data-remove-share')) return;
     void perform(async () => {
-      await api(`${endpoint}/${encodeURIComponent(button.dataset.shareId)}`, 'DELETE');
+      await request(`${endpoint}/${encodeURIComponent(button.dataset.shareId)}`, 'DELETE');
       button.closest('li')?.remove();
       if (button.dataset.shareEmail.toLowerCase() === lastLinkEmail) {
         created.hidden = true;
