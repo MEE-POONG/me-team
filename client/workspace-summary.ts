@@ -1,18 +1,51 @@
-import { avatar, dateLabel, esc, icon, shiftDate, statusLabel, terminal, todayKey } from './ui';
-import type { AppState, Task, Workspace } from './types';
+import { avatar, contentSkeleton, dateLabel, entityImageSrc, esc, icon, projectColor, shiftDate, statusLabel, terminal, todayKey } from './ui';
+import { workspaceRoutePath } from '../shared/routes';
+import type { AppState, Project, Task, Workspace } from './types';
 
 export const overviewMetrics = [
   {key:'all', name:'งานหลักทั้งหมด', glyph:'layers'},
-  {key:'doing', name:'กำลังทำ', glyph:'activity'},
+  {key:'doing', name:'งานที่กำลังทำ', glyph:'activity'},
   {key:'overdue', name:'เลยกำหนด', glyph:'circle-alert'},
   {key:'done', name:'เสร็จแล้ว', glyph:'circle-check-big'},
 ];
 
 export function matchesOverviewMetric(task:Task, key:string, today = todayKey()) {
+  if (key === 'doing') return task.status === 'doing';
   if (task.parentId) return false;
   if (key === 'all') return true;
   if (key === 'overdue') return Boolean(task.dueDate && task.dueDate < today && !terminal.has(task.status));
   return task.status === key;
+}
+
+const projectDate = new Intl.DateTimeFormat('th-TH',{dateStyle:'medium',timeZone:'Asia/Bangkok'});
+
+export function renderWorkspaceProjects(projects: readonly Project[],
+  recent: readonly {id:string; lastActivityAt:string | null}[] | undefined, all = false) {
+  const activity = new Map<string,number>();
+  for (const {id,lastActivityAt} of recent ?? []) {
+    const timestamp = lastActivityAt ? Date.parse(lastActivityAt) : NaN;
+    if (Number.isFinite(timestamp) && timestamp > (activity.get(id) ?? -Infinity)) activity.set(id,timestamp);
+  }
+  const byName = (left:Project, right:Project) => left.name.localeCompare(right.name,'th') || left.id.localeCompare(right.id);
+  const shown = all ? [...projects].sort(byName) : projects.filter(project => activity.has(project.id))
+    .sort((left,right) => activity.get(right.id) - activity.get(left.id) || byName(left,right)).slice(0,12);
+  const heading = all ? '<h1 id="workspace-projects-title" tabindex="-1">โปรเจกต์ทั้งหมด</h1>'
+    : '<h2 id="workspace-projects-title">โปรเจกต์ล่าสุด</h2>';
+  const allProjects = all ? '' : `<a class="secondary workspace-projects-all" data-page="projects" href="${workspaceRoutePath('projects')}">ดูโปรเจกต์ทั้งหมด ${icon('arrow-right',15)}</a>`;
+  const rows = shown.map(project => {
+    const cover = entityImageSrc('projects',project.id,project.imageUrl);
+    const timestamp = activity.get(project.id);
+    return `<li><a class="my-project-link" href="${workspaceRoutePath('project',project.id)}" data-project="${esc(project.id)}">
+      <span class="project-symbol" style="--project:${projectColor(project.color)}" aria-hidden="true">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy" draggable="false">` : icon('folder',16)}</span>
+      <span class="summary-task-copy"><strong>${esc(project.name)}</strong>${timestamp === undefined ? '' : `<small><time datetime="${new Date(timestamp).toISOString()}">${projectDate.format(timestamp)}</time></small>`}</span>${icon('chevron-right',15)}
+    </a></li>`;
+  }).join('');
+  const empty = projects.length ? 'ยังไม่มีข้อมูลกิจกรรมล่าสุดของโปรเจกต์' : 'ยังไม่มีโปรเจกต์ในพื้นที่นี้';
+  const content = rows ? `<ul class="my-project-list workspace-projects-list">${rows}</ul>`
+    : !all && projects.length && recent === undefined ? contentSkeleton('กำลังโหลดโปรเจกต์ล่าสุด…','list')
+    : `<p class="summary-empty">${empty}</p>`;
+  return `<section class="summary-panel workspace-projects" aria-labelledby="workspace-projects-title">
+    <header class="workspace-projects-header">${heading}${allProjects}</header>${content}</section>`;
 }
 
 function byDueDate(a:Task, b:Task) {
@@ -60,7 +93,7 @@ function dueWeekChart(tasks:Task[], people:Map<string,AppState['people'][number]
   </section>`;
 }
 
-export function renderOverview(tasks:Task[], people:AppState['people'], workspace:Workspace, selectedDate:string) {
+export function renderOverview(tasks:Task[], people:AppState['people'], workspace:Workspace, selectedDate:string, recentProjects = '') {
   const today = todayKey();
   const cutoff = shiftDate(today,3);
   const roots = tasks.filter(task=>!task.parentId);
@@ -78,11 +111,12 @@ export function renderOverview(tasks:Task[], people:AppState['people'], workspac
   return `<div class="workspace-summary">
     <header class="heading"><div><h1 id="task-page-title" tabindex="-1">ภาพรวมงาน</h1><p>${esc(workspace.name)}</p></div>
       <div class="heading-actions"><button class="secondary" data-page="tasks">${icon('list',16)}รายการงาน</button><button class="primary" data-action="create">${icon('plus',18)}สร้างงาน</button></div></header>
-    <div class="stats summary-stats" aria-label="สรุปงานหลัก">${overviewMetrics.map(metric=>
+    <div class="stats summary-stats" aria-label="สรุปสถานะงาน">${overviewMetrics.map(metric=>
       `<button class="stat stat-${metric.key}" data-metric="${metric.key}">
-        <span class="stat-icon">${icon(metric.glyph,19)}</span><span class="summary-stat-copy"><span>${metric.name}</span><strong>${roots.filter(task=>matchesOverviewMetric(task,metric.key,today)).length}</strong></span>${icon('chevron-right',15)}
+        <span class="stat-icon">${icon(metric.glyph,19)}</span><span class="summary-stat-copy"><span>${metric.name}</span><strong>${tasks.filter(task=>matchesOverviewMetric(task,metric.key,today)).length}</strong></span>${icon('chevron-right',15)}
       </button>`).join('')}</div>
     ${dueWeekChart(tasks,names,today,selectedDate)}
+    ${recentProjects}
     <section class="summary-panel" aria-labelledby="attention-title">
       <header><h2 id="attention-title">งานที่ต้องติดตาม</h2><p>งานเลยกำหนดและงานที่ครบกำหนดภายใน 3 วัน</p></header>
       ${attention.length ? attention.map(task=>taskRow(task,[task.parentId ? titles.get(task.parentId) : '',task.dueDate<today?'เลยกำหนด':task.dueDate===today?'ครบกำหนดวันนี้':'ใกล้ถึงกำหนด'].filter(Boolean).join(' · '),

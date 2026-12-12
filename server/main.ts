@@ -16,6 +16,7 @@ import { ApiError, choice, stringField } from './tasks.ts';
 import { idField } from './task-validation.ts';
 import { getState } from './state.ts';
 import { readMemberProfile } from './member-profiles.ts';
+import { readRecentProjects } from './recent-projects.ts';
 import { createDemo } from './seed.ts';
 import { getReminders, updateReminders } from './reminders.ts';
 import { getNotifications, updateNotifications } from './notifications.ts';
@@ -64,6 +65,7 @@ const inviteRecipientPath = /^\/api\/(tasks|projects)\/([\w-]+)\/invite-recipien
 const collaborationInvitationsPath = '/api/collaboration/invitations';
 const collaborationInvitationPath = /^\/api\/collaboration\/invitations\/([\w-]+)$/;
 const memberProfilePath = /^\/api\/workspaces\/([\w-]+)\/members\/([\w-]+)\/profile$/;
+const recentProjectsPath = /^\/api\/workspaces\/([\w-]+)\/recent-projects$/;
 
 function json(res: ServerResponse, status: number, data: unknown) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -150,6 +152,8 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
     if (user.demo && body.type === 'group') throw new ApiError(403, 'กรุณาสมัครสมาชิกหรือเข้าสู่ระบบก่อนสร้างทีม');
     return { id: await createWorkspace(store, user.id, body) };
   }
+  const recentProjects = method === 'GET' && recentProjectsPath.exec(path);
+  if (recentProjects) return readRecentProjects(store,user.id,recentProjects[1]);
   const team = /^\/api\/workspaces\/([\w-]+)$/.exec(path);
   if (method === 'PATCH' && team) {
     if (user.demo) throw new ApiError(403, 'กรุณาเข้าสู่ระบบด้วยบัญชีจริง');
@@ -521,7 +525,7 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
         return json(res,200,{ok:true,...(result.replayed ? {replayed:true} : {})});
       }
       const stateStarted = method === 'GET' && path === '/api/state' ? performance.now() : null;
-      const snapshot = stateStarted !== null || method === 'GET' && (memberProfilePath.test(path) || projectDeleteReviewPath.test(path) || projectOperationReceiptPath.test(path)
+      const snapshot = stateStarted !== null || method === 'GET' && (memberProfilePath.test(path) || recentProjectsPath.test(path) || projectDeleteReviewPath.test(path) || projectOperationReceiptPath.test(path)
         || taskDeleteReviewPath.test(path) || taskProjectMoveReviewPath.test(path) || taskCreationReceiptPath.test(path)
         || taskCommentSubmissionPath.test(path) || taskChecklistSubmissionPath.test(path) || teamInviteRecipientsPath.test(path)
         || /^\/api\/tasks\/[\w-]+\/board$/.test(path));

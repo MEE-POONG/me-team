@@ -171,6 +171,15 @@ h1,h2,h3,h4,p{margin:0}
 .nav-link.active{color:var(--accent-strong);background:var(--accent-soft);font-weight:640}
 .nav-link.active>svg{color:var(--accent)}
 .nav-count{margin-left:auto;background:color-mix(in srgb,var(--tone-violet) 10%,var(--rail));color:var(--tone-violet);font-size:10px;padding:0 6px;border-radius:5px}
+.side-nav{scrollbar-color:color-mix(in srgb,var(--accent) 68%,var(--muted)) var(--rail)}
+@supports not (scrollbar-color: auto){
+  .side-nav::-webkit-scrollbar-thumb{background:color-mix(in srgb,var(--accent) 68%,var(--muted));border-radius:8px}
+  .side-nav::-webkit-scrollbar-track{background:var(--rail)}
+}
+.work-section-nav{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 18px;border-bottom:1px solid var(--line)}
+.work-section-nav a{display:inline-flex;align-items:center;gap:8px;padding:8px 12px;min-height:40px;border-bottom:2px solid transparent;color:var(--muted);font-size:14px}
+.work-section-nav a:hover{color:var(--text);background:var(--surface-2)}
+.work-section-nav a[aria-current="page"]{border-bottom-color:var(--accent);color:var(--accent-strong);font-weight:650}
 .nav-section{border-top:1px solid var(--line);margin:22px 0 0;padding-top:19px}
 .project-nav-item{display:flex;align-items:center;gap:2px;margin:2px 0}
 .project-nav-item .project-link{flex:1;min-width:0;margin:0}
@@ -351,6 +360,10 @@ h1,h2,h3,h4,p{margin:0}
 .my-project-link strong{flex:1;min-width:0;overflow-wrap:anywhere}
 .my-project-link .project-symbol{width:32px;height:32px;border-radius:7px}
 .my-project-link>.icon{flex:none;color:var(--muted)}
+.workspace-projects>.workspace-projects-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
+.workspace-projects .workspace-projects-list{padding:13px 16px}
+.workspace-projects-list .summary-task-copy{flex:1;min-width:0}
+.workspace-projects-feedback{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 16px}
 .member-stack{margin-left:auto;gap:0;color:var(--muted);padding:5px 0}
 .member-stack>.avatar{width:23px;height:23px;font-size:9.5px;border:2px solid var(--surface);margin-left:-5px}
 .member-stack>span:last-child{font-size:11px;margin-left:6px}.member-stack:hover{color:var(--accent)}

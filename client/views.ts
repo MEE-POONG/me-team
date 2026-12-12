@@ -3,7 +3,7 @@ import { avatar, canMoveAcrossBoardColumns, canReorderBoardCard, creationDestina
 import { entityImageSrc } from './entity-image';
 import { positionFieldPopover } from './dropdown';
 import type { Person, Project, Task, Workspace } from './types';
-import { boardMoveMembershipMessage, taskBoardColumn, taskBoardColumnIds, type BoardColumn, type TaskBoard } from '../shared/task-board';
+import { boardMoveMembershipMessage, taskBoardColumn, taskBoardColumnIds, taskBoardColumnTitle, taskBoardDisplayOrder, type BoardColumn, type TaskBoard } from '../shared/task-board';
 import { isDecisionStage, statusLabel, statusOrder, workflowSteps, type Plan, type Status } from '../shared/workflow';
 import { requiresCompletedPredecessors } from '../shared/project-sequence';
 
@@ -19,6 +19,7 @@ export type BoardCardMove = {
 export interface ViewContext {
   view: View;
   listMode: 'card' | 'list';
+  flatList?: boolean;
   tasks: Task[];
   allTasks: Task[];
   workspaces: Workspace[];
@@ -83,7 +84,8 @@ function scope(ctx: ViewContext) {
   const workspaces = new Map((ctx.workspaces || []).map(w => [w.id, w]));
   const allTasks = ctx.allTasks || ctx.tasks;
   const visibleBoardIds = ctx.taskBoard ? taskBoardColumnIds(ctx.taskBoard) : [];
-  return { ...ctx, projects, people, workspaces, allTasks, visibleBoardIds, today: todayKey() };
+  const boardDisplayOrder = ctx.taskBoard ? taskBoardDisplayOrder(ctx.taskBoard,visibleBoardIds) : [];
+  return { ...ctx, projects, people, workspaces, allTasks, visibleBoardIds, boardDisplayOrder, today: todayKey() };
 }
 function workspaceName(task: Task, env: ViewEnv) {
   return env.showWorkspace ? env.workspaces.get(task.workspaceId)?.name || '' : '';
@@ -236,7 +238,8 @@ function taskCard(task: Task, env: ViewEnv, progress?: {total:number,done:number
 }
 function list(env: ViewEnv) {
   if (!env.tasks.length) return emptyList(env);
-  const { roots } = taskTree(orderedTasks(env));
+  const ordered = orderedTasks(env);
+  const roots = env.flatList ? ordered : taskTree(ordered).roots;
   if (env.listMode === 'card') {
     const progress = new Map<string,{total:number,done:number}>();
     for (const task of env.allTasks) {
@@ -287,18 +290,14 @@ function boardColumns(env: ViewEnv) {
   return statusOrder.filter(status => visible.has(status));
 }
 function board(env: ViewEnv) {
-  const custom = env.taskBoard?.columns ?? [];
-  const columns: BoardColumn[] = [
-    ...boardColumns(env).map(id => ({id,title:env.taskBoard?.names?.[id] ?? statusLabel[id]})),
-    ...custom,
-  ];
-  const visible = env.taskBoard ? env.visibleBoardIds.map(id=>({
-    id,title:env.taskBoard?.names?.[id] ?? statusLabel[id] ?? custom.find(column=>column.id===id)?.title ?? id,
-  })) : columns;
+  const visible: BoardColumn[] = env.taskBoard
+    ? env.boardDisplayOrder.map(id => ({id,title:taskBoardColumnTitle(env.taskBoard,id) ?? id}))
+    : boardColumns(env).map(id => ({id,title:statusLabel[id]}));
+  const canReorder = Boolean(env.onBoardChange) && visible.length > 1;
   const tools = env.taskBoard && env.onBoardChange ? `<div class="mt-board-toolbar">
     <div class="mt-board-tools">${columnEditor()}</div>
   </div>` : '';
-  return `${tools}<div class="mt-board${env.taskBoard ? ' mt-subtask-board' : ''}"${env.taskBoard ? ' id="task-board-columns"' : ''} role="region" aria-label="คอลัมน์บอร์ดงาน" tabindex="0">${visible.map(column => {
+  return `${tools}<div class="mt-board${env.taskBoard ? ' mt-subtask-board' : ''}"${env.taskBoard ? ' id="task-board-columns"' : ''} role="region" aria-label="คอลัมน์บอร์ดงาน" tabindex="0">${visible.map((column,index) => {
     const {id,title} = column;
     const tasks = env.tasks.filter(task => cardColumn(task, env) === id)
       .sort((a,b) => (env.taskBoard ? a.boardPlacement?.rank ?? Infinity : 0) - (env.taskBoard ? b.boardPlacement?.rank ?? Infinity : 0));
@@ -306,9 +305,11 @@ function board(env: ViewEnv) {
     const draft = env.quickCreateDraft?.(isCustom ? id : undefined);
     const canMoveColumnCards = visible.length > 1 && Boolean(env.onMoveBoardColumnCards) && tasks.some(canMoveAcrossBoardColumns);
     return `<section class="mt-column mt-s-${isCustom ? 'todo' : id}" data-lane="${id}">
-      <header class="mt-column-head"><span class="mt-status"><i></i>${esc(title)}</span><span class="mt-group-count">${tasks.length}</span>
-        ${env.onRenameBoardColumn || canMoveColumnCards ? columnMenu(column,Boolean(env.onRenameBoardColumn),
-          visible.length > 1 && Boolean(env.onDeleteBoardColumn),canMoveColumnCards) : ''}
+      <header class="mt-column-head">${canReorder ? `<span class="mt-column-grip" data-column-drag="${esc(id)}" aria-hidden="true" title="ลากเพื่อจัดลำดับคอลัมน์">${icon('grip-vertical',16)}</span>` : ''}
+        <span class="mt-status"><i></i>${esc(title)}</span><span class="mt-group-count">${tasks.length}</span>
+        ${env.onRenameBoardColumn || canMoveColumnCards || canReorder ? columnMenu(column,Boolean(env.onRenameBoardColumn),
+          visible.length > 1 && Boolean(env.onDeleteBoardColumn),canMoveColumnCards,canReorder && index > 0,
+          canReorder && index < visible.length - 1) : ''}
       </header>
       <div class="mt-card-list">${tasks.map(task => boardCard(task, env)).join('')}</div>
       ${(id === 'todo' || isCustom) && env.canCreate !== false ? `<details class="mt-board-add"${draft ? ' open' : ''}><summary>${icon('plus', 15)} ${env.taskBoard ? 'เพิ่มงานย่อย' : 'เพิ่มงาน'}</summary>
@@ -331,12 +332,14 @@ function columnEditor() {
   </details>`;
 }
 
-function columnMenu(column: BoardColumn, canRename: boolean, canDelete: boolean, canMoveCards: boolean) {
+function columnMenu(column: BoardColumn, canRename: boolean, canDelete: boolean, canMoveCards: boolean, canMoveLeft: boolean, canMoveRight: boolean) {
   const id = esc(column.id), title = esc(column.title), menuId = `mt-column-menu-${id}`;
   return `<button type="button" class="mt-icon-button mt-column-menu-trigger" data-column-menu-trigger="${id}"
       popovertarget="${menuId}" aria-label="ตัวเลือกคอลัมน์ ${title}" title="ตัวเลือกคอลัมน์">${icon('ellipsis',18)}</button>
     <div class="mt-column-menu" id="${menuId}" popover="auto" role="group" aria-label="ตัวเลือกคอลัมน์ ${title}">
       ${canRename ? `<button type="button" data-action="rename-board-column" data-id="${id}">${icon('pencil',15)}เปลี่ยนชื่อคอลัมน์</button>` : ''}
+      ${canMoveLeft ? `<button type="button" data-action="move-column-left" data-id="${id}">${icon('arrow-left',15)}เลื่อนคอลัมน์ไปซ้าย</button>` : ''}
+      ${canMoveRight ? `<button type="button" data-action="move-column-right" data-id="${id}">${icon('arrow-right',15)}เลื่อนคอลัมน์ไปขวา</button>` : ''}
       ${canMoveCards ? `<button type="button" data-action="move-board-column-cards" data-id="${id}">${icon('arrow-left-right',15)}ย้ายงานจากคอลัมน์</button>` : ''}
       ${canDelete ? `<button type="button" class="danger" data-action="delete-board-column" data-id="${id}">${icon('trash-2',15)}ลบคอลัมน์</button>` : ''}
     </div>`;
@@ -471,6 +474,21 @@ export const quickCreateTitleSelector = '[data-board-create]:not([data-column-ac
 export function renderViews(container: HTMLElement, ctx: ViewContext) {
   const env = scope(ctx);
   container.innerHTML = `<div class="mt-view">${(views[ctx.view] || list)(env)}</div>`;
+  const board = container.querySelector<HTMLElement>('.mt-subtask-board');
+  let reordering = false;
+  async function moveColumn(columnId: string, targetColumnId: string | undefined) {
+    if (!ctx.onBoardChange || reordering || !targetColumnId || columnId === targetColumnId) return;
+    reordering = true;
+    board.setAttribute('aria-busy','true');
+    try {
+      await ctx.onBoardChange({action:'reorder',columnId,targetColumnId,expectedOrder:env.boardDisplayOrder});
+    } catch (error) {
+      ctx.notify(error.message);
+    } finally {
+      reordering = false;
+      board.removeAttribute('aria-busy');
+    }
+  }
   if (!CSS.supports('position-area', 'block-end span-inline-start')) {
     for (const menu of container.querySelectorAll<HTMLElement>('.mt-column-menu')) {
       const trigger = menu.previousElementSibling as HTMLButtonElement;
@@ -508,6 +526,12 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
       case 'delete-task': ctx.onDeleteTask?.(id); return;
       case 'rename-board-column': ctx.onRenameBoardColumn?.(id); return;
       case 'delete-board-column': ctx.onDeleteBoardColumn?.(id); return;
+      case 'move-column-left':
+      case 'move-column-right': {
+        const position = env.boardDisplayOrder.indexOf(id);
+        void moveColumn(id,env.boardDisplayOrder[position + (action === 'move-column-left' ? -1 : 1)]);
+        return;
+      }
       case 'move-board-card': ctx.onMoveBoardCard?.(id); return;
       case 'move-board-column-cards': ctx.onMoveBoardColumnCards?.(id); return;
       case 'create': ctx.onCreate(date ? { dueDate: date } : {}); return;
@@ -571,8 +595,8 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
     ctx.onQuickCreateDraft?.(input.value,input.form.dataset.columnId);
   };
   let dragging: Task | undefined;
-  const highlights = ['mt-drop', 'mt-place-before', 'mt-place-after'];
-  function clearDrop() { container.querySelectorAll('.mt-drop, .mt-place-before, .mt-place-after').forEach(el => el.classList.remove(...highlights)); }
+  const highlights = ['mt-drop', 'mt-place-before', 'mt-place-after', 'mt-column-before', 'mt-column-after'];
+  function clearDrop() { container.querySelectorAll(highlights.map(name => `.${name}`).join(',')).forEach(el => el.classList.remove(...highlights)); }
   function endDrag() {
     dragging = undefined;
     delete container.dataset.boardDragging;
@@ -624,16 +648,17 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
     moveCard(task, lane.dataset.lane as Status, anchor, anchor ? lowerHalf(anchor,event.clientY) : false);
   };
   container.ondragend = endDrag;
-  const board = container.querySelector<HTMLElement>('.mt-subtask-board');
-  if (!board || !ctx.onPlaceBoardCard) return;
+  if (!board || !(ctx.onPlaceBoardCard || ctx.onBoardChange)) return;
   board.onpointerdown = event => {
-    const grip = closest(event.target,'[data-touch-drag]');
+    const grip = closest(event.target,'[data-touch-drag], [data-column-drag]');
     if (!grip || !event.isPrimary || event.button !== 0) return;
+    const columnId = grip.dataset.columnDrag;
+    if (columnId && reordering) return;
     const task = ctx.tasks.find(item=>item.id===grip.dataset.touchDrag);
-    if (!task) return;
+    if (!columnId && !task) return;
     event.preventDefault();
     const pointerId = event.pointerId;
-    const origin = closest(grip,'[data-board-card]');
+    const origin = closest(grip,columnId ? '[data-lane]' : '[data-board-card]');
     const startX = event.clientX, startY = event.clientY;
     let x = startX, y = startY;
     let preview: HTMLElement | undefined;
@@ -643,7 +668,12 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
     function hitTest() {
       const hit = document.elementFromPoint(x,y);
       const lane = closest(hit,'[data-lane]');
-      if (!lane || !board.contains(lane) || !canPlaceBoardCard(task,lane.dataset.lane as Status,env)) return;
+      if (!lane || !board.contains(lane)) return;
+      if (columnId) {
+        if (lane === origin) return;
+        return {lane,after:env.boardDisplayOrder.indexOf(columnId) < env.boardDisplayOrder.indexOf(lane.dataset.lane)};
+      }
+      if (!canPlaceBoardCard(task,lane.dataset.lane as Status,env)) return;
       const card = closest(hit,'[data-board-card]');
       return {lane,card,after:card ? lowerHalf(card,y) : false};
     }
@@ -659,7 +689,8 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
       preview.style.transform = `translate(${Math.min(x+12,innerWidth-preview.offsetWidth-8)}px,${Math.max(4,y-preview.offsetHeight-12)}px)`;
       clearDrop();
       const hit = hitTest();
-      if (hit) {
+      if (hit && columnId) hit.lane.classList.add(hit.after ? 'mt-column-after' : 'mt-column-before');
+      else if (hit) {
         hit.lane.classList.add('mt-drop');
         if (hit.card && hit.card !== origin) hit.card.classList.add(hit.after?'mt-place-after':'mt-place-before');
       }
@@ -667,6 +698,7 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
     }
     function finish(event?:PointerEvent) {
       if (event && event.pointerId !== pointerId) return;
+      if (event) { x = event.clientX; y = event.clientY; }
       const hit = preview && event?.type==='pointerup' ? hitTest() : undefined;
       listeners.abort();
       cancelAnimationFrame(frame);
@@ -674,7 +706,9 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
       origin.classList.remove('mt-touch-origin');
       board.classList.remove('mt-touch-moving');
       endDrag();
-      if (hit) moveCard(task,hit.lane.dataset.lane as Status,hit.card,hit.after);
+      if (!hit) return;
+      if (columnId) void moveColumn(columnId,hit.lane.dataset.lane);
+      else moveCard(task,hit.lane.dataset.lane as Status,hit.card,hit.after);
     }
     grip.addEventListener('pointermove',move=>{
       if (move.pointerId !== pointerId) return;
@@ -684,7 +718,7 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
       preview = document.createElement('div');
       preview.className = 'mt-touch-preview';
       preview.setAttribute('aria-hidden','true');
-      preview.textContent = task.title;
+      preview.textContent = columnId ? taskBoardColumnTitle(ctx.taskBoard,columnId) : task.title;
       document.body.append(preview);
       origin.classList.add('mt-touch-origin');
       board.classList.add('mt-touch-moving');

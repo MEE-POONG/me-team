@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import nodemailer from 'nodemailer';
 import { nextStatus } from '../shared/workflow.ts';
-import { taskBoardColumn, taskBoardColumnIds } from '../shared/task-board.ts';
+import { boardColumnOrderChangedCode, taskBoardColumn, taskBoardColumnIds, taskBoardDisplayOrder } from '../shared/task-board.ts';
 import { parseWorkspaceRoute, readTaskBoardLink, readTaskLink, taskBoardLinkPath, workspaceRoutePath } from '../shared/routes.ts';
 import { openDatabase } from './database.ts';
 import { atomic, rows } from './mongo.ts';
@@ -80,6 +80,89 @@ async function fixture(t, getShareMail?:()=>TaskShareMail | null) {
     return {store, origin, request, call, advance, acceptCollaboration, state:() => call('GET','state'), register};
   };
 }
+
+test('recent projects uses visible activity only and limits the active team or organization', async t => {
+  const client = await fixture(t);
+  const owner = client(), member = client(), collaborator = client(), outsider = client();
+  const {id:ownerId} = await owner.register('recent-project-owner@example.test');
+  const {id:memberId} = await member.register('recent-project-member@example.test');
+  const {id:collaboratorId} = await collaborator.register('recent-project-work-member@example.test');
+  await outsider.register('recent-project-outsider@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมทดสอบกิจกรรมโปรเจกต์'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  await member.call('POST','join',{token});
+  await collaborator.call('POST','join',{token});
+  const {id:publicProject} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์ที่ทุกคนอ่านงานได้'},201);
+  const {id:privateProject} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์ที่มีงานจำกัดสิทธิ์'},201);
+  const {id:publicTask} = await owner.call('POST','tasks',{workspaceId,projectId:publicProject,title:'งานทีมทั่วไป'},201);
+  const {id:privateTask} = await owner.call('POST','tasks',{workspaceId,projectId:privateProject,title:'งานจำกัดสิทธิ์'},201);
+  const workAccess = `tasks/${privateTask}/work-access`;
+  const {revision} = await owner.call('GET',workAccess);
+  await owner.call('PATCH',workAccess,{revision,memberIds:[collaboratorId]});
+
+  const path = `workspaces/${workspaceId}/recent-projects`;
+  await outsider.call('GET',path,undefined,404);
+  await client().call('GET',path,undefined,401);
+  const workspaces = rows(owner.store,'workspaces');
+  const workspaceRevision = async () => (await workspaces.findOne({_id:workspaceId})).mutationVersion;
+  const publicComment = await owner.call('POST',`tasks/${publicTask}/comments`,{body:'ความคิดเห็นในงานทีม'},201);
+  const beforeRead = await workspaceRevision();
+  const memberResponse = await member.request('GET',path,undefined,{[expectedAccountHeader]:memberId});
+  assert.equal(memberResponse.status,200);
+  assert.match(memberResponse.headers.get('cache-control'),/no-store/);
+  const memberFeed = await memberResponse.json();
+  assert.equal(memberFeed.accountId,memberId);
+  assert.equal(memberFeed.workspaceId,workspaceId);
+  assert.deepEqual(memberFeed.projects.map(project=>project.id),[publicProject,privateProject]);
+  const comments = rows(owner.store,'comments');
+  assert.equal(memberFeed.projects[0].lastActivityAt,(await comments.findOne({_id:publicComment.id})).createdAt);
+  assert.equal(await workspaceRevision(),beforeRead);
+  const staleAccount = await member.request('GET',path,undefined,{[expectedAccountHeader]:ownerId});
+  assert.equal(staleAccount.status,409);
+  assert.equal((await staleAccount.json()).code,expectedAccountConflictCode);
+
+  const privateComment = await owner.call('POST',`tasks/${privateTask}/comments`,{body:'ความเห็นในงานจำกัดสิทธิ์'},201);
+  const privateDate = (await comments.findOne({_id:privateComment.id})).createdAt;
+  assert.deepEqual(await member.call('GET',path),memberFeed);
+  const collaboratorFeed = await collaborator.call('GET',path);
+  assert.deepEqual(collaboratorFeed.projects.map(project=>project.id),[privateProject,publicProject]);
+  assert.equal(collaboratorFeed.projects[0].lastActivityAt,privateDate);
+  const ownerFeed = await owner.call('GET',path);
+  assert.equal(ownerFeed.projects[0].id,privateProject);
+  assert.ok(ownerFeed.projects[0].lastActivityAt >= privateDate);
+
+  // A retained history entry can have its own access scope even after the task is visible.
+  const hiddenDate = '2099-01-05T00:00:00.000Z';
+  await rows(owner.store,'history').insertOne({_id:randomUUID(),taskId:publicTask,createdAt:hiddenDate,seq:Number.MAX_SAFE_INTEGER,
+    workScope:{workspaceId,workAccessRootId:privateTask}});
+  await rows(owner.store,'history').insertOne({_id:randomUUID(),taskId:publicTask,createdAt:'2099-02-01T00:00:00.000Z',seq:3,
+    workScope:{workspaceId:randomUUID(),workAccessRootId:privateTask}});
+  assert.deepEqual(await member.call('GET',path),memberFeed);
+  assert.deepEqual((await collaborator.call('GET',path)).projects[0],{id:publicProject,lastActivityAt:hiddenDate});
+  assert.deepEqual((await owner.call('GET',path)).projects[0],{id:publicProject,lastActivityAt:hiddenDate});
+
+  const {id:organization} = await owner.call('POST','workspaces',{type:'organization',name:'บริษัททดสอบโปรเจกต์ล่าสุด'},201);
+  const organizationPath = `workspaces/${organization}/recent-projects`;
+  assert.deepEqual(await owner.call('GET',organizationPath),{accountId:ownerId,workspaceId:organization,projects:[]});
+  const personal = (await owner.state()).workspaces.find(workspace=>workspace.type==='personal');
+  await owner.call('GET',`workspaces/${personal.id}/recent-projects`,undefined,404);
+  const documents = Array.from({length:14},(_,index)=>{
+    const id = randomUUID();
+    return {_id:id,id,workspaceId:organization,seq:index,name:`โปรเจกต์ลำดับ ${index+1}`,
+      createdAt:new Date(Date.UTC(2025,0,index+1)).toISOString(),creatorId:ownerId};
+  });
+  await rows(owner.store,'projects').insertMany(documents);
+  assert.deepEqual((await owner.call('GET',organizationPath)).projects,documents.toReversed().slice(0,12)
+    .map(project=>({id:project.id,lastActivityAt:project.createdAt})));
+  assert.deepEqual(await member.call('GET',path),memberFeed);
+
+  const newerDate = '2099-01-04T00:00:00.000Z';
+  await rows(owner.store,'history').insertMany([
+    {_id:randomUUID(),taskId:publicTask,createdAt:newerDate,seq:1},
+    {_id:randomUUID(),taskId:publicTask,createdAt:'2099-01-03T00:00:00.000Z',seq:2},
+  ]);
+  assert.deepEqual((await member.call('GET',path)).projects[0],{id:publicProject,lastActivityAt:newerDate});
+});
 
 test('project summaries respect membership, revalidate card updates and isolate personal folders', async t => {
   const client = await fixture(t);
@@ -3278,8 +3361,12 @@ test('a personal project can move into a group where its owner is a regular memb
   const {review,tasks} = await owner.call('POST',move,input);
   assert.equal(tasks,1);
   await owner.call('POST',move,{...input,review});
-  assert.equal((await owner.state()).projects.find(project=>project.id===projectId)?.workspaceId,destinationId);
-  assert.equal((await owner.call('GET',`tasks/${taskId}`)).workspaceId,destinationId);
+  const snapshot = await owner.state();
+  const movedTask = snapshot.tasks.find(task=>task.id===taskId);
+  assert.equal(snapshot.projects.find(project=>project.id===projectId)?.workspaceId,destinationId);
+  assert.equal(movedTask?.workspaceId,destinationId);
+  assert.equal(movedTask?.projectId,projectId);
+  assert.equal((await owner.call('GET',`tasks/${taskId}`)).taskKey,movedTask?.taskKey);
 });
 
 test('reviewed project operations are account and workspace bound and replay exactly once', async t => {
@@ -3366,6 +3453,8 @@ test('workspace route helpers map each section and project to its own path', () 
   assert.equal(workspaceRoutePath('shared'),'/workspace/shared');
   assert.equal(workspaceRoutePath('inbox'),'/workspace/inbox');
   assert.equal(workspaceRoutePath('trash'),'/workspace/trash');
+  assert.equal(workspaceRoutePath('guide'),'/workspace/guide');
+  assert.equal(workspaceRoutePath('projects'),'/workspace/projects');
   assert.equal(workspaceRoutePath('project','proj-123'),'/workspace/projects/proj-123');
   assert.deepEqual(parseWorkspaceRoute('/workspace'),{page:'overview',projectId:null});
   assert.deepEqual(parseWorkspaceRoute('/workspace/overview'),{page:'overview',projectId:null});
@@ -3374,14 +3463,17 @@ test('workspace route helpers map each section and project to its own path', () 
   assert.deepEqual(parseWorkspaceRoute('/workspace/shared'),{page:'shared',projectId:null});
   assert.deepEqual(parseWorkspaceRoute('/workspace/inbox'),{page:'inbox',projectId:null});
   assert.deepEqual(parseWorkspaceRoute('/workspace/trash'),{page:'trash',projectId:null});
+  assert.deepEqual(parseWorkspaceRoute('/workspace/guide/'),{page:'guide',projectId:null});
+  assert.deepEqual(parseWorkspaceRoute('/workspace/projects'),{page:'projects',projectId:null});
   assert.deepEqual(parseWorkspaceRoute('/workspace/projects/proj-123'),{page:'project',projectId:'proj-123'});
   assert.equal(parseWorkspaceRoute('/workspace/unknown'),null);
-  assert.equal(parseWorkspaceRoute('/workspace/projects/'),null);
+  assert.deepEqual(parseWorkspaceRoute('/workspace/projects/'),{page:'projects',projectId:null});
   const url = (path:string) => new URL(path,'http://localhost');
   assert.equal(readTaskLink(url('/workspace/tasks?task=task-42')),'task-42');
   assert.equal(readTaskLink(url('/workspace/projects/proj-123?task=task-42')),'task-42');
   assert.equal(readTaskLink(url('/workspace/shared/projects/proj-123?task=task-42')),'task-42');
   assert.equal(readTaskLink(url('/guide?task=task-42')),null);
+  assert.equal(readTaskLink(url('/workspace/guide?task=task-42')),null);
   assert.equal(readTaskLink(url('/workspace/tasks?task=%2Fbad')),null);
   assert.equal(readTaskBoardLink(url('/workspace/tasks?board=task-42')),'task-42');
   assert.equal(readTaskLink(url('/workspace/tasks?board=task-42')),null);
@@ -3390,6 +3482,7 @@ test('workspace route helpers map each section and project to its own path', () 
   assert.equal(taskBoardLinkPath(url('/workspace/shared?board=task-42&task=%2Fbad')),'/workspace/shared?board=task-42');
   assert.equal(taskBoardLinkPath(url('/workspace/tasks?board=%2Fbad')),null);
   assert.equal(taskBoardLinkPath(url('/guide?board=task-42')),null);
+  assert.equal(taskBoardLinkPath(url('/workspace/guide?board=task-42')),null);
 });
 
 test('signed-in real accounts redirect from / and /register to /workspace while guests and demo visitors stay', async t => {
@@ -4160,6 +4253,47 @@ test('deleting a subtask board column keeps its cards and their workflow status'
   assert.equal((await child()).status,'todo');
   await owner.call('PATCH',path,{action:'delete',columnId:'done'});
   await owner.call('PATCH',path,{action:'delete',columnId:'doing'},400);
+});
+
+test('reordering board columns persists the display order and preserves card placement', async t => {
+  const makeClient = await fixture(t);
+  const owner = makeClient(), member = makeClient();
+  await owner.register('column-order-owner@example.test');
+  const {id:memberId} = await member.register('column-order-member@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมจัดลำดับคอลัมน์'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  await member.call('POST','join',{token});
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์จัดลำดับ'},201);
+  await owner.call('PATCH',`projects/${projectId}/members`,{action:'add',userId:memberId});
+  await member.acceptCollaboration(projectId,'member');
+  const {id:parentId} = await owner.call('POST','tasks',{workspaceId,projectId,title:'บอร์ดจัดลำดับ'},201);
+  const path = `tasks/${parentId}/board`;
+  const task = async (id:string) => (await owner.state()).tasks.find(task=>task.id === id);
+  const board = async () => (await task(parentId)).board ?? {};
+  await owner.call('PATCH',path,{action:'delete',columnId:'todo'});
+  await owner.call('PATCH',path,{action:'add',title:'ตรวจเอกสาร'});
+  const [custom] = (await board()).columns;
+  const {id:legacyId} = await owner.call('POST','tasks',{workspaceId,projectId,parentId,title:'การ์ดที่ไม่มีตำแหน่ง'},201);
+  const {id:placedId} = await owner.call('POST','tasks',{workspaceId,projectId,parentId,title:'การ์ดในคอลัมน์ใหม่',boardColumn:custom.id},201);
+  const placed = await task(placedId);
+  const command = {action:'reorder',columnId:custom.id,targetColumnId:'doing',expectedOrder:['doing','done',custom.id]};
+  await member.call('PATCH',path,command,403);
+  assert.deepEqual(taskBoardDisplayOrder(await board()),command.expectedOrder);
+  await owner.call('PATCH',path,{...command,targetColumnId:'missing'},400);
+  await owner.call('PATCH',path,command);
+  assert.deepEqual(taskBoardDisplayOrder(await board()),[custom.id,'doing','done']);
+  assert.deepEqual(await task(placedId),placed);
+  assert.equal(taskBoardColumn(await task(legacyId),taskBoardColumnIds(await board())),'doing');
+
+  const stale = await owner.call('PATCH',path,{...command,targetColumnId:'done'},409);
+  assert.equal(stale.code,boardColumnOrderChangedCode);
+  await owner.call('PATCH',path,{action:'rename',columnId:custom.id,title:'ตรวจและอนุมัติ'});
+  await owner.call('PATCH',path,{action:'add',title:'คอลัมน์ถัดไป'});
+  const updated = await board();
+  assert.equal(updated.columns[0].title,'ตรวจและอนุมัติ');
+  assert.deepEqual(taskBoardDisplayOrder(updated),[custom.id,'doing','done',updated.columns[1].id]);
+  await owner.call('PATCH',path,{action:'delete',columnId:'done'});
+  assert.deepEqual(taskBoardDisplayOrder(await board()),[custom.id,'doing',updated.columns[1].id]);
 });
 
 test('renaming a board column rejects a stale title and preserves other column edits', async t => {

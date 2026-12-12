@@ -1,5 +1,6 @@
 import { ApiError, api, apiForAccount, apiJson, assigneeChoices, avatar, canMoveAcrossBoardColumns, contentSkeleton, createRequestId, creationDestination, esc, icon, loadingPopup, priorityLabel, projectColor, setLoadingNotice, statusLabel, updateAssigneeCount } from './ui';
 import { expectedAccountConflictCode } from '../shared/request-account';
+import { workspaceRoutePath } from '../shared/routes';
 import { BoardMoveUnconfirmed, createBoardMove, sendBoardMove, type BoardMoveRequest } from './board-move';
 import { planFields, handlePlanFieldChange } from './plan-fields';
 import { bindImagePreviews, entityImageSrc, imageEditor, saveEntityImage, validateImageSelection, type ImageEntity } from './entity-image';
@@ -270,11 +271,14 @@ async function loadMemberProfile(dialog:HTMLDialogElement, personId:string, sign
 const accountActions = '<div class="dialog-actions"><a class="primary" href="/register">สมัครสมาชิก</a><button class="secondary" data-auth="login">เข้าสู่ระบบ</button></div>';
 function account() {
   const u = context.state().user;
-  content('บัญชีผู้ใช้', `<div class="account-summary">${avatar(u)}<div><b>${esc(u.name)}</b><p>${u.demo ? 'บัญชีทดลองส่วนตัว' : esc(u.email)}</p>${u.username ? `<p>ชื่อผู้ใช้ · ${esc(u.username)}</p>` : ''}${u.emailVerified ? '<small class="account-verified">ยืนยันอีเมลแล้ว</small>' : ''}</div></div>${u.demo ? `<p class="form-help">ข้อมูลตัวอย่างนี้แยกเฉพาะเบราว์เซอร์ของคุณ สมัครบัญชีเพื่อเริ่มพื้นที่ของตัวเองและเชิญเพื่อนเข้ากลุ่ม</p>${accountActions}` : `
+  const workspaceOptions = `<button type="button" class="pick-row" data-panel="settings">${icon('settings',18)}<span class="row-text">ตั้งค่า</span>${icon('chevron-right',16)}</button>
+    <a class="pick-row" href="${workspaceRoutePath('guide')}" data-open-workspace-guide>${icon('book-open',18)}<span class="row-text">คู่มือการใช้งาน</span>${icon('chevron-right',16)}</a>`;
+  content('บัญชีผู้ใช้', `<div class="account-summary">${avatar(u)}<div><b>${esc(u.name)}</b><p>${u.demo ? 'บัญชีทดลองส่วนตัว' : esc(u.email)}</p>${u.username ? `<p>ชื่อผู้ใช้ · ${esc(u.username)}</p>` : ''}${u.emailVerified ? '<small class="account-verified">ยืนยันอีเมลแล้ว</small>' : ''}</div></div>${u.demo ? `<p class="form-help">ข้อมูลตัวอย่างนี้แยกเฉพาะเบราว์เซอร์ของคุณ สมัครบัญชีเพื่อเริ่มพื้นที่ของตัวเองและเชิญเพื่อนเข้ากลุ่ม</p><div class="account-menu">${workspaceOptions}</div>${accountActions}` : `
     ${u.bio ? `<p class="team-description">${esc(u.bio)}</p>` : ''}
     <div class="account-menu">
       <button type="button" class="pick-row" data-panel="billing">${icon('layers', 18)}<span class="row-text">แพ็กเกจและโควตาโปรเจกต์</span>${icon('chevron-right', 16)}</button>
       <a class="pick-row" href="${profilePath}" data-open-profile>${icon('user-round', 18)}<span class="row-text">แก้ไขโปรไฟล์</span>${icon('chevron-right', 16)}</a>
+      ${workspaceOptions}
       ${u.hasPassword ? `<button class="pick-row" data-panel="password">${icon('lock-keyhole', 18)}<span class="row-text">เปลี่ยนรหัสผ่าน</span>${icon('chevron-right', 16)}</button>
       <button class="pick-row" data-panel="recovery">${icon('key-round', 18)}<span class="row-text">สร้างรหัสกู้บัญชีชุดใหม่</span>${icon('chevron-right', 16)}</button>` : ''}
     </div><div class="dialog-actions"><button class="secondary" data-logout>ออกจากระบบ</button></div>`}`);
@@ -366,7 +370,8 @@ function settings() {
   content('ตั้งค่า', `<h3>รูปลักษณ์</h3><div class="theme-entry"><div><b>${themeName(u.theme)}</b><p>ธีมที่ใช้กับบัญชีของคุณ</p></div>
     <button type="button" class="secondary" data-open-theme>${icon('palette', 17)}ปรับแต่งธีม</button></div>
     <section class="setting-row notification-settings"><h3>การแจ้งเตือนในเว็บ</h3>${alertSettings}</section>
-    ${u.demo ? '' : '<div class="dialog-actions"><button type="button" class="secondary" data-panel="billing">แพ็กเกจและโควตาโปรเจกต์</button></div>'}`);
+    <div class="dialog-actions"><button type="button" class="secondary" data-panel="account">${icon('user-round',16)}บัญชีผู้ใช้</button>
+    ${u.demo ? '' : '<button type="button" class="secondary" data-panel="billing">แพ็กเกจและโควตาโปรเจกต์</button>'}</div>`);
 }
 function findWorkspaceProject(projectId?: string | null): Project | undefined {
   const ws: Workspace = context.workspace();
@@ -1074,6 +1079,11 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
       context.openProfile();
       return;
     }
+    if (target.closest('[data-open-workspace-guide]') && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+      e.preventDefault();
+      void context.navigate('guide');
+      return;
+    }
     const b = target.closest('button');
     if (!b) return;
     const d = b.dataset;
@@ -1163,7 +1173,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
         const download = document.createElement('a'); download.href = url; download.download = 'meteam-recovery-codes.txt';
         el.append(download); download.click(); download.remove(); setTimeout(() => URL.revokeObjectURL(url), 1000); return;
       }
-      if (d.panel) { panel(d.panel, undefined, d.workspaceId); el.setAttribute('aria-label', el.querySelector('h2').textContent); el.querySelector<HTMLElement>(['project-delete', 'billing'].includes(d.panel) ? '[data-close]' : '[autofocus]')?.focus(); return; }
+      if (d.panel) { panel(d.panel, undefined, d.workspaceId); el.setAttribute('aria-label', el.querySelector('h2').textContent); el.querySelector<HTMLElement>(['project-delete', 'billing', 'settings', 'account'].includes(d.panel) ? '[data-close]' : '[autofocus]')?.focus(); return; }
       if (d.switch) { context.switchWorkspace(d.switch); return; }
       if ('clear' in d) { Object.assign(context.ui, { status: '', priority: '', metric: '' }); el.close(); context.render(); return; }
       if (d.auth || 'logout' in d) { await context.signedOut({ goHome: 'logout' in d }); return; }

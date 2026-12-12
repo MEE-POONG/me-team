@@ -1,7 +1,7 @@
 import { cleanTaskDescription, commentMentionIds } from './task-description.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDecisionStage, nextStatus, statusLabel, statusOrder, workflowNames } from '../shared/workflow.ts';
-import { boardCardPositionChangedCode, boardColumnDeleteReviewChangedCode, boardColumnRenameConflictCode, boardMoveMembershipMessage, boardMoveNeedsProjectMembership, boardPositionRevisionForMove, taskBoardColumn, taskBoardColumnIds, taskBoardColumnTitle, type BoardColumnDeleteReview, type BoardPlacement, type TaskBoard } from '../shared/task-board.ts';
+import { boardCardPositionChangedCode, boardColumnDeleteReviewChangedCode, boardColumnOrderChangedCode, boardColumnRenameConflictCode, boardMoveMembershipMessage, boardMoveNeedsProjectMembership, boardPositionRevisionForMove, taskBoardColumn, taskBoardColumnIds, taskBoardColumnTitle, taskBoardDisplayOrder, type BoardColumnDeleteReview, type BoardPlacement, type TaskBoard } from '../shared/task-board.ts';
 import type { Plan, Status } from '../shared/workflow.ts';
 import { ApiError, choice, stringField, resolvePlan, idField, noAccess, noDelete, checkVersion, checkTaskFieldExpectation, taskDescriptionRevision, canDelete,
   derivedStatus, terminal, validateFields, validateRange, fieldLabels, reversibleFields, fieldValue } from './task-validation.ts';
@@ -1184,6 +1184,25 @@ export async function editTaskBoard(s:Store, actorId:string, parentId:string, in
   const statusColumn = statusOrder.find(status => status === columnId);
   const customColumn = columns.find(column => column.id === columnId);
   const visible = taskBoardColumnIds(board);
+  if (input.action === 'reorder') {
+    requireTaskStructure(parent);
+    const order = taskBoardDisplayOrder(board,visible);
+    const { targetColumnId, expectedOrder } = input;
+    if (!Array.isArray(expectedOrder) || typeof columnId !== 'string' || typeof targetColumnId !== 'string') {
+      throw new ApiError(400,'ตำแหน่งคอลัมน์ไม่ถูกต้อง');
+    }
+    if (expectedOrder.length !== order.length || order.some((id,index) => id !== expectedOrder[index])) {
+      throw new ApiError(409,'ลำดับคอลัมน์เปลี่ยนแล้ว กรุณาจัดลำดับอีกครั้ง',boardColumnOrderChangedCode);
+    }
+    const from = order.indexOf(columnId), to = order.indexOf(targetColumnId);
+    if (from < 0 || to < 0) throw new ApiError(400,'ตำแหน่งคอลัมน์ไม่ถูกต้อง');
+    if (from === to) return;
+    order.splice(from,1);
+    order.splice(to,0,columnId);
+    await collection.updateOne({_id:parent.id},{$set:{'board.columnOrder':order}},opt(s));
+    await updateProjectActivity(s,parent.projectId);
+    return;
+  }
   const activeCards = () => activeBoardCards(s,parent.id);
   const inColumn = (cards:Awaited<ReturnType<typeof activeCards>>,id:string) => cards
     .filter(card=>taskBoardColumn(card,visible)===id)
@@ -1216,6 +1235,7 @@ export async function editTaskBoard(s:Store, actorId:string, parentId:string, in
     if (source.length && !destination) throw new ApiError(400,'กรุณาเลือกคอลัมน์ปลายทางสำหรับการ์ด');
     if (statusColumn) board.hiddenStatuses = [...(board.hiddenStatuses ?? []),statusColumn];
     else board.columns = columns.filter(column=>column.id!==columnId);
+    if (board.columnOrder) board.columnOrder = board.columnOrder.filter(id => id !== columnId);
     await collection.updateOne({_id:parent.id},{$set:{board}},opt(s));
     if (source.length && destination) await saveOrder([...inColumn(cards,destination),...source],destination,new Set(source.map(card=>card.id)));
     await collection.updateMany({parentId:parent.id,'boardPlacement.column':columnId},{$unset:{boardPlacement:''}},opt(s));

@@ -242,6 +242,11 @@
 .mt-column-editor .primary { justify-content: center; min-height: 30px; padding: 3px 8px; }
 .mt-column-head .mt-status { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .mt-column-head { gap: 8px; font-weight: 600; margin-bottom: 10px; min-height: 26px; }
+.mt-column-grip { display: grid; place-items: center; flex: none; width: 26px; height: 26px; border-radius: 6px; color: var(--muted); cursor: grab; touch-action: none; user-select: none; }
+.mt-column-grip:is(:hover, :active) { color: var(--accent-strong); background: var(--accent-soft); }
+.mt-column-grip:active { cursor: grabbing; }
+.mt-column.mt-column-before { box-shadow: inset 4px 0 var(--accent); }
+.mt-column.mt-column-after { box-shadow: inset -4px 0 var(--accent); }
 .mt-view .mt-column-menu-trigger { flex: none; margin-inline-start: auto; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
 .mt-view .mt-column-head:has(.mt-column-menu:popover-open) .mt-column-menu-trigger { color: var(--accent-strong); background: var(--accent-soft); }
 .mt-column-menu { position: fixed; inset: auto; margin: 0; width: max-content; max-width: calc(100vw - 16px); padding: 4px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
@@ -324,6 +329,7 @@
 @media (pointer:coarse), (max-width:620px) {
   .mt-view :is(.mt-column-menu-trigger,.mt-board-actions .mt-icon-button) {width:44px;height:44px}
   .mt-column-menu button {min-height:44px}
+  .mt-column-grip {width:44px;height:44px}
   .mt-touch-grip {display:grid;place-items:center;width:44px;height:44px;border-radius:8px;color:var(--accent);background:var(--accent-soft);touch-action:none;user-select:none;cursor:grab}
 }
 .mt-view .mt-board.mt-touch-moving {scroll-snap-type:none;user-select:none}

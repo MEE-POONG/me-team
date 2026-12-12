@@ -12,11 +12,13 @@ export interface TaskBoard {
   columns?: BoardColumn[];
   names?: Record<string, string>;
   hiddenStatuses?: Status[];
+  columnOrder?: string[];
 }
 
 export type BoardColumnDeleteReview = { title:string; cardCount:number; destinations:BoardColumn[]; review:string };
 export const boardColumnDeleteReviewChangedCode = 'board_column_delete_review_changed';
 export const boardColumnRenameConflictCode = 'board_column_rename_conflict';
+export const boardColumnOrderChangedCode = 'board_column_order_changed';
 export const boardCardPositionChangedCode = 'board_card_position_changed';
 
 export function boardPositionRevisionForMove(actorId: string, moveId: string) {
@@ -32,6 +34,13 @@ export function boardMoveNeedsProjectMembership(project: { memberIds?: string[] 
 export function taskBoardColumnIds(board: TaskBoard): string[] {
   return [...(['todo','doing','done'] as const).filter(status=>!board.hiddenStatuses?.includes(status)),
     ...(board.columns ?? []).map(column=>column.id)];
+}
+
+// Display order must not change the fallback lane of cards without a visible status or placement.
+export function taskBoardDisplayOrder(board: TaskBoard, visible = taskBoardColumnIds(board)): string[] {
+  const remaining = new Set(visible);
+  const saved = (board.columnOrder ?? []).filter(id => remaining.delete(id));
+  return [...saved, ...remaining];
 }
 
 export function taskBoardColumnTitle(board:TaskBoard,id:string) {
