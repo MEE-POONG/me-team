@@ -14,6 +14,15 @@ export interface TaskBoard {
   hiddenStatuses?: Status[];
 }
 
+export type BoardColumnDeleteReview = { title:string; cardCount:number; destinations:BoardColumn[]; review:string };
+export const boardColumnDeleteReviewChangedCode = 'board_column_delete_review_changed';
+export const boardColumnRenameConflictCode = 'board_column_rename_conflict';
+export const boardCardPositionChangedCode = 'board_card_position_changed';
+
+export function boardPositionRevisionForMove(actorId: string, moveId: string) {
+  return `${actorId}:${moveId}`;
+}
+
 export const boardMoveMembershipMessage = 'ต้องเป็นสมาชิกโปรเจกต์ก่อนย้ายการ์ด';
 
 export function boardMoveNeedsProjectMembership(project: { memberIds?: string[] } | null | undefined, actorId: string, restrictedWork: boolean) {
@@ -25,6 +34,10 @@ export function taskBoardColumnIds(board: TaskBoard): string[] {
     ...(board.columns ?? []).map(column=>column.id)];
 }
 
+export function taskBoardColumnTitle(board:TaskBoard,id:string) {
+  return board.names?.[id] ?? board.columns?.find(column=>column.id===id)?.title ?? statusLabel[id as Status];
+}
+
 export function taskBoardColumn(task: {status:Status;boardPlacement?:BoardPlacement}, visible: readonly string[]) {
   const placement = task.boardPlacement?.column;
   if (placement && visible.includes(placement)) return placement;
@@ -32,5 +45,5 @@ export function taskBoardColumn(task: {status:Status;boardPlacement?:BoardPlacem
   if (['rework','review','testing','approval'].includes(task.status) && visible.includes('doing')) return 'doing';
   return visible.includes('todo') ? 'todo' : visible[0];
 }
-import type { Status } from './workflow.ts';
+import { statusLabel, type Status } from './workflow.ts';
 

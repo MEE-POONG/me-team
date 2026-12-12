@@ -4,7 +4,9 @@ import { createServer as createTlsServer } from 'node:tls';
 
 // An isolated fixture. It only accepts example.test recipients and does not relay mail.
 const mail = new Map();
+const deliveryCounts = new Map();
 const recipientPattern = /^<([\w.+-]+@example\.test)>$/i;
+const disconnectRecipient = /^qa-lost-ack-[a-z\d]+@example\.test$/;
 
 function confirmationCode(message) {
   const part = /(?:^|\r\n)Content-Type: text\/plain[^\r\n]*\r\n([\s\S]*?)\r\n\r\n([\s\S]*?)(?=\r\n--|$)/i.exec(message);
@@ -14,7 +16,7 @@ function confirmationCode(message) {
   return /(?:^|\r?\n)(\d{6}|\d{8})(?:\r?\n|$)/.exec(plain)?.[1];
 }
 
-createTlsServer({ key: readFileSync('/qa/smtp.key'), cert: readFileSync('/qa/smtp.crt') }, socket => {
+const smtp = createTlsServer({ key: readFileSync('/qa/smtp.key'), cert: readFileSync('/qa/smtp.crt') }, socket => {
   let buffer = '';
   let receiving = false;
   let recipients = [];
@@ -35,6 +37,12 @@ createTlsServer({ key: readFileSync('/qa/smtp.key'), cert: readFileSync('/qa/smt
           const code = confirmationCode(message.join('\r\n'));
           if (code) for (const recipient of recipients) mail.set(recipient, code);
           receiving = false;
+          if (recipients.length === 1 && disconnectRecipient.test(recipients[0])) {
+            const recipient = recipients[0];
+            const count = (deliveryCounts.get(recipient) ?? 0) + 1;
+            deliveryCounts.set(recipient, count);
+            if (count === 1) return socket.destroy();
+          }
           socket.write('250 received\r\n');
         } else if (message.length < 12000) message.push(line.replace(/^\.\./, '.'));
       } else if (/^(EHLO|HELO) /i.test(line)) socket.write('250 qa-smtp\r\n');
@@ -52,7 +60,14 @@ createTlsServer({ key: readFileSync('/qa/smtp.key'), cert: readFileSync('/qa/smt
 
 createServer((req, res) => {
   const url = new URL(req.url, 'http://qa-smtp');
-  const code = req.method === 'GET' && url.pathname === '/code' && mail.get((url.searchParams.get('recipient') ?? '').toLowerCase());
-  res.writeHead(code ? 200 : 404, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-  res.end(JSON.stringify(code ? { code } : { ok: false }));
+  if (req.method === 'GET' && url.pathname === '/ready') {
+    res.writeHead(smtp.listening ? 200 : 503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+    res.end(JSON.stringify({ ok: smtp.listening, fixture: 'meteam-release-mailbox', lostAcknowledgement: true }));
+    return;
+  }
+  const recipient = (url.searchParams.get('recipient') ?? '').toLowerCase();
+  const delivery = req.method === 'GET' && url.pathname === '/delivery-count' && disconnectRecipient.test(recipient);
+  const code = req.method === 'GET' && url.pathname === '/code' && mail.get(recipient);
+  res.writeHead(code || delivery ? 200 : 404, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(delivery ? { count: deliveryCounts.get(recipient) ?? 0 } : code ? { code } : { ok: false }));
 }).listen(8025, '0.0.0.0');

@@ -3,16 +3,18 @@ import type { IncomingMessage } from 'node:http';
 import type { WorkAccessReview } from '../shared/work-access.ts';
 import { currentUser } from './accounts.ts';
 import type { ImageService } from './comment-files.ts';
+import { imageUrlFor } from './image-url.ts';
 import { rows, type Store } from './mongo.ts';
-import { recordProjectAudit } from './project-audit.ts';
+import { recordProjectAudit, restrictWorkAudit } from './project-audit.ts';
 import { updateProjectActivity } from './project-activity.ts';
 import { closeCollaborationGrants } from './collaboration-invitations.ts';
 import { ApiError, idField, noAccess } from './task-validation.ts';
-import type { WorkAccessFields, WorkPolicy } from './work-visibility.ts';
+import { restrictChecklistHistory, type WorkAccessFields, type WorkPolicy } from './work-visibility.ts';
 import { advanceWorkImages, reviewWorkImages } from './work-images.ts';
 
 type Root = {_id:string;workspaceId:string;projectId:string | null;title:string;workAccess?:WorkPolicy};
 const options = (store:Store) => ({session:store.session});
+const reviewRevision = (fields:unknown[]) => createHash('sha256').update(JSON.stringify(fields)).digest('hex');
 
 async function ownerRoot(store:Store, actor:{id:string;demo:boolean}, id:string, lock = false) {
   if (actor.demo) throw noAccess();
@@ -45,6 +47,12 @@ async function reviewWork(store:Store, root:Root) {
     {...options(store),projection:{_id:0,userId:1,role:1}}).toArray();
   const owners = roster.filter(row=>row.role === 'owner').map(row=>row.userId).sort();
   const members = new Set<string>(roster.filter(row=>row.role !== 'owner').map(row=>row.userId));
+  const rosterRevision = [owners,[...members].sort()];
+  const people = (await rows(store,'users').find({_id:{$in:[...owners,...members]}},{
+    ...options(store),projection:{_id:0,id:1,name:1,imageUrl:imageUrlFor('users'),'profileDisplay.showPhoto':1},
+  }).sort({seq:1,_id:1}).toArray()).map(({id,name,imageUrl,profileDisplay})=>({
+    id,name,...(imageUrl && profileDisplay?.showPhoto !== false ? {imageUrl} : {}),
+  }));
   const existingAssigneeIds = (await rows(store,'assignments').distinct('userId',{taskId:{$in:ids}},options(store))).sort();
   const directInvites = {workspaceId:root.workspaceId,scopeType:'task',scopeId:{$in:ids}};
   const activeInvites = await rows(store,'collaboration_invitations').find({...directInvites,
@@ -58,20 +66,22 @@ async function reviewWork(store:Store, root:Root) {
   const legacyShares = activeInvites.length + await rows(store,'task_shares').countDocuments({taskId:{$in:ids}},options(store)) +
     await rows(store,'task_invite_codes').countDocuments({taskId:{$in:ids}},options(store));
   const images = await reviewWorkImages(store,root._id,ids);
-  const beforeActivation = createHash('sha256').update(JSON.stringify([ids.sort(),owners,[...members].sort(),existingAssigneeIds,suggestedIds,legacyShares,images.imageReview])).digest('hex');
-  const review:WorkAccessReview = {restricted:Boolean(root.workAccess),revision:root.workAccess?.revision ?? beforeActivation,
+  const revision = root.workAccess
+    ? reviewRevision([root.workAccess.revision,rosterRevision])
+    : reviewRevision([ids.sort(),rosterRevision,existingAssigneeIds,suggestedIds,legacyShares,images.imageReview]);
+  const review:WorkAccessReview = {restricted:Boolean(root.workAccess),revision,people,
     memberIds:(root.workAccess?.memberIds ?? suggestedIds).filter(id=>members.has(id)),ownerIds:owners,suggestedIds,existingAssigneeIds,legacyShares,...images};
-  return {review,ids,members};
+  return {review,ids,members,rosterRevision};
 }
 
-export async function migrateWorkImages(store:Store,req:IncomingMessage,id:string,imageReview:unknown,service:ImageService) {
+export async function migrateWorkImages(store:Store,req:IncomingMessage,id:string,body:Record<string,unknown>,service:ImageService) {
   return advanceWorkImages(store,service,async (tx,lock)=>{
     const user = await currentUser(tx,req);
     if (!user) throw new ApiError(401,'กรุณาเข้าสู่ระบบอีกครั้ง');
     const root = await ownerRoot(tx,user,id,lock);
     if (!root.workAccess) throw new ApiError(409,'เปิดใช้สิทธิ์เฉพาะงานก่อนย้ายรูปเดิม');
     return root;
-  },imageReview);
+  },body.imageReview,body.after);
 }
 
 export async function getWorkAccess(store:Store,actor:{id:string;demo:boolean},id:string) {
@@ -82,9 +92,10 @@ export async function editWorkAccess(store:Store,actor:{id:string;demo:boolean},
   const root = await ownerRoot(store,actor,id,true);
   if (!Array.isArray(input.memberIds)) throw new ApiError(400,'กรุณาเลือกสมาชิกงาน');
   const memberIds = [...new Set(input.memberIds.map(idField))].sort();
-  const {review,ids,members} = await reviewWork(store,root);
-  if (memberIds.some(member=>!members.has(member))) throw new ApiError(400,'เลือกสมาชิกจากพื้นที่ของงานนี้');
+  const {review,ids,members,rosterRevision} = await reviewWork(store,root);
   if (input.revision !== review.revision) throw new ApiError(409,'รายชื่อหรือสิทธิ์เปลี่ยนแล้ว กรุณาโหลดข้อมูลล่าสุด');
+  if (memberIds.some(member=>!members.has(member))) throw new ApiError(400,'เลือกสมาชิกจากพื้นที่ของงานนี้');
+  await restrictWorkAudit(store,ids,id);
   if (root.workAccess && memberIds.length === review.memberIds.length && memberIds.every(id=>review.memberIds.includes(id))) return review;
   const policy:WorkPolicy = {memberIds,revision:randomUUID()};
   const allowed = [...review.ownerIds,...memberIds];
@@ -98,12 +109,11 @@ export async function editWorkAccess(store:Store,actor:{id:string;demo:boolean},
     await rows(store,'task_shares').deleteMany({taskId:{$in:ids}},options(store));
     await rows(store,'task_invite_codes').deleteMany({taskId:{$in:ids}},options(store));
     await closeCollaborationGrants(store,{workspaceId:root.workspaceId,scopeType:'task',scopeIds:ids},actor.id);
-    await rows(store,'project_audit').updateMany({projectId:root.projectId,workspaceId:root.workspaceId,
-      entityId:{$in:ids},workRootId:{$exists:false}},{$set:{workRootId:id}},options(store));
+    await restrictChecklistHistory(store,ids,root.workspaceId,id);
   }
   await recordProjectAudit(store,{projectId:root.projectId,workspaceId:root.workspaceId,workRootId:id,actorId:actor.id,
     entity:'membership',entityId:id,action:'role',title:root.title,before:{restricted:review.restricted,workMemberIds:review.memberIds},
     after:{restricted:true,workMemberIds:memberIds}});
   await updateProjectActivity(store,root.projectId);
-  return {...review,restricted:true,legacyShares:0,memberIds,revision:policy.revision};
+  return {...review,restricted:true,legacyShares:0,memberIds,revision:reviewRevision([policy.revision,rosterRevision])};
 }

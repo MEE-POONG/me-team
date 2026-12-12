@@ -2,8 +2,9 @@ import { publicationStatusLabel, renderPublicProject, type PublicationDecision, 
   type PublicationPreview, type PublicationSubmission, type PublicationView } from '../shared/project-publication';
 import { publicationResultLabel } from '../shared/notifications';
 import type { Project, Task } from './types';
-import { api, contentSkeleton, esc, icon, setButtonLoading } from './ui';
+import { api, ApiError, contentSkeleton, createRequestId, esc, icon, setButtonLoading } from './ui';
 import { mountProjectDonate } from './project-donate';
+import { publicationDraftStore, type PendingPublication, type PublicationMutation } from './publication-draft';
 
 const timeFormat = new Intl.DateTimeFormat('th-TH',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Bangkok'});
 const decisionButtons = {
@@ -13,11 +14,13 @@ const decisionButtons = {
 };
 const reloadButton = '<button type="button" class="secondary" data-publication-reload>โหลดสถานะล่าสุด</button>';
 
-type Context = { refresh:()=>Promise<void>; restoreFocus:()=>void; notificationId?:string };
+type Context = { accountId:string; refresh:()=>Promise<void>; restoreFocus:()=>void; notificationId?:string };
 
 export function openProjectPublication(project:Project, allTasks:Task[], context:Context) {
   const tasks = allTasks.filter(task=>task.projectId === project.id && task.workspaceId === project.workspaceId && !task.shared && !task.workAccessRootId);
   const parents = new Map(tasks.map(task=>[task.id,task.title]));
+  const draftStore = publicationDraftStore(context.accountId,project.workspaceId,project.id);
+  const saved = draftStore.read();
   const dialog = document.createElement('dialog');
   const path = `/api/projects/${encodeURIComponent(project.id)}/publication`;
   let notificationId = context.notificationId;
@@ -45,6 +48,7 @@ export function openProjectPublication(project:Project, allTasks:Task[], context
 
   function draftForm(draft?:PublicationDraft) {
     const selected = new Set(draft?.taskIds);
+    const missing = selected.size - tasks.filter(task=>selected.has(task.id)).length;
     return `<form data-publication-form="draft">
       <label class="field">ชื่อที่จะแสดง<input name="title" maxlength="100" required value="${esc(draft?.title ?? project.name)}"></label>
       <label class="field">คำอธิบายสาธารณะ<textarea name="summary" rows="3" maxlength="4000">${esc(draft?.summary)}</textarea></label>
@@ -57,8 +61,9 @@ export function openProjectPublication(project:Project, allTasks:Task[], context
         }).join('')}</div><p class="form-help" data-publication-empty hidden>ไม่พบงานที่ตรงกับคำค้น</p>
         <label class="board-move-item"><input type="checkbox" name="includeStatus"${draft?.includeStatus ? ' checked' : ''}>
           <span>แสดงสถานะของงานที่เลือก</span></label></fieldset>` : ''}
+      ${missing ? `<p class="form-help">มีงานที่เลือกไว้ในร่าง ${missing} รายการที่เข้าถึงไม่ได้ กรุณาตรวจรายการก่อนส่ง</p>` : ''}
       <p class="form-help">หน้าสาธารณะแสดงชื่อ คำอธิบาย และงานที่เลือก ผู้ใช้ทุกคนที่มีลิงก์อ่านได้หลังเจ้าของทีมอนุมัติ</p>
-      <div class="form-footer">${editing ? '<button type="button" class="secondary" data-publication-cancel>ยกเลิกการแก้ไข</button>' : ''}
+      <div class="form-footer"><button type="button" class="secondary" data-publication-cancel${editing || saved.draft ? '' : ' hidden'}>${editing ? 'ยกเลิกการแก้ไข' : 'ล้างร่าง'}</button>
         <button type="submit" class="secondary" value="preview">ดูตัวอย่าง</button>
         <button type="submit" class="primary" value="request" disabled>${editing ? 'ส่งฉบับแก้ให้อนุมัติ' : 'ส่งคำขอเผยแพร่'}</button></div>
       <section data-publication-preview class="publication-preview" aria-label="ตัวอย่างหน้าสาธารณะ" hidden></section>
@@ -79,8 +84,10 @@ export function openProjectPublication(project:Project, allTasks:Task[], context
 
   function decisionForm(submission:PublicationSubmission, kind:keyof typeof decisionButtons) {
     const label = kind === 'revise' ? 'เหตุผลสำหรับฉบับแก้' : 'เหตุผลในการตัดสิน';
+    const pending = saved.pending;
+    const reason = pending?.method === 'PATCH' && pending.fields.revision === submission.revision ? pending.fields.reason : '';
     return `<form data-publication-form="decision" data-revision="${esc(submission.revision)}">
-      <label class="field">${label}<textarea name="reason" rows="3" maxlength="500" required></textarea></label>
+      <label class="field">${label}<textarea name="reason" rows="3" maxlength="500" required>${esc(reason)}</textarea></label>
       <div class="form-footer">${decisionButtons[kind]}</div></form>`;
   }
 
@@ -90,7 +97,37 @@ export function openProjectPublication(project:Project, allTasks:Task[], context
       includeStatus:data.has('includeStatus'),taskIds:data.getAll('taskId').map(String)};
   }
 
-  function render(focusResult = false, unsentDraft?:PublicationDraft) {
+  function finishSave(request:PendingPublication, confirmed:boolean) {
+    if (!dialog.open || saved.pending?.requestId !== request.requestId) return;
+    if (confirmed && request.method === 'POST' && saved.draft) {
+      const {title,summary,includeStatus,taskIds} = request.fields;
+      if (JSON.stringify(saved.draft) === JSON.stringify({title,summary,includeStatus,taskIds})) saved.draft = undefined;
+    }
+    saved.pending = undefined;
+    draftStore.write(saved);
+  }
+
+  async function save(mutation:PublicationMutation) {
+    const {method,fields} = mutation;
+    const waiting = saved.pending;
+    const pending = waiting?.method === method && JSON.stringify(waiting.fields) === JSON.stringify(fields) ? waiting
+      : {...mutation,requestId:createRequestId(),startedAt:Date.now()};
+    saved.pending = pending;
+    draftStore.write(saved);
+    try {
+      const result = await api<PublicationView>(path,method,{...fields,requestId:pending.requestId});
+      finishSave(pending,true);
+      return result;
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status < 500 && failure.status !== 408) {
+        finishSave(pending,false);
+        throw failure;
+      }
+      throw new ApiError('ยังยืนยันผลไม่ได้ กรุณากดปุ่มเดิมอีกครั้งเพื่อตรวจคำขอ',503);
+    }
+  }
+
+  function render(focusResult = false) {
     preview = undefined;
     const {publication,canDecide,canSubmit,notice} = detail;
     const donate = dialog.querySelector<HTMLElement>('[data-donate-settings]');
@@ -106,7 +143,7 @@ export function openProjectPublication(project:Project, allTasks:Task[], context
     }
     if (canDecide && !donate.hasChildNodes()) mountProjectDonate(donate,`/api/projects/${encodeURIComponent(project.id)}/donate`);
     else if (!canDecide) donate.replaceChildren();
-    if (!publication) { host.innerHTML = canSubmit ? draftForm(unsentDraft) : '<p class="form-help">ยังไม่มีหน้าสาธารณะ</p>'; return; }
+    if (!publication) { host.innerHTML = canSubmit ? draftForm(saved.draft) : '<p class="form-help">ยังไม่มีหน้าสาธารณะ</p>'; return; }
     const pending = publication.status === 'pending';
     const published = publication.status === 'published';
     const revisionRequest = publication.revisionRequest;
@@ -120,12 +157,12 @@ export function openProjectPublication(project:Project, allTasks:Task[], context
         <h3 id="publication-revision-title">${revisionPending ? 'ฉบับแก้รออนุมัติ' : 'ฉบับแก้ไม่ผ่านการอนุมัติ'}</h3>
         ${submissionDetails(revisionRequest)}${reviewPreview(revisionRequest,'ตัวอย่างฉบับแก้ในทีม',revisionPending)}
         ${revisionPending && canDecide ? decisionForm(revisionRequest,'revise') : ''}</section>` : ''}
-      ${canSubmit && published && !revisionPending ? (editing ? draftForm(unsentDraft ?? revisionRequest?.draft ?? publication.draft)
+      ${canSubmit && published && !revisionPending ? (editing ? draftForm(saved.draft ?? revisionRequest?.draft ?? publication.draft)
         : '<button type="button" class="secondary" data-publication-edit>แก้ไขหน้าสาธารณะ</button>') : ''}
       ${revisionPending || (published && editing) ? '<p class="form-help">ฉบับที่เผยแพร่อยู่ยังเปิดได้จากลิงก์เดิมระหว่างรออนุมัติ</p>' : ''}
       ${canDecide && pending ? decisionForm(publication,'publish') : ''}
       ${canDecide && published ? `${revisionPending ? '<p class="form-help">การเพิกถอนจะปิดลิงก์ทันที ยกเลิกฉบับแก้ที่รออนุมัติ และแจ้งผลให้ผู้ส่ง</p>' : ''}${decisionForm(publication,'revoke')}` : ''}
-      ${canSubmit && !pending && !published ? draftForm(unsentDraft ?? publication.draft) : ''}`;
+      ${canSubmit && !pending && !published ? draftForm(saved.draft ?? publication.draft) : ''}`;
     if (focusResult) host.querySelector<HTMLElement>('h3').focus({preventScroll:true});
   }
 
@@ -133,19 +170,38 @@ export function openProjectPublication(project:Project, allTasks:Task[], context
     if (busy) return;
     busy = true;
     error.textContent = '';
-    const draft = host.querySelector<HTMLFormElement>('form[data-publication-form="draft"]');
-    const unsentDraft = draft && draftValues(draft);
     host.setAttribute('aria-busy','true');
     if (!detail) host.innerHTML = contentSkeleton('กำลังโหลดสถานะการเผยแพร่…','form');
     try {
-      const result = await api<PublicationView>(notificationId ? `${path}?${new URLSearchParams({notification:notificationId})}` : path);
+      const waiting = saved.pending;
+      const query = new URLSearchParams();
+      if (notificationId) query.set('notification',notificationId);
+      else if (waiting) query.set('requestId',waiting.requestId);
+      const result = await api<PublicationView>(query.size ? `${path}?${query}` : path);
       if (!dialog.open) return;
       detail = result;
-      if (detail.publication?.status !== 'published' || detail.publication.revisionRequest?.status === 'pending') editing = false;
-      render(Boolean(notificationId),unsentDraft);
+      if (waiting && result.requestConfirmed) finishSave(waiting,true);
+      if (!result.canSubmit || !result.canDecide && saved.pending?.method === 'PATCH') {
+        if (!result.canSubmit) saved.draft = undefined;
+        saved.pending = undefined;
+        draftStore.write(saved);
+      }
+      const canEdit = result.canSubmit && result.publication?.status === 'published' && result.publication.revisionRequest?.status !== 'pending';
+      editing = canEdit && (editing || Boolean(saved.draft));
+      render(Boolean(notificationId));
+      if (!notificationId) status.textContent = result.requestConfirmed ? 'ยืนยันคำขอก่อนหน้าแล้ว ตอนนี้กำลังแสดงสถานะล่าสุด'
+        : saved.pending ? 'ยังยืนยันคำขอก่อนหน้าไม่ได้ ตรวจสถานะล่าสุดก่อนลองอีกครั้ง'
+        : saved.draft && host.querySelector('[data-publication-form="draft"]') ? 'เปิดร่างที่เก็บในแท็บนี้แล้ว กรุณาดูตัวอย่างก่อนส่ง' : '';
+      if (!notificationId && saved.pending && !host.querySelector('[data-publication-reload]')) host.insertAdjacentHTML('beforeend',reloadButton);
     } catch (failure) {
       if (!dialog.open) return;
-      if (failure.status === 403 || failure.status === 404) detail = undefined;
+      if ([401,403,404].includes(failure.status)) {
+        detail = undefined;
+        if (!notificationId) {
+          saved.draft = saved.pending = undefined;
+          draftStore.write(saved);
+        }
+      }
       if (!detail) {
         host.innerHTML = '';
         dialog.querySelector('[data-donate-settings]').replaceChildren();
@@ -167,6 +223,9 @@ export function openProjectPublication(project:Project, allTasks:Task[], context
     if (field.form?.dataset.publicationForm !== 'draft') return;
     ++formRevision;
     invalidatePreview();
+    saved.draft = draftValues(field.form);
+    draftStore.write(saved);
+    field.form.querySelector<HTMLButtonElement>('[data-publication-cancel]').hidden = false;
   });
 
   host.addEventListener('submit',async event=>{
@@ -181,8 +240,8 @@ export function openProjectPublication(project:Project, allTasks:Task[], context
     setButtonLoading(button,true);
     try {
       if (form.dataset.publicationForm === 'decision') {
-        detail = await api<PublicationView>(path,'PATCH',{action:action as PublicationDecision,reason:new FormData(form).get('reason'),
-          revision:form.dataset.revision});
+        detail = await save({method:'PATCH',fields:{action:action as PublicationDecision,reason:String(new FormData(form).get('reason') ?? ''),
+          revision:form.dataset.revision}});
       } else {
         const draft = draftValues(form);
         if (action === 'preview') {
@@ -199,7 +258,8 @@ export function openProjectPublication(project:Project, allTasks:Task[], context
         if (!preview) return;
         const publication = detail.publication;
         const baseRevision = publication?.revisionRequest?.revision ?? publication?.revision;
-        detail = await api<PublicationView>(path,'POST',{...draft,previewRevision:preview.revision,baseRevision});
+        saved.draft = draft;
+        detail = await save({method:'POST',fields:{...draft,previewRevision:preview.revision,baseRevision}});
         editing = false;
       }
       if (dialog.open) {
@@ -238,9 +298,11 @@ export function openProjectPublication(project:Project, allTasks:Task[], context
     }
     if (!busy && button?.hasAttribute('data-publication-cancel')) {
       editing = false;
+      saved.draft = undefined;
+      draftStore.write(saved);
       status.textContent = error.textContent = '';
       render();
-      host.querySelector<HTMLButtonElement>('[data-publication-edit]').focus();
+      host.querySelector<HTMLElement>('[data-publication-edit], input[name="title"]')?.focus();
     }
     if (button?.hasAttribute('data-copy-publication') && detail?.publication?.path) {
       try {

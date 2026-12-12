@@ -3,6 +3,7 @@ import type { PublicDonateTarget } from './project-donate.ts';
 import type { PublicationResultKind } from './notifications.ts';
 
 export const publicationDecisions = ['approve', 'reject', 'revoke'] as const;
+export const publicationRecoveryMs = 24 * 60 * 60 * 1000;
 export type PublicationDecision = typeof publicationDecisions[number];
 export type PublicationStatus = 'pending' | 'published' | 'rejected' | 'revoked';
 
@@ -19,6 +20,7 @@ export type PublicationRevisionRequest = PublicationSubmission & {status:'pendin
 export type PublicationView = {
   canDecide:boolean;
   canSubmit:boolean;
+  requestConfirmed?:true;
   publication:null | (PublicationSubmission & {status:PublicationStatus; path?:string; revisionRequest?:PublicationRevisionRequest});
   notice?: {kind:'publication-request'; awaitingReview:boolean} | {kind:PublicationResultKind; reason?:string};
 };

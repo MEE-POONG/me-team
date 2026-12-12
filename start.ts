@@ -7,8 +7,10 @@ import next from 'next';
 import { openMongo } from './server/mongo.ts';
 import { deliveryOrigin } from './server/image-resource.ts';
 import { makeApiHandler, redirectSignedInHome } from './server/main.ts';
+import { sessionToken } from './server/accounts.ts';
 import { isMcpPath } from './server/mcp.ts';
 import { publicProjectPage } from './shared/project-publication.ts';
+import { initialWorkspaceScope, workspaceSnapshotHeader, workspaceSnapshotPath } from './shared/workspace-state.ts';
 
 const root = import.meta.dirname;
 const environmentFile = resolve(root,'.env');
@@ -42,6 +44,11 @@ const server = createServer((req,res) => {
     res.setHeader('Content-Security-Policy', policy);
     res.setHeader('X-Content-Type-Options','nosniff');
     res.setHeader('Referrer-Policy','same-origin');
+    delete req.headers[workspaceSnapshotHeader];
+    if (req.method === 'GET' && req.headers['sec-fetch-dest'] === 'document' && path.startsWith('/workspace/') && sessionToken(req)) {
+      const scope = initialWorkspaceScope(new URL(req.url ?? '/', 'http://localhost'));
+      if (scope) req.headers[workspaceSnapshotHeader] = workspaceSnapshotPath(scope);
+    }
     void render(req,res);
   });
 });

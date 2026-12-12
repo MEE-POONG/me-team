@@ -12,6 +12,13 @@ const resultLabels = {created:'สร้างแล้ว',linked:'เพิ่
 const newRow = (url:string):ProjectImportRow => ({
   id:createRequestId(),name:url.slice(url.lastIndexOf('/') + 1),description:'',repositoryUrls:[url],selected:true,targetProjectId:null,
 });
+const draftKey = (accountId:string) => `meteam-project-import-v1:${accountId}`;
+
+export function clearProjectImportDraft(accountId:string) {
+  const key = draftKey(accountId);
+  drafts.delete(key);
+  try { sessionStorage.removeItem(key); } catch { /* Storage may be blocked. */ }
+}
 
 function loadDraft(key:string):Draft {
   if (drafts.has(key)) return drafts.get(key);
@@ -24,8 +31,8 @@ function loadDraft(key:string):Draft {
   return {workspaceId:'',rows:[]};
 }
 
-export function openProjectImport(accountId:string, workspaces:Workspace[], onSaved:()=>Promise<void>, restoreFocus:()=>void) {
-  const key = `meteam-project-import-v1:${accountId}`;
+export function openProjectImport(accountId:string, workspaces:Workspace[], onSaved:()=>Promise<void>, restoreFocus:()=>void, signInAgain:()=>void) {
+  const key = draftKey(accountId);
   const draft = loadDraft(key);
   if (!draft.pending && !workspaces.some(workspace=>workspace.id === draft.workspaceId)) {
     draft.workspaceId = '';
@@ -34,6 +41,7 @@ export function openProjectImport(accountId:string, workspaces:Workspace[], onSa
   let preview:ProjectImportPreview;
   let fresh = false;
   let busy = false;
+  let needsSignIn = false;
   const modal = document.createElement('dialog');
   modal.className = 'app-dialog project-import-dialog';
   modal.setAttribute('aria-labelledby','project-import-title');
@@ -58,6 +66,7 @@ export function openProjectImport(accountId:string, workspaces:Workspace[], onSa
         <button type="button" class="secondary" data-import-close>ปิด</button>
         <button type="button" class="secondary" data-import-preview>ตรวจพรีวิว</button>
         <button type="button" class="primary" data-import-commit>บันทึกกลุ่มที่เลือก</button>
+        <button type="button" class="primary" data-import-sign-in hidden>เข้าสู่ระบบอีกครั้ง</button>
       </div>
     </div>`;
   const form = modal.querySelector<HTMLFieldSetElement>('[data-import-draft]');
@@ -68,6 +77,7 @@ export function openProjectImport(accountId:string, workspaces:Workspace[], onSa
   const resultArea = modal.querySelector<HTMLElement>('[data-import-result]');
   const prepare = modal.querySelector<HTMLButtonElement>('[data-import-preview]');
   const save = modal.querySelector<HTMLButtonElement>('[data-import-commit]');
+  const signIn = modal.querySelector<HTMLButtonElement>('[data-import-sign-in]');
   const loading = modal.querySelector<HTMLElement>('[data-import-loading]');
   const closeButtons = [...modal.querySelectorAll<HTMLButtonElement>('[data-import-close]')];
 
@@ -80,11 +90,13 @@ export function openProjectImport(accountId:string, workspaces:Workspace[], onSa
   }
 
   function syncControls() {
-    form.disabled = busy || Boolean(draft.pending);
-    prepare.disabled = busy || Boolean(draft.pending) || !draft.workspaceId || !draft.rows.length;
-    save.disabled = busy || !draft.pending && !(fresh && preview?.ready);
+    form.disabled = busy || needsSignIn || Boolean(draft.pending);
+    prepare.disabled = busy || needsSignIn || Boolean(draft.pending) || !draft.workspaceId || !draft.rows.length;
+    save.disabled = busy || needsSignIn || !draft.pending && !(fresh && preview?.ready);
     for (const button of closeButtons) button.disabled = busy;
-    prepare.hidden = Boolean(draft.pending);
+    prepare.hidden = needsSignIn || Boolean(draft.pending);
+    save.hidden = needsSignIn;
+    signIn.hidden = !needsSignIn;
     if (!busy) save.textContent = draft.pending ? 'ตรวจผลหรือส่งชุดเดิมอีกครั้ง' : 'บันทึกกลุ่มที่เลือก';
   }
 
@@ -229,7 +241,12 @@ export function openProjectImport(accountId:string, workspaces:Workspace[], onSa
       drawRows();
       void onSaved().catch(()=>{});
     } catch (error) {
-      if (error instanceof ApiError && error.status < 500 && error.status !== 429) {
+      if (error instanceof ApiError && error.status === 401) {
+        needsSignIn = true;
+        message.textContent = draft.pending
+          ? 'เซสชันหมดอายุ เข้าสู่ระบบด้วยบัญชีเดิมแล้วเปิดนำเข้า GitHub เพื่อตรวจผลชุดเดิม'
+          : 'เซสชันหมดอายุ เข้าสู่ระบบด้วยบัญชีเดิมแล้วเปิดนำเข้า GitHub เพื่อทำร่างต่อ';
+      } else if (error instanceof ApiError && error.status < 500 && ![408,429].includes(error.status)) {
         if (commit) { delete draft.pending; fresh = false; remember(); }
         message.textContent = error.message;
       } else message.textContent = commit ? 'ยังยืนยันผลบันทึกไม่ได้ เมื่อเชื่อมต่อแล้วให้ตรวจผลหรือส่งชุดเดิมอีกครั้ง' : 'ตรวจพรีวิวไม่สำเร็จ กรุณาลองอีกครั้ง';
@@ -238,8 +255,9 @@ export function openProjectImport(accountId:string, workspaces:Workspace[], onSa
       loading.hidden = true;
       setButtonLoading(button,false);
       syncControls();
-      const next = !save.disabled ? save : !prepare.disabled ? prepare : message;
+      const next = needsSignIn ? signIn : !save.disabled ? save : !prepare.disabled ? prepare : message;
       next.focus({preventScroll:true});
+      if (needsSignIn) signIn.scrollIntoView({block:'nearest'});
     }
   }
 
@@ -275,6 +293,7 @@ export function openProjectImport(accountId:string, workspaces:Workspace[], onSa
     const button = event.target.closest<HTMLButtonElement>('button');
     if (!button) return;
     if ('importClose' in button.dataset) { modal.close(); return; }
+    if (button === signIn) { signInAgain(); return; }
     if (button === prepare) { void run(false); return; }
     if (button === save) { void run(true); return; }
     if (draft.pending) return;

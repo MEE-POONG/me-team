@@ -23,9 +23,9 @@ async function fixture(t:TestContext) {
   const origin = `http://127.0.0.1:${address.port}`;
   function client() {
     let cookie = '';
-    async function request(method:string,path:string,body?:unknown) {
+    async function request(method:string,path:string,body?:unknown,headers?:Record<string,string>) {
       const response = await fetch(`${origin}/api/${path}`,{
-        method,headers:{'Content-Type':'application/json',Cookie:cookie},body:body === undefined ? undefined : JSON.stringify(body),
+        method,headers:{'Content-Type':'application/json',Cookie:cookie,...headers},body:body === undefined ? undefined : JSON.stringify(body),
       });
       const session = response.headers.get('set-cookie');
       if (session) cookie = session.split(';')[0];
@@ -58,8 +58,10 @@ test('project share opens complete in-scope task details for its bound account a
   const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'Shared project'},201);
   const {id:otherId} = await owner.call('POST','projects',{workspaceId,name:'Unshared project'},201);
   const sharesPath = `projects/${projectId}/shares`;
+  const sharedBoard = `state?view=summary&sharedProjectId=${projectId}`;
+  const sharedOverview = 'state?view=summary&sharedOverview=1';
   const create = (title:string, project = projectId, parentId?:string) => owner.call('POST','tasks',{
-    workspaceId,projectId:project,parentId,title,description:`Details for ${title}`,
+    workspaceId,projectId:project,parentId,title,descriptionHtml:`<p>Details for <strong>${title}</strong></p>`,
   },201);
   const {id:taskId} = await create('Visible');
   const {id:childId} = await create('Visible child',projectId,taskId);
@@ -73,6 +75,8 @@ test('project share opens complete in-scope task details for its bound account a
 
   const ownerState = await owner.state();
   assert.equal(ownerState.projects.find(project=>project.id === projectId).canShare,true);
+  await guest.call('GET',sharedBoard,undefined,404);
+  await owner.call('GET',sharedBoard,undefined,404);
   await guest.call('GET',`tasks/${taskId}`,undefined,404);
   await guest.call('GET',sharesPath,undefined,404);
   const {link} = await owner.call('POST',sharesPath,{identifier:email,delivery:'link'});
@@ -92,6 +96,7 @@ test('project share opens complete in-scope task details for its bound account a
   assert.equal(state.tasks[0].description,'Details for Visible');
   assert.equal(state.trash.length,0);
   const detail = await guest.call('GET',`tasks/${taskId}`);
+  assert.match(detail.descriptionHtml,/<strong>Visible<\/strong>/);
   assert.equal(detail.comments[0].body,'Visible comment');
   assert.ok(detail.history.length);
   for (const path of [`projects/${projectId}/image`,`tasks/${taskId}/comments/${commentId}/image`]) {
@@ -104,13 +109,72 @@ test('project share opens complete in-scope task details for its bound account a
   await guest.call('POST',`tasks/${taskId}/comments`,{body:'Denied'},403);
   await guest.call('PATCH',`tasks/${taskId}`,{title:'Denied',version:1},403);
   await guest.call('POST','tasks',{workspaceId,projectId,title:'Denied'},404);
+
+  const personal = (await guest.state()).workspaces[0];
+  const {id:personalTask} = await guest.call('POST','tasks',{workspaceId:personal.id,title:'Personal task'},201);
+  const taskShares = `tasks/${taskId}/shares`;
+  const {link:taskLink} = await owner.call('POST',taskShares,{identifier:email,delivery:'link',role:'edit'});
+  const taskToken = new URLSearchParams(taskLink.split('#')[1]).get('task-invite');
+  await guest.call('POST','task-shares/accept',{token:taskToken});
+  const {id:otherChild} = await create('Individually shared child',otherId,otherTask);
+  const {link:individualLink} = await owner.call('POST',`tasks/${otherTask}/shares`,{identifier:email,delivery:'link',role:'view'});
+  const individualToken = new URLSearchParams(individualLink.split('#')[1]).get('task-invite');
+  await guest.call('POST','task-shares/accept',{token:individualToken});
+  const pendingTask = await create('Pending individual invitation',otherId);
+  await owner.call('POST',`tasks/${pendingTask.id}/shares`,{identifier:email,delivery:'account',role:'view'});
+  const overview = await guest.call('GET',sharedOverview);
+  assert.deepEqual(overview.sharedProjects,[{...state.sharedProjects[0],canEdit:true}]);
+  assert.deepEqual(overview.tasks.map(task=>[task.id,task.projectId,task.parentId]),[[otherTask,null,null],[otherChild,null,otherTask]]);
+  assert.equal(overview.tasks[0].description,'Details for Unshared task');
+  assert.equal(overview.trash.length,0);
+  assert.ok(overview.taskInvites.some(invite=>invite.title === 'Pending individual invitation'));
+  assert.deepEqual((await guest.call('GET',`${sharedOverview}&deferInvites=1`)).taskInvites,[]);
+  assert.deepEqual((await owner.call('GET',sharedOverview)).tasks,[]);
+  const initial = await guest.request('GET',sharedBoard);
+  assert.equal(initial.status,200);
+  const tag = initial.headers.get('etag');
+  assert.ok(tag);
+  const scoped = await initial.json();
+  assert.deepEqual(scoped.tasks.map(task=>[task.id,task.parentId,task.canEdit]),[[taskId,null,true],[childId,taskId,true]]);
+  assert.deepEqual(scoped.sharedProjects,state.sharedProjects);
+  assert.deepEqual(scoped.trash,[]);
+  assert.equal(scoped.tasks[0].description,'Details for Visible');
+  assert.equal(scoped.tasks[0].comments,undefined);
+  assert.equal(scoped.tasks[0].descriptionHtml,undefined);
+  assert.ok((await guest.state()).tasks.some(task=>task.id === personalTask));
+  const conditional = (screen = guest) => screen.request('GET',sharedBoard,undefined,{'If-None-Match':tag});
+  assert.equal((await conditional()).status,304);
+  assert.equal((await conditional(stranger)).status,404);
+  assert.equal((await conditional(owner)).status,404);
+  const otherVersion = (await owner.call('GET',`tasks/${otherTask}`)).version;
+  await owner.call('PATCH',`tasks/${otherTask}`,{version:otherVersion,title:'Unrelated change'});
+  assert.equal((await conditional()).status,304);
+
   const {id:next} = await create('Created after sharing');
   await guest.call('GET',`tasks/${next}`);
+  const updated = await conditional();
+  assert.equal(updated.status,200);
+  const updatedTag = updated.headers.get('etag');
+  assert.ok((await updated.json()).tasks.some(task=>task.id === next));
+  const overviewBeforeRevocation = await guest.request('GET',sharedOverview);
+  const overviewBeforeRevocationTag = overviewBeforeRevocation.headers.get('etag');
+  assert.ok(overviewBeforeRevocationTag);
+  assert.deepEqual((await overviewBeforeRevocation.json()).sharedProjects,overview.sharedProjects);
+  assert.equal((await guest.request('GET',sharedOverview,undefined,{'If-None-Match':overviewBeforeRevocationTag})).status,304);
 
   const {shares:[grant]} = await owner.call('GET',sharesPath);
   assert.equal(grant.status,'accepted');
   assert.equal((await guest.call('GET','billing')).joinedProjects,1);
   await owner.call('DELETE',`${sharesPath}/${grant.id}`);
+  assert.equal((await guest.request('GET',sharedBoard,undefined,{'If-None-Match':updatedTag!})).status,404);
+  const revisedOverview = await guest.request('GET',sharedOverview,undefined,{'If-None-Match':overviewBeforeRevocationTag});
+  assert.equal(revisedOverview.status,200);
+  const afterRevocation = await revisedOverview.json();
+  assert.deepEqual(afterRevocation.sharedProjects,[]);
+  assert.ok(afterRevocation.tasks.some(task=>task.id === taskId && task.projectId === null && task.canEdit));
+  await guest.call('GET',`tasks/${taskId}`);
+  const {shares:[taskGrant]} = await owner.call('GET',taskShares);
+  await owner.call('DELETE',`${taskShares}/${taskGrant.id}`);
   await guest.call('GET',`tasks/${taskId}`,undefined,404);
   await guest.call('GET',`projects/${projectId}/image`,undefined,404);
   assert.deepEqual((await guest.state()).sharedProjects,[]);

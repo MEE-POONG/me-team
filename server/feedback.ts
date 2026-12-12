@@ -4,6 +4,9 @@ import { feedbackCategories, feedbackContextFields, feedbackContextLimit, feedba
 import type { WorkspacePage } from '../shared/routes.ts';
 import { rows, type Store } from './mongo.ts';
 import { ApiError, choice, stringField } from './task-validation.ts';
+import { readRequestId } from './creation-request.ts';
+
+const invalidSubmission = 'รหัสการส่งข้อเสนอแนะไม่ถูกต้อง';
 
 function feedbackContext(value:unknown):FeedbackContext | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return;
@@ -27,14 +30,11 @@ export async function submitFeedback(store:Store, accountId:string, body:Record<
   const collection = rows(store,'feedback');
   const id = randomUUID();
   const document = {_id:id,...feedback,createdAt:new Date().toISOString()};
-  if (body.submissionId === undefined) {
+  const submissionId = readRequestId(body.submissionId,invalidSubmission);
+  if (!submissionId) {
     limitNew();
     await collection.insertOne(document);
     return {id,created:true};
-  }
-  const submissionId = body.submissionId;
-  if (typeof submissionId !== 'string' || !/^[a-f0-9]{32}$/.test(submissionId)) {
-    throw new ApiError(400,'รหัสการส่งข้อเสนอแนะไม่ถูกต้อง');
   }
   const filter = {accountId,submissionId};
   const submissionHash = createHash('sha256').update(JSON.stringify(feedback)).digest('hex');
@@ -54,4 +54,11 @@ export async function submitFeedback(store:Store, accountId:string, body:Record<
   if (!saved) throw new Error('Feedback upsert returned no record');
   if (saved.submissionHash !== submissionHash) throw new ApiError(409,'รหัสการส่งนี้ถูกใช้กับข้อเสนอแนะอื่นแล้ว');
   return {id:saved._id as string,created:saved._id === id};
+}
+
+export async function readFeedbackReceipt(store:Store, accountId:string, value:string) {
+  const submissionId = readRequestId(value,invalidSubmission);
+  if (!submissionId) throw new ApiError(400,invalidSubmission);
+  const saved = await rows(store,'feedback').findOne({accountId,submissionId},{projection:{_id:1}});
+  return {id:typeof saved?._id === 'string' ? saved._id : null};
 }

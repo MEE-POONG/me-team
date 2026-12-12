@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { publicProjectPath, publicationDecisions, type PublicationDraft, type PublicationPreview, type PublicationStatus,
+import { publicProjectPath, publicationDecisions, publicationRecoveryMs, type PublicationDecision, type PublicationDraft, type PublicationPreview, type PublicationStatus,
   type PublicationSubmission, type PublicationView, type PublicProject } from '../shared/project-publication.ts';
 import { statusOrder, type Status } from '../shared/workflow.ts';
 import type { AuditAction } from '../shared/project-audit.ts';
@@ -8,6 +8,7 @@ import { recordProjectAudit } from './project-audit.ts';
 import { publicationNotificationDetails, recordPublicationNotification } from './publication-notifications.ts';
 import { publicDonateTarget, type StoredProjectDonate } from './project-donate.ts';
 import { updateProjectActivity } from './project-activity.ts';
+import { creationRequestHash, readRequestId } from './creation-request.ts';
 import { ApiError, choice, idField, noAccess, stringField } from './task-validation.ts';
 
 type PublishedTask = {id:string; title:string; status?:Status};
@@ -76,6 +77,30 @@ function previewRevision(snapshot:Snapshot) {
   return createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
 }
 
+const receiptId = (scope:TeamProject, requestId:string) => `${scope.project._id}:${scope.actorId}:${requestId}`;
+
+async function replayedPublicationRequest(store:Store, scope:TeamProject, input:Record<string,unknown>,
+  payload:{action:'request' | PublicationDecision; [field:string]:unknown}) {
+  const requestId = readRequestId(input.requestId,'รหัสคำขอเผยแพร่ไม่ถูกต้อง');
+  if (!requestId) return false;
+  const {project} = scope;
+  const receipts = rows(store,'publication_receipts');
+  const id = receiptId(scope,requestId);
+  const hash = creationRequestHash(payload);
+  const previous = await receipts.findOne({_id:id},options(store));
+  if (previous) {
+    if (previous.workspaceId !== project.workspaceId || !project.publication) {
+      throw new ApiError(409,'สถานะการเผยแพร่เปลี่ยนแล้ว กรุณาโหลดสถานะล่าสุด');
+    }
+    if (previous.hash !== hash) throw new ApiError(409,'รหัสคำขอนี้ถูกใช้กับข้อมูลอื่นแล้ว');
+    return true;
+  }
+  // This receipt, the publication, audit and notifications commit in the same locked transaction.
+  await receipts.insertOne({_id:id,workspaceId:project.workspaceId,projectId:project._id,hash,action:payload.action,
+    expiresAt:new Date(Date.now()+publicationRecoveryMs)},options(store));
+  return false;
+}
+
 async function view(store:Store, {project,actorId,canDecide,canSubmit}:TeamProject):Promise<PublicationView> {
   const publication = project.publication;
   if (!publication) return {canDecide,canSubmit,publication:null};
@@ -97,9 +122,18 @@ async function view(store:Store, {project,actorId,canDecide,canSubmit}:TeamProje
     ...(status === 'published' ? {path:publicProjectPath(key)} : {})}};
 }
 
-export async function getProjectPublication(store:Store, actor:Actor, id:string, notificationId?:string) {
+export async function getProjectPublication(store:Store, actor:Actor, id:string, notificationId?:string, requestId?:string) {
   const scope = await teamProject(store,actor,id);
-  if (!notificationId) return view(store,scope);
+  if (!notificationId) {
+    const result = await view(store,scope);
+    const key = readRequestId(requestId,'รหัสคำขอเผยแพร่ไม่ถูกต้อง');
+    if (!key || !scope.canSubmit || !scope.project.publication) return result;
+    const receipt = await rows(store,'publication_receipts').findOne(
+      {_id:receiptId(scope,key),workspaceId:scope.project.workspaceId,expiresAt:{$gt:new Date()},
+        action:{$in:scope.canDecide ? ['request',...publicationDecisions] : ['request']}},
+      {...options(store),projection:{_id:1}});
+    return receipt ? {...result,requestConfirmed:true as const} : result;
+  }
   if (!scope.canSubmit) throw noAccess();
   const context = await publicationNotificationDetails(store,{projectId:id,workspaceId:scope.project.workspaceId},actor.id,scope.canDecide,notificationId);
   const result = await view(store,scope);
@@ -120,6 +154,9 @@ export async function requestProjectPublication(store:Store, actor:Actor, id:str
   const scope = await teamProject(store,actor,id,true);
   if (!scope.canSubmit) throw noAccess();
   const {project} = scope;
+  const draft = publicationDraft(input);
+  if (await replayedPublicationRequest(store,scope,input,
+    {action:'request',draft,baseRevision:input.baseRevision,previewRevision:input.previewRevision})) return view(store,scope);
   const current = project.publication;
   if (current?.status === 'pending' || current?.revisionRequest?.status === 'pending') {
     throw new ApiError(409,'โปรเจกต์มีคำขอที่กำลังรออนุมัติอยู่แล้ว');
@@ -129,7 +166,6 @@ export async function requestProjectPublication(store:Store, actor:Actor, id:str
   if (input.baseRevision !== baseRevision) {
     throw new ApiError(409,'สถานะการเผยแพร่เปลี่ยนแล้ว กรุณาโหลดสถานะล่าสุด');
   }
-  const draft = publicationDraft(input);
   const snapshot = await snapshotDraft(store,project,draft);
   if (input.previewRevision !== previewRevision(snapshot)) throw new ApiError(409,'ข้อมูลเปลี่ยนไป กรุณาดูตัวอย่างอีกครั้งก่อนส่งคำขอ');
   const request:RevisionRequest = {status:'pending',revision:randomUUID(),draft,snapshot,submittedAt:new Date().toISOString(),requestedBy:actor.id};
@@ -151,6 +187,7 @@ export async function decideProjectPublication(store:Store, actor:Actor, id:stri
   const current = project.publication;
   const action = choice(input.action,publicationDecisions);
   const reason = stringField(input.reason,'เหตุผล',500,true);
+  if (await replayedPublicationRequest(store,scope,input,{action,revision:input.revision,reason})) return view(store,scope);
   const editing = action !== 'revoke' && current?.status === 'published';
   const reviewed = editing ? current.revisionRequest : current;
   if (!current || !reviewed || reviewed.revision !== input.revision || reviewed.status !== (action === 'revoke' ? 'published' : 'pending')) {

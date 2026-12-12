@@ -1,23 +1,59 @@
 import { workspaceRoutePath } from '../shared/routes';
-import { api, contentSkeleton, esc, icon, setButtonLoading } from './ui';
+import { readCollaborationId } from '../shared/collaboration';
+import { api, contentSkeleton, createRequestId, esc, icon, setButtonLoading } from './ui';
 import type { AppState, Person, Task } from './types';
 import { bindPersonPicker, personPicker } from './person-picker';
-import type { CollaborationAction as InvitationAction, CollaborationDelivery as Delivery, CollaborationEntry,
-  CollaborationInbox as CollaborationQueue, CollaborationRole as Role, CollaborationScopeType as Scope, CollaborationStatus as Status } from '../shared/collaboration';
-export type { CollaborationEntry, CollaborationInbox as CollaborationQueue, CollaborationAction as InvitationAction } from '../shared/collaboration';
+import type { CollaborationAction as InvitationAction, CollaborationDelivery as Delivery, CollaborationEmailFeedback, CollaborationEntry,
+  CollaborationInbox as CollaborationQueue, CollaborationRole as Role, CollaborationScopeType as Scope, CollaborationStatus as Status,
+  ProjectInvitationCandidates } from '../shared/collaboration';
+export type { CollaborationEmailFeedback, CollaborationEntry, CollaborationInbox as CollaborationQueue, CollaborationAction as InvitationAction } from '../shared/collaboration';
+export { collaborationQuery, readCollaborationId } from '../shared/collaboration';
 
 export const collaborationEndpoint = '/api/collaboration/invitations';
-export const collaborationQuery = 'collaboration';
 export const googleCollaborationKey = 'meteam-google-collaboration';
-const invitationId = /^[a-f0-9-]{36}$/i;
 let dialogNumber = 0;
 
-type DeliveryResult = { id: string; status: Status; link?: string; deliveryFailed?: boolean };
+type DeliveryResult = CollaborationEmailFeedback & { id: string; status: Status; link?: string };
 type Target = {
-  scopeType: Scope; scopeId: string; title: string; roles: Role[];
+  senderId: string; scopeType: Scope; scopeId: string; title: string; roles: Role[]; section?: 'guests';
   sourceProjectId?: string; canShareRead?: boolean; openRead?: () => void; onChange?: () => void;
-  teamCandidates?: Person[]; emailAvailable?: () => Promise<boolean>;
+  teamPeople?: () => Person[]; loadTeamCandidates?: () => Promise<ProjectInvitationCandidates>; emailAvailable?: () => Promise<boolean>;
 };
+type InvitationDraft = { identifier: string; recipientId: string; role: Role; delivery: Delivery; includeDescendants: boolean };
+type PendingInvitation = { requestId: string; draft: InvitationDraft; startedAt: number };
+const pendingInvitationPrefix = 'meteam-pending-invitation:';
+const draftLifetime = 24 * 60 * 60 * 1000;
+
+function readPendingInvitation(key: string, roles: Role[]): PendingInvitation | undefined {
+  try {
+    const item = JSON.parse(sessionStorage.getItem(key) ?? 'null') as PendingInvitation | null;
+    if (!item) return;
+    const { draft } = item;
+    if (typeof item.requestId === 'string' && /^[a-f0-9]{32}$/.test(item.requestId)
+      && Number.isFinite(item.startedAt) && Date.now() - item.startedAt < draftLifetime
+      && typeof draft?.identifier === 'string' && draft.identifier.length > 0 && draft.identifier.length <= 254
+      && typeof draft.recipientId === 'string' && draft.recipientId.length <= 100 && roles.includes(draft.role)
+      && ['account','link','email'].includes(draft.delivery) && typeof draft.includeDescendants === 'boolean') return item;
+    sessionStorage.removeItem(key);
+  } catch { /* The form also works when session storage is unavailable. */ }
+}
+
+function writePendingInvitation(key: string, pending: PendingInvitation) {
+  try { sessionStorage.setItem(key, JSON.stringify(pending)); } catch { /* Retain the in-memory draft. */ }
+}
+
+function clearPendingInvitation(key: string, requestId: string) {
+  try {
+    if (JSON.parse(sessionStorage.getItem(key) ?? 'null')?.requestId === requestId) sessionStorage.removeItem(key);
+  } catch { /* A storage failure must not change the submission result. */ }
+}
+
+export function clearInvitationDrafts(senderId: string) {
+  try {
+    const prefix = pendingInvitationPrefix + senderId + ':';
+    for (const key of Object.keys(sessionStorage)) if (key.startsWith(prefix)) sessionStorage.removeItem(key);
+  } catch { /* Continue signing out when storage is unavailable. */ }
+}
 
 const scopeLabel = { team: 'ทีม', project: 'โปรเจกต์', task: 'งานหรือการ์ด' } satisfies Record<Scope, string>;
 export const roleLabel = (role: Role, scope: Scope) => ({
@@ -36,9 +72,11 @@ const actionLabel: Record<InvitationAction, string> = {
 const requiresReason = new Set<InvitationAction>(['object', 'override']);
 const confirmsAction = new Set<InvitationAction>(['object', 'override', 'deny', 'decline', 'cancel', 'revoke']);
 
-export function readCollaborationId(url: URL) {
-  const id = url.searchParams.get(collaborationQuery);
-  return id && invitationId.test(id) ? id : null;
+export function invitationEmailMessage(feedback: CollaborationEmailFeedback) {
+  if (feedback.deliveryUnconfirmed) return 'ยังยืนยันผลการส่งอีเมลไม่ได้';
+  if (feedback.deliveryFailed) return 'ส่งอีเมลไม่สำเร็จ';
+  if (feedback.deliveryPending) return 'กำลังรอผลการส่งอีเมล';
+  return '';
 }
 
 export function collaborationLink(link?: string) {
@@ -74,18 +112,19 @@ function entryHtml(invite: CollaborationEntry, owner: 'received' | 'review' | 's
   const linked = linkedId === invite.id;
   const actions = invite.actions.filter(action => Object.hasOwn(actionLabel, action));
   const link = owner !== 'received' && collaborationLink(invite.link);
+  const emailMessage = owner !== 'received' && invitationEmailMessage(invite);
   return `<li class="utility-row collaboration-entry${linked ? ' collaboration-linked' : ''}"${linked ? ' data-linked-invitation tabindex="-1"' : ''}>
     <span class="utility-icon upcoming">${icon('user-round-plus', 18)}</span>
     <div class="row-text"><b>${esc(invite.title)}</b>
       <small>${scopeLabel[invite.scopeType]} · ${roleLabel(invite.role, invite.scopeType)}${invite.includeDescendants ? ' · รวมงานย่อย' : ''}</small>
       <small>${statusLabel[invite.status]}${owner === 'received' && invite.inviterName ? ` · จาก ${esc(invite.inviterName)}` : ''}${owner !== 'received' ? ` · ${esc(invite.recipientEmail)}` : ''}</small>
       ${invite.reason ? `<small>${esc(invite.reason)}</small>` : ''}
-      ${invite.deliveryFailed ? '<small>ส่งอีเมลไม่สำเร็จ</small>' : ''}</div>
+      ${emailMessage ? `<small>${emailMessage}</small>` : ''}</div>
     ${actions.length || link ? `<div class="collaboration-entry-actions">${link ? `<button type="button" class="secondary" data-collaboration-copy="${esc(invite.id)}">${icon('copy', 14)}คัดลอกลิงก์</button>` : ''}${actions.map(action =>
       `<button type="button" class="${['accept', 'approve', 'review'].includes(action) ? 'primary' : 'secondary'}" data-collaboration-action="${action}" data-invitation-id="${esc(invite.id)}" aria-label="${esc(`${actionLabel[action]} · ${invite.title}`)}">${actionLabel[action]}</button>`).join('')}</div>` : ''}</li>`;
 }
 
-export function renderCollaborationQueue(queue: CollaborationQueue | null, failed: boolean, linkedId: string | null) {
+export function renderCollaborationQueue(queue: CollaborationQueue | null, failed: boolean, linkedId: string | null, loadingLink = false) {
   if (!queue && !failed) return contentSkeleton('กำลังโหลดคำเชิญร่วมงาน…', 'list');
   const error = failed ? '<div class="collaboration-feedback"><p class="form-help" role="status">โหลดคำเชิญร่วมงานไม่ได้</p><button type="button" class="secondary" data-collaboration-retry>ลองอีกครั้ง</button></div>' : '';
   if (!queue) return error;
@@ -100,7 +139,9 @@ export function renderCollaborationQueue(queue: CollaborationQueue | null, faile
   const foundLink = !linkedId || [...queue.received, ...queue.sent, ...queue.review].some(invite => invite.id === linkedId);
   const collapsed = (title: string, entries: CollaborationEntry[], name: 'review' | 'sent') => entries.length ?
     `<details class="shared-invitations collaboration-${name}"${entries.some(invite => invite.id === linkedId) ? ' open' : ''}><summary>${title} <span class="task-total">${entries.length}</span></summary>${list(entries, name)}</details>` : '';
-  return `${error}${foundLink ? '' : '<p class="form-help collaboration-feedback" role="status">ไม่พบคำเชิญจากลิงก์นี้ในบัญชีที่เข้าสู่ระบบ</p>'}
+  const linkStatus = foundLink || failed ? '' : loadingLink ? contentSkeleton('กำลังค้นหาคำเชิญจากลิงก์…','text')
+    : '<p class="form-help collaboration-feedback" role="status">ไม่พบคำเชิญจากลิงก์นี้ในบัญชีที่เข้าสู่ระบบ</p>';
+  return `${error}${linkStatus}
     <section class="shared-invitations" aria-labelledby="collaboration-received"><h2 id="collaboration-received" tabindex="-1">คำเชิญของฉัน</h2>
       ${queue.received.length ? list(queue.received, 'received') : '<p class="form-help">ยังไม่มีคำเชิญร่วมงาน</p>'}</section>
     ${pending.length ? `<section class="shared-invitations" aria-labelledby="collaboration-review"><h2 id="collaboration-review" tabindex="-1">คำขอที่ต้องพิจารณา</h2>${list(pending, 'review')}</section>` : ''}
@@ -121,10 +162,13 @@ function dialogFor(title: string) {
 
 export function mountCollaborationForm(body: HTMLElement, target: Target) {
   const { scopeType, scopeId, sourceProjectId, roles } = target;
+  const key = pendingInvitationPrefix + target.senderId + ':' + JSON.stringify([scopeType, scopeId, sourceProjectId, target.section]);
+  let pending = readPendingInvitation(key, roles);
   body.innerHTML = `<p class="share-task-title collaboration-trail">${esc(target.title)}</p>
     <form class="project-share-invite-form share-invite-form" data-collaboration-form>
-      ${target.teamCandidates?.length ? personPicker('ค้นหาสมาชิกทีม หรือพิมพ์อีเมลหรือชื่อผู้ใช้', true) :
+      ${target.loadTeamCandidates || pending?.draft.recipientId ? personPicker('ค้นหาสมาชิกทีม หรือพิมพ์อีเมลหรือชื่อผู้ใช้', true) :
         '<label class="field">อีเมลหรือชื่อผู้ใช้<input name="identifier" required maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false"></label>'}
+      ${target.loadTeamCandidates ? '<div data-invite-candidates hidden></div>' : ''}
       ${roles.length === 1 ? `<input type="hidden" name="role" value="${roles[0]}"><p class="form-help">บทบาท · ${roleLabel(roles[0], scopeType)}</p>` :
         `<label class="field">บทบาท<select name="role">${roles.map(role => `<option value="${role}">${roleLabel(role, scopeType)}</option>`).join('')}</select></label>`}
       ${scopeType === 'task' ? '<label class="collaboration-checkbox"><input type="checkbox" name="includeDescendants">รวมงานย่อยในขอบเขตคำเชิญ</label>' : ''}
@@ -141,31 +185,110 @@ export function mountCollaborationForm(body: HTMLElement, target: Target) {
   const error = body.querySelector<HTMLElement>('[data-invite-error]');
   const linkHost = body.querySelector<HTMLElement>('[data-invite-link]');
   const picker = form.querySelector<HTMLElement>('[data-person-picker]');
-  const search = picker ? bindPersonPicker(picker, target.teamCandidates, true) : undefined;
+  const search = picker ? bindPersonPicker(picker, [], true) : undefined;
+  const identifierInput = form.querySelector<HTMLInputElement>('[name="identifier"]');
+  const recipientInput = form.querySelector<HTMLInputElement>('[name="recipientId"]');
+  const roleInput = form.querySelector<HTMLSelectElement | HTMLInputElement>('[name="role"]');
+  const deliveryInput = form.querySelector<HTMLSelectElement>('[name="delivery"]');
+  const descendantsInput = form.querySelector<HTMLInputElement>('[name="includeDescendants"]');
+  const candidatesHost = form.querySelector<HTMLElement>('[data-invite-candidates]');
+  let candidates: ProjectInvitationCandidates | undefined;
+  let candidateVersion = 0;
+  function draftFromForm(): InvitationDraft {
+    return {identifier:identifierInput.value.trim(), recipientId:recipientInput?.value ?? '',
+      role:roleInput.value as Role, delivery:deliveryInput.value as Delivery, includeDescendants:Boolean(descendantsInput?.checked)};
+  }
+  if (pending) {
+    const { draft } = pending;
+    identifierInput.value = draft.identifier;
+    if (recipientInput) recipientInput.value = draft.recipientId;
+    roleInput.value = draft.role;
+    deliveryInput.value = draft.delivery;
+    if (descendantsInput) descendantsInput.checked = draft.includeDescendants;
+    result.textContent = 'คำเชิญครั้งก่อนยังรอตรวจผล กดส่งอีกครั้งเพื่อใช้คำขอเดิม';
+  }
+  function editedDraft() {
+    if (pending && JSON.stringify(pending.draft) !== JSON.stringify(draftFromForm())) {
+      result.textContent = '';
+      error.textContent = '';
+    }
+  }
+  form.addEventListener('input', editedDraft);
+  form.addEventListener('change', editedDraft);
+  function applyCandidates() {
+    if (!candidates) return;
+    const allowed = new Set(candidates[roleInput.value as Role]);
+    const people = target.teamPeople?.().filter(person=>allowed.has(person.id)) ?? [];
+    const replaying = pending && JSON.stringify(pending.draft) === JSON.stringify(draftFromForm());
+    if (search?.setPeople(people,replaying)) result.textContent = 'เลือกสมาชิกคนนี้สำหรับบทบาทนี้ไม่ได้ กรุณาเลือกสมาชิกอีกครั้ง';
+  }
+  async function reloadCandidates() {
+    if (!target.loadTeamCandidates || !body.contains(form)) return;
+    const version = ++candidateVersion;
+    if (!candidates) {
+      candidatesHost.hidden = false;
+      candidatesHost.innerHTML = contentSkeleton('กำลังโหลดสมาชิกที่เชิญได้…','text');
+    }
+    try {
+      const latest = await target.loadTeamCandidates();
+      if (!form.isConnected || version !== candidateVersion) return;
+      candidates = latest;
+      candidatesHost.hidden = true;
+      candidatesHost.replaceChildren();
+      applyCandidates();
+    } catch {
+      if (!form.isConnected || version !== candidateVersion) return;
+      candidatesHost.hidden = false;
+      candidatesHost.innerHTML = '<p class="form-help" role="status">โหลดรายชื่อสมาชิกที่เชิญได้ไม่สำเร็จ</p><button type="button" class="secondary">โหลดรายชื่ออีกครั้ง</button>';
+      candidatesHost.querySelector('button').onclick = () => void reloadCandidates();
+    }
+  }
+  roleInput.addEventListener('change', applyCandidates);
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (submit.disabled) return;
-    const data = new FormData(form);
-    const delivery = data.get('delivery') as Delivery;
-    const identifier = String(data.get('identifier') ?? '').trim();
-    const recipientId = String(data.get('recipientId') ?? '');
-    if (!identifier) return form.querySelector('input').focus();
-    const role = data.get('role') as Role;
+    const draft = draftFromForm();
+    const {identifier, recipientId, role, delivery, includeDescendants} = draft;
+    if (!identifier) return identifierInput.focus();
+    const signature = JSON.stringify(draft);
+    if (!pending || JSON.stringify(pending.draft) !== signature) {
+      pending = {draft, requestId: createRequestId(), startedAt: Date.now()};
+    }
+    const { requestId } = pending;
+    writePendingInvitation(key, pending);
+    const fields = {
+      scopeType, scopeId, sourceProjectId, role, ...(recipientId ? {recipientId} : {identifier}), delivery,
+      includeDescendants, requestId,
+    };
     result.textContent = '';
     error.textContent = '';
     linkHost.hidden = true;
     setButtonLoading(submit, true);
+    let saved: DeliveryResult;
     try {
-      const saved = await api<DeliveryResult>(collaborationEndpoint, 'POST', {
-        scopeType, scopeId, sourceProjectId, role, ...(recipientId ? {recipientId} : {identifier}), delivery,
-        includeDescendants: data.has('includeDescendants'),
-      });
+      saved = await api<DeliveryResult>(collaborationEndpoint, 'POST', fields);
+      clearPendingInvitation(key, requestId);
+      pending = undefined;
+    } catch (failure) {
+      if (failure.status && failure.status < 500) {
+        clearPendingInvitation(key, requestId);
+        pending = undefined;
+        error.textContent = failure.message;
+      } else {
+        error.textContent = 'ยังยืนยันผลการส่งคำเชิญไม่ได้ กดส่งอีกครั้งเพื่อตรวจคำขอเดิม';
+      }
+      return;
+    } finally { setButtonLoading(submit, false); }
+    if (body.contains(form) && body.isConnected) {
       target.onChange?.();
-      if (!body.isConnected) return;
       result.textContent = saved.id ? statusLabel[saved.status] : scopeType === 'team' ? 'ผู้รับเป็นสมาชิกทีมอยู่แล้ว' : 'ผู้รับมีสิทธิ์นี้อยู่แล้ว';
-      if (saved.id) {
+      if (saved.id && JSON.stringify(draftFromForm()) === signature) {
         if (search) search.reset();
-        else form.querySelector<HTMLInputElement>('[name="identifier"]').value = '';
+        else identifierInput.value = '';
+      }
+      void reloadCandidates();
+      if (saved.deliveryPending || saved.deliveryUnconfirmed) {
+        result.textContent += ` · ${invitationEmailMessage(saved)} ตรวจสถานะได้จากรายการคำเชิญที่ส่ง`;
       }
       if (saved.deliveryFailed) error.textContent = 'บันทึกคำเชิญแล้ว ส่งอีเมลอีกครั้งได้จากรายการคำเชิญที่ส่ง';
       if (saved.link) {
@@ -182,15 +305,15 @@ export function mountCollaborationForm(body: HTMLElement, target: Target) {
           };
         }
       }
-    } catch (failure) {
-      error.textContent = failure.message;
-    } finally { setButtonLoading(submit, false); }
+    } else if (saved.id) target.onChange?.();
   });
   body.querySelector('[data-open-view-share]')?.addEventListener('click', () => target.openRead?.());
   const availability = target.emailAvailable ?? (() => api<CollaborationQueue>(collaborationEndpoint).then(queue => queue.emailAvailable));
   void availability().then(enabled => {
     form.querySelector<HTMLOptionElement>('option[value="email"]').disabled = !enabled;
   }).catch(() => {});
+  void reloadCandidates();
+  return {reloadCandidates};
 }
 
 export function openCollaborationInvite(target: Target) {
@@ -203,13 +326,16 @@ export function openCollaborationInvite(target: Target) {
   return close;
 }
 
-export function confirmInvitationAction(invite: CollaborationEntry, action: InvitationAction): Promise<string | null> {
-  if (!confirmsAction.has(action)) return Promise.resolve('');
+export function confirmInvitationAction(invite: CollaborationEntry, action: InvitationAction, draftReason = ''): Promise<string | null> {
+  const mayDuplicateEmail = action === 'resend' && invite.deliveryUnconfirmed;
+  if (!confirmsAction.has(action) && !mayDuplicateEmail) return Promise.resolve('');
   const { dialog, close, body } = dialogFor(actionLabel[action]);
   const reason = requiresReason.has(action);
-  body.innerHTML = `<p class="share-task-title">${esc(invite.title)}</p><form>
+  body.innerHTML = `<p class="share-task-title">${esc(invite.title)}</p><p class="form-help">${esc(statusLabel[invite.status])}</p><form>
+    ${mayDuplicateEmail ? '<p class="form-help">ผู้รับอาจได้รับอีเมลฉบับก่อนแล้ว หากส่งอีกครั้งผู้รับอาจได้รับอีเมลซ้ำ</p>' : ''}
     ${reason ? '<label class="field">เหตุผล<textarea name="reason" required maxlength="500" autofocus></textarea></label>' : ''}
     <div class="form-footer"><button class="secondary" type="button" data-cancel${reason ? '' : ' autofocus'}>กลับ</button><button class="primary" type="submit">${actionLabel[action]}</button></div></form>`;
+  if (reason) body.querySelector<HTMLTextAreaElement>('textarea').value = draftReason;
   return new Promise(resolve => {
     dialog.addEventListener('close', () => resolve(null), { once: true });
     body.querySelector('[data-cancel]').addEventListener('click', close);

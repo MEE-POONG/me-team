@@ -31,16 +31,18 @@ export async function taskShareAccess(store:Store, userId:string, task:ShareTask
   return role;
 }
 
-export async function taskShareRoles(store:Store, userId:string, memberWorkspaceIds:string[]):Promise<Map<string,ShareRole>> {
+export async function taskShareRoles(store:Store, userId:string, memberWorkspaceIds:string[], project?:{workspaceId:string;projectId:string}):Promise<Map<string,ShareRole>> {
   const options = {session:store.session};
   const roles = new Map<string,ShareRole>();
-  const grants = await rows(store,'task_shares').find({userId,workspaceId:{$nin:memberWorkspaceIds}},options).toArray();
+  const grants = await rows(store,'task_shares').find({
+    userId,workspaceId:{$nin:memberWorkspaceIds,...(project && {$eq:project.workspaceId})},
+  },options).toArray();
   if (!grants.length) return roles;
   const workspaces = await rows(store,'workspaces').find({
     _id:{$in:[...new Set(grants.map(grant => grant.workspaceId))]},type:{$in:shareWorkspaceTypes},
   },{...options,projection:{_id:1}}).toArray();
   const tasks = await rows(store,'tasks').find({
-    workspaceId:{$in:workspaces.map(workspace => workspace._id)},deletedBatch:null,
+    workspaceId:{$in:workspaces.map(workspace => workspace._id)},deletedBatch:null,...(project && {projectId:project.projectId}),
   },{...options,projection:{id:1,workspaceId:1,parentId:1,projectId:1}}).toArray() as ShareTask[];
   const tasksById = new Map(tasks.map(task => [task.id,task]));
   const children = new Map<string,ShareTask[]>();

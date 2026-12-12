@@ -13,6 +13,7 @@ import { noAccess } from './task-validation.ts';
 import type { TaskDependency } from '../shared/project-sequence.ts';
 import { boardMoveNeedsProjectMembership } from '../shared/task-board.ts';
 import { canReadWork, workPolicies } from './work-visibility.ts';
+import { memberProfileProjection, visibleMemberProfile, type MemberProfile } from './member-profiles.ts';
 
 type GuestResponsibility = {
   scopeType:'project'|'task'; scopeId:string; workspaceId:string; projectId:string|null; parentId:string|null; recipientId:string;
@@ -38,7 +39,7 @@ async function readCards(store:Store, userId:string, taskScope:Document, summary
       _id: 0, id: 1, taskKey: 1, workspaceId: 1, projectId: 1, parentId: 1, creatorId: 1, title: 1, advisorCreated:1,
       description: 1, ...(!summary && {descriptionHtml: 1}), status: 1, blocked: 1, priority: 1, startDate: 1, dueDate: 1, version: 1,
       expiresAt: 1, deletedRoot: 1, deletedBatch: 1, workflow: 1, requiresTest: 1, imageUrl:imageUrlFor('tasks'),
-      board: 1, boardPlacement: 1, dependencyIds:1, workAccessRootId:1,
+      board: 1, boardPlacement: 1, boardPositionRevision: 1, dependencyIds:1, workAccessRootId:1,
       checklistProgress: {$let:{
         vars:{items:{$ifNull:['$checklist',[]]}},
         in:{total:{$size:'$$items'},done:{$size:{$filter:{input:'$$items',as:'item',cond:{$eq:['$$item.done',true]}}}}},
@@ -73,7 +74,9 @@ async function readCards(store:Store, userId:string, taskScope:Document, summary
 }
 
 export async function getState(store: Store, user: { id: string, demo?: boolean }, summary = false,
-  {projectId,deferInvites}: {projectId?:string;deferInvites?:boolean} = {}) {
+  {projectId,sharedProjectId,sharedOverview,deferInvites,deferProfiles}: {
+    projectId?:string;sharedProjectId?:string;sharedOverview?:boolean;deferInvites?:boolean;deferProfiles?:boolean;
+  } = {}) {
   const options = { session: store.session };
   const byCreation = workspaceOrder;
   const memberships = await rows(store,'members').aggregate([
@@ -109,12 +112,18 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   if (projectId && (!selected || !memberships.some(link => link.workspace?.id === selected.workspaceId))) throw noAccess();
   const boardScope = selected && {projectId:selected.id,workspaceId:selected.workspaceId};
   const board = boardScope && {...boardScope,revision:JSON.stringify([selected.boardRevision,selected.lastActivityAt])};
+  const externalProject = sharedProjectId && !user.demo ? await rows(store,'projects').findOne({
+    _id:sharedProjectId,workspaceId:{$nin:workspaceIds},
+  },{...options,projection:{workspaceId:1}}) : null;
+  if (sharedProjectId && !externalProject) throw noAccess();
+  const sharedBoard = externalProject ? {projectId:externalProject._id,workspaceId:externalProject.workspaceId} : undefined;
+  const selectedBoard = boardScope ?? sharedBoard;
   const guestResponsibilities = new Map<string,GuestResponsibility[]>();
   const guestIds = new Set<string>();
   if (!user.demo) {
     const grants = await rows(store,'collaboration_invitations').find<GuestResponsibility>({
       scopeType:{$in:['project','task']},status:'accepted',requiresMembership:false,role:'responsible',
-      ...(boardScope ?? {$or:[inWorkspace,{recipientId:user.id}]}),
+      ...(selectedBoard ?? {$or:[inWorkspace,{recipientId:user.id}]}),
     },{...options,projection:{_id:0,scopeType:1,scopeId:1,workspaceId:1,projectId:1,parentId:1,recipientId:1}}).toArray();
     for (const grant of grants) {
       const existing = guestResponsibilities.get(grant.scopeId);
@@ -131,12 +140,11 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     for (const id of ids) guestIds.add(id);
     return ids.length ? {guestAssigneeIds:ids} : {};
   };
-  const shareRoles = user.demo || board ? new Map<string, 'view' | 'edit'>() : await taskShareRoles(store, user.id, workspaceIds);
-  const projectScopes = user.demo || board ? [] : await projectShareScopes(store,user.id,workspaceIds);
+  const projectScopes = user.demo || board ? [] : await projectShareScopes(store,user.id,workspaceIds,sharedProjectId);
   const { projectGrants, taskGrants } = user.demo ? {
     projectGrants: new Map<string, ProjectCollaborationGrant>(),
     taskGrants: new Map<string,CollaborationAccess>(),
-  } : await collaborationGrantScopes(store,user.id,workspaceIds,boardScope);
+  } : await collaborationGrantScopes(store,user.id,workspaceIds,selectedBoard);
   const externalProjectScopes = [
     ...projectScopes.map(scope=>({workspaceId:scope.workspaceId,_id:{$in:scope.projectIds}})),
     ...[...projectGrants].filter(([, grant])=>!roles.has(grant.workspaceId))
@@ -146,15 +154,14 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     $or:externalProjectScopes,
   },{...options,projection:{_id:1,workspaceId:1,name:1,color:1,imageUrl:imageUrlFor('projects')}}).sort(byCreation).toArray() : [];
   const externalProjectWorkspaces = new Map(externalProjects.map(project=>[project._id,project.workspaceId]));
-  const sharedProjects = externalProjects.map(project=>({id:project._id,name:project.name,color:project.color,imageUrl:project.imageUrl,
-    ...(responsibleGuests('project',project._id,project.workspaceId,project._id,null).includes(user.id) ? {responsible:true} : {}),
-    ...(projectGrants.get(project._id)?.advisor ? {advisor:true} : {}),
-  }));
+  if (sharedBoard && externalProjectWorkspaces.get(sharedBoard.projectId) !== sharedBoard.workspaceId) throw noAccess();
+  const shareRoles = user.demo || board ? new Map<string, 'view' | 'edit'>() : await taskShareRoles(store,user.id,workspaceIds,sharedBoard);
+  const individuallyShared = {_id:{$in:[...new Set([...shareRoles.keys(),...taskGrants.keys()])]},deletedBatch:null};
   const externalTaskScopes:Document[] = externalProjects.map(project=>({workspaceId:project.workspaceId,projectId:project._id,deletedBatch:null}));
-  if (shareRoles.size || taskGrants.size) {
-    externalTaskScopes.push({_id:{$in:[...new Set([...shareRoles.keys(),...taskGrants.keys()])]},deletedBatch:null});
-  }
-  const taskScope = boardScope ?? (externalTaskScopes.length ? {$or:[inWorkspace,...externalTaskScopes]} : inWorkspace);
+  if (individuallyShared._id.$in.length) externalTaskScopes.push(individuallyShared);
+  const taskScope = boardScope ?? (sharedBoard ? {...sharedBoard,deletedBatch:null}
+    : sharedOverview ? {...individuallyShared,workspaceId:{$nin:workspaceIds}}
+      : externalTaskScopes.length ? {$or:[inWorkspace,...externalTaskScopes]} : inWorkspace);
   const available = memberships.flatMap(({ workspace, memberIds, ownerIds }) => {
     if (!workspace) return [];
     const { _id, seq, ...profile } = workspace;
@@ -241,6 +248,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
 
   const tasks = [], trash = [];
   const folderEntries: [string,string][] = [];
+  const editableSharedProjects = new Set<string>();
   for (const { deletedRoot, deletedBatch, expiresAt, folderId, assigneeIds, creatorId, advisorCreated, dependencyIds, ...row } of data) {
     const item = {
       ...row, blocked: Boolean(row.blocked),
@@ -255,10 +263,15 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     const role = roles.get(row.workspaceId);
     const responsible = responsibleGuests('task',row.id,row.workspaceId,row.projectId ?? null,row.parentId ?? null);
     if (!role && (share || taskGrant || projectShare)) {
+      const canEdit = share === 'edit' || collaborationEdit;
+      if (sharedOverview && projectShare) {
+        if (canEdit) editableSharedProjects.add(row.projectId);
+        continue;
+      }
       if (folderId) folderEntries.push([row.id,folderId]);
       tasks.push({ ...item, shared: true, workspaceId: '', projectId: projectShare ? row.projectId : null,
         parentId: (projectShare ? projectIds.get(row.parentId) === row.projectId : shareRoles.has(row.parentId) || taskGrants.has(row.parentId)) ? row.parentId : null,
-        canEdit: share === 'edit' || collaborationEdit, canEditAsAdvisor, canManageStructure: share === 'edit', canChangeStatus: share === 'edit', canInvite:false,
+        canEdit, canEditAsAdvisor, canManageStructure: share === 'edit', canChangeStatus: share === 'edit', canInvite:false,
         canDelete: false, canApprove: false, canEditWorkflow: false, canShare: false, assigneeIds: responsible.includes(user.id) ? [user.id] : [] });
       continue;
     }
@@ -296,14 +309,9 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     } else trash.push({ ...memberTask, expiresAt, deletedCount: deletedCounts.get(deletedBatch) });
   }
   const personIds = new Set(memberships.flatMap(link => link.memberIds));
-  const people = (await rows(store, 'users').find({ _id: { $in: [...personIds] } }, {
-    ...options, projection: { _id: 0, id: 1, name: 1, bio:1, imageUrl:imageUrlFor('users'), profileDisplay:1, profileDetails:1 },
-  }).sort(byCreation).toArray()).map(({bio,profileDisplay,profileDetails,...person}) => ({
-    ...person,
-    ...(bio && profileDisplay?.showBio !== false ? {bio} : {}),
-    ...(profileDisplay?.showPhoto === false ? {hideProfilePhoto:true} : {}),
-    ...(profileDetails?.length ? {profileDetails:profileDetails.filter(detail => detail.visible)} : {}),
-  }));
+  const people = (await rows(store,'users').find<MemberProfile>({_id:{$in:[...personIds]}},{
+    ...options,projection:memberProfileProjection(deferProfiles),
+  }).sort(byCreation).toArray()).map(visibleMemberProfile);
   const guestPersonIds = [...guestIds].filter(id=>!personIds.has(id));
   if (guestPersonIds.length) people.push(...await rows(store,'users').find({_id:{$in:guestPersonIds}}, {
     ...options,projection:{_id:0,id:1,name:1},
@@ -327,5 +335,13 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   const taskFolderIds = Object.fromEntries(folderEntries);
   const taskInvites = user.demo || deferInvites ? [] : await listAccountTaskInvites(store,user.id);
   const projectInvites = user.demo || deferInvites ? [] : await listAccountProjectInvites(store,user.id);
+  const sharedProjects = externalProjects.map(project=>{
+    const grant = projectGrants.get(project._id);
+    return {id:project._id,name:project.name,color:project.color,imageUrl:project.imageUrl,
+      ...(responsibleGuests('project',project._id,project.workspaceId,project._id,null).includes(user.id) ? {responsible:true} : {}),
+      ...(grant?.advisor ? {advisor:true} : {}),
+      ...(sharedOverview && (grant?.access === 'edit' || editableSharedProjects.has(project._id)) ? {canEdit:true} : {}),
+    };
+  });
   return { user, workspaces, projects, sharedProjects, people, tasks, trash, taskFolders, taskFolderIds, taskInvites, projectInvites };
 }

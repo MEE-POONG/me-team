@@ -3,16 +3,18 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { atomic, readSnapshot, rows, type Store } from './mongo.ts';
 import { currentUser, startSession, signOut, authenticate, createAccount, registrationCredentials, checkRegistrationAvailability, invite, joinGroup, removeMember, leaveTeam, editProfile, changePassword } from './accounts.ts';
 import { editProjectSequence } from './project-sequence.ts';
-import { submitFeedback } from './feedback.ts';
+import { readFeedbackReceipt, submitFeedback } from './feedback.ts';
 import { commitProjectImport, previewProjectImport } from './project-import.ts';
 import { projectImportCommitPath, projectImportPreviewPath } from '../shared/project-import.ts';
 import { applyTrackedBoardMove, readBoardMoveReceipt } from './board-move-receipts.ts';
-import { createWorkspace, editTeam, createProject, projectCreationQuota, editProject, editProjectAssignees, editProjectMember, createTask, editTask, editTaskBoard, editChecklist, deleteTask, restoreTask, addComment, taskDetails, undoField, getTask, deleteProject, moveTaskCard, editWorkContribution } from './tasks.ts';
+import { createWorkspace, editTeam, createProject, projectCreationQuota, editProject, editProjectAssignees, reviewProjectWithdrawal, editProjectMember, editTask, editTaskBoard, readBoardColumnTitle, reviewBoardColumnDeletion, editChecklist, deleteTask, reviewTaskDeletion, restoreTask, addComment, taskDetails, undoField, getTask, deleteProject, reviewProjectDeletion, moveTaskCard, editWorkContribution } from './tasks.ts';
+import { submitTaskCreation, taskCreationInput } from './task-creation.ts';
 import { createTaskFolder, deleteTaskFolder, renameTaskFolder, setTaskFolder } from './task-folders.ts';
 import { moveProject } from './project-move.ts';
 import { ApiError, choice, stringField } from './tasks.ts';
 import { idField } from './task-validation.ts';
 import { getState } from './state.ts';
+import { readMemberProfile } from './member-profiles.ts';
 import { createDemo } from './seed.ts';
 import { getReminders, updateReminders } from './reminders.ts';
 import { getNotifications, updateNotifications } from './notifications.ts';
@@ -43,14 +45,18 @@ import { handleMcp, mcpProjectTokenEndpoint } from './mcp.ts';
 import { createProjectMcpConnection, listProjectMcpConnections, revokeProjectMcpConnection } from './mcp-project-tokens.ts';
 import { acceptProjectInvite, inviteToProject, listAccountProjectInvites, listProjectShares, revokeProjectShare } from './project-invitations.ts';
 import { acceptTaskInvite, findTaskInviteRecipients, inviteToTask, listAccountTaskInvites, listTaskShares, redeemTaskInviteCode, revokeTaskInviteCode, revokeTaskShare, taskShareMail, updateTaskShare } from './task-invitations.ts';
-import { createCollaborationInvitation, editProjectGuest, listCollaborationInvitations, listProjectGuests, updateCollaborationInvitation } from './collaboration-invitations.ts';
+import { createCollaborationInvitation, editProjectGuest, listCollaborationInvitations, listProjectGuests, listProjectInvitationCandidates, updateCollaborationInvitation } from './collaboration-invitations.ts';
+import { readCollaborationId } from '../shared/collaboration.ts';
 
 const taskSharePath = /^\/api\/tasks\/([\w-]+)\/shares(?:\/([\w-]+))?$/;
 const projectSharePath = /^\/api\/projects\/([\w-]+)\/shares(?:\/([\w-]+))?$/;
+const projectDeleteReviewPath = /^\/api\/projects\/([\w-]+)\/delete-review$/;
+const taskDeleteReviewPath = /^\/api\/tasks\/([\w-]+)\/delete-review$/;
 const projectMcpPath = /^\/api\/projects\/([\w-]+)\/mcp-tokens(?:\/([\w-]+))?$/;
 const inviteRecipientPath = /^\/api\/tasks\/([\w-]+)\/invite-recipients$/;
 const collaborationInvitationsPath = '/api/collaboration/invitations';
 const collaborationInvitationPath = /^\/api\/collaboration\/invitations\/([\w-]+)$/;
+const memberProfilePath = /^\/api\/workspaces\/([\w-]+)\/members\/([\w-]+)\/profile$/;
 
 function json(res: ServerResponse, status: number, data: unknown) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -94,17 +100,29 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
     await startSession(store, req, res, user.id);
     return { ok: true, recoveryCodes: await issueRecoveryCodes(store, user.id) };
   }
+  const memberProfile = method === 'GET' && memberProfilePath.exec(path);
+  if (memberProfile) return readMemberProfile(store,idField(memberProfile[1]),user.id,idField(memberProfile[2]));
   if (method === 'GET' && path === '/api/state') {
     const summary = url.searchParams.get('view') === 'summary';
     const projectId = summary && url.searchParams.get('projectId');
-    return getState(store,user,summary,{projectId:projectId ? idField(projectId) : undefined,deferInvites:url.searchParams.get('deferInvites') === '1'});
+    const sharedProjectId = summary && url.searchParams.get('sharedProjectId');
+    const sharedOverview = summary && url.searchParams.get('sharedOverview') === '1';
+    if ([projectId,sharedProjectId,sharedOverview].filter(Boolean).length > 1) throw new ApiError(400,'ระบุขอบเขตงานได้ทีละรายการ');
+    return getState(store,user,summary,{
+      projectId:projectId ? idField(projectId) : undefined,
+      sharedProjectId:sharedProjectId ? idField(sharedProjectId) : undefined,
+      sharedOverview,
+      deferInvites:url.searchParams.get('deferInvites') === '1',
+      deferProfiles:summary && url.searchParams.get('deferProfiles') === '1',
+    });
   }
   if (method === 'GET' && path === collaborationInvitationsPath) {
-    const queue = await listCollaborationInvitations(store,user,Boolean(getShareMail()));
-    if (user.demo || url.searchParams.get('includeLegacy') !== '1') return queue;
+    const queue = await listCollaborationInvitations(store,user,Boolean(getShareMail()),readCollaborationId(url));
+    const feed = url.searchParams.get('includeAccount') === '1' ? {...queue,accountId:user.id} : queue;
+    if (user.demo || url.searchParams.get('includeLegacy') !== '1') return feed;
     const tasks = await listAccountTaskInvites(store,user.id);
     const projects = await listAccountProjectInvites(store,user.id);
-    return {...queue,legacy:{tasks,projects}};
+    return {...feed,legacy:{tasks,projects}};
   }
   if (method === 'GET' && path === '/api/reminders') return getReminders(store, user.id);
   if (method === 'PATCH' && path === '/api/reminders') return updateReminders(store, user.id, body);
@@ -131,6 +149,10 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
     return editTeam(store, user.id, team[1], body);
   }
   if (method === 'POST' && path === '/api/projects') return { id: await createProject(store, user.id, body) };
+  const projectDeleteReview = method === 'GET' && projectDeleteReviewPath.exec(path);
+  if (projectDeleteReview) return reviewProjectDeletion(store,user.id,projectDeleteReview[1]);
+  const taskDeleteReview = method === 'GET' && taskDeleteReviewPath.exec(path);
+  if (taskDeleteReview) return reviewTaskDeletion(store,user.id,taskDeleteReview[1]);
   const creationQuota = /^\/api\/workspaces\/([\w-]+)\/project-quota$/.exec(path);
   if (method === 'GET' && creationQuota) return projectCreationQuota(store,user.id,creationQuota[1]);
   const projectAudit = /^\/api\/projects\/([\w-]+)\/audit$/.exec(path);
@@ -139,7 +161,8 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
   if (publication) {
     const [,projectId,action] = publication;
     if (action === 'preview' && method === 'POST') return previewProjectPublication(store,user,projectId,body);
-    if (!action && method === 'GET') return getProjectPublication(store,user,projectId,url.searchParams.get('notification') ?? undefined);
+    if (!action && method === 'GET') return getProjectPublication(store,user,projectId,
+      url.searchParams.get('notification') ?? undefined,url.searchParams.get('requestId') ?? undefined);
     if (!action && method === 'POST') return requestProjectPublication(store,user,projectId,body);
     if (!action && method === 'PATCH') return decideProjectPublication(store,user,projectId,body);
   }
@@ -149,14 +172,20 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
   const sequence = /^\/api\/projects\/([\w-]+)\/sequence$/.exec(path);
   if (sequence && method === 'PATCH') return editProjectSequence(store,user.id,sequence[1],body);
   const projectAssignees = /^\/api\/projects\/([\w-]+)\/assignees$/.exec(path);
+  if (projectAssignees && method === 'GET' && url.searchParams.get('withdrawalReview') === '1') return reviewProjectWithdrawal(store,user.id,projectAssignees[1]);
   if (projectAssignees && method === 'PATCH') return editProjectAssignees(store, user.id, projectAssignees[1], body);
   const projectMembers = /^\/api\/projects\/([\w-]+)\/members$/.exec(path);
   if (projectMembers && method === 'PATCH') return editProjectMember(store, user.id, projectMembers[1], body);
   const projectGuests = /^\/api\/projects\/([\w-]+)\/guests$/.exec(path);
+  const projectInvitationCandidates = /^\/api\/projects\/([\w-]+)\/invitation-candidates$/.exec(path);
+  if (projectInvitationCandidates && method === 'GET' && !user.demo) return listProjectInvitationCandidates(store,user.id,projectInvitationCandidates[1]);
   if (projectGuests && method === 'GET') return listProjectGuests(store,user.id,projectGuests[1]);
   if (projectGuests && method === 'PATCH') return editProjectGuest(store,user.id,projectGuests[1],body);
   const advisorProject = /^\/api\/projects\/([\w-]+)\/advisor-tasks$/.exec(path);
-  if (advisorProject && method === 'POST') return {id:await createTask(store,user.id,body,{advisorProjectId:advisorProject[1]})};
+  if (method === 'POST' && (advisorProject || path === '/api/tasks')) {
+    const result = await submitTaskCreation(store,user.id,await taskCreationInput(body,advisorProject?.[1]));
+    return {id:result.id};
+  }
   const projectMove = /^\/api\/projects\/([\w-]+)\/move$/.exec(path);
   if (projectMove && method === 'POST') {
     if (user.demo) throw new ApiError(403, 'กรุณาเข้าสู่ระบบด้วยบัญชีจริง');
@@ -176,7 +205,6 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
     if (group[2] === 'leave') return leaveTeam(store, user, group[1]);
     return group[2] === 'invites' ? invite(store, user, group[1]) : removeMember(store, user, group[1], body);
   }
-  if (method === 'POST' && path === '/api/tasks') return { id: await createTask(store, user.id, body) };
   if (method === 'POST' && path === '/api/task-folders') return createTaskFolder(store, user.id, body.name);
   const folder = /^\/api\/task-folders\/([\w-]+)$/.exec(path);
   if (folder && method === 'PATCH') {
@@ -216,16 +244,24 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
     if (action === 'work-access' && method === 'GET') return getWorkAccess(store,user,id);
     if (action === 'work-access' && method === 'PATCH') return editWorkAccess(store,user,id,body);
     if (action === 'contributors' && method === 'PATCH') return editWorkContribution(store,user.id,id,body);
-    if (method === 'POST' && action === 'comments') return { id: await addComment(store, user.id, id, body) };
+    if (method === 'POST' && action === 'comments') {
+      const posted = await addComment(store,user.id,id,body);
+      return {id:posted.id};
+    }
     if (method === 'POST' && action === 'restore') { await restoreTask(store, user.id, id, body.version); return { ok: true }; }
     if (method === 'POST' && action === 'undo') { await undoField(store, user.id, id, body); return { ok: true }; }
     if (method === 'GET' && action === 'board-move') return readBoardMoveReceipt(store,user.id,id,url.searchParams.get('moveId'));
+    if (method === 'GET' && action === 'board') {
+      const column = url.searchParams.get('columnTitle');
+      return column !== null ? readBoardColumnTitle(store,user.id,id,column)
+        : reviewBoardColumnDeletion(store,user.id,id,url.searchParams.get('deleteColumn') ?? '');
+    }
     if (method === 'PATCH' && action === 'board') {
       const apply = () => editTaskBoard(store,user.id,id,body);
-      const {action:change,columnId,sourceColumnId,taskId,taskIds,anchorId,after,confirmResponsibility,moveId} = body;
+      const {action:change,columnId,sourceColumnId,taskId,taskIds,anchorId,after,confirmResponsibility,moveId,expectedPosition} = body;
       if (change === 'place' || change === 'move') {
         await applyTrackedBoardMove(store,user.id,id,moveId,
-          {change,columnId,sourceColumnId,taskId,taskIds,anchorId,after,confirmResponsibility},apply);
+          {change,columnId,sourceColumnId,taskId,taskIds,anchorId,after,confirmResponsibility,expectedPosition},apply);
       } else await apply();
       return {ok:true};
     }
@@ -247,7 +283,7 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
       return { folderId: await setTaskFolder(store, user.id, id, body.folderId) };
     }
     if (method === 'PATCH' && !action) { await editTask(store, user.id, id, body); return { ok: true }; }
-    if (method === 'DELETE' && !action) { await deleteTask(store, user.id, id, body.version); return { ok: true }; }
+    if (method === 'DELETE' && !action) { await deleteTask(store, user.id, id, body.version, body.review); return { ok: true }; }
   }
   throw new ApiError(404, 'ไม่พบ API ที่เรียกใช้');
 }
@@ -300,10 +336,12 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       if (method === 'PUT' && path === '/api/theme') return json(res, 200, await saveTheme(store, req, service));
       const themeImage = /^\/api\/theme\/image\/([\da-f-]{36})$/.exec(path);
       if (method === 'GET' && themeImage) return await loadThemeImage(store, req, res, themeImage[1], service);
-      if (method === 'POST' && path === '/api/feedback') {
+      const feedbackReceipt = method === 'GET' && /^\/api\/feedback\/submissions\/([\w-]+)$/.exec(path);
+      if (feedbackReceipt || (method === 'POST' && path === '/api/feedback')) {
         const user = await currentUser(store, req);
         if (!user) throw new ApiError(401, 'กรุณาเข้าสู่ระบบ');
         if (user.demo) throw new ApiError(403, 'กรุณาเข้าสู่ระบบด้วยบัญชีจริงเพื่อส่งข้อเสนอแนะ');
+        if (feedbackReceipt) return json(res,200,await readFeedbackReceipt(store,user.id,feedbackReceipt[1]));
         const body = await readJson(req);
         const {id,created} = await submitFeedback(store,user.id,body,()=>throttle(req,`${path}/${user.id}`,10));
         return json(res,created ? 201 : 200,{id});
@@ -377,7 +415,7 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       }
       const body = method === 'GET' ? {} : await readJson(req, method === 'POST' && comments ? 256 * 1024 : undefined);
       const workImages = /^\/api\/tasks\/([\w-]+)\/work-access\/images$/.exec(path);
-      if (method === 'POST' && workImages) return json(res,200,await migrateWorkImages(store,req,workImages[1],body.imageReview,service));
+      if (method === 'POST' && workImages) return json(res,200,await migrateWorkImages(store,req,workImages[1],body,service));
       if (method === 'POST' && path === collaborationInvitationsPath) {
         throttle(req,collaborationInvitationsPath);
         return json(res,200,await createCollaborationInvitation(store,req,body,getShareMail));
@@ -446,13 +484,14 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
         const deletedImage = await atomic(store, async tx => {
           const user = await currentUser(tx, req);
           if (!user) throw new ApiError(401, 'กรุณาเข้าสู่ระบบ');
-          return deleteProject(tx, user.id, projectDelete[1]);
+          return deleteProject(tx, user.id, projectDelete[1], body.review);
         });
         if (deletedImage) await cleanupAfterCommit(store, service, deletedImage);
         return json(res, 200, { ok: true });
       }
       const stateStarted = method === 'GET' && path === '/api/state' ? performance.now() : null;
-      const result = await (stateStarted === null ? atomic : readSnapshot)(store, tx => route(tx, req, res, url, body, getShareMail));
+      const snapshot = stateStarted !== null || method === 'GET' && (memberProfilePath.test(path) || projectDeleteReviewPath.test(path) || taskDeleteReviewPath.test(path) || /^\/api\/tasks\/[\w-]+\/board$/.test(path));
+      const result = await (snapshot ? readSnapshot : atomic)(store, tx => route(tx, req, res, url, body, getShareMail));
       if (stateStarted !== null) res.setHeader('Server-Timing', `state;dur=${(performance.now() - stateStarted).toFixed(1)}`);
       if (method === 'GET' && (path === '/api/state' || path === '/api/notifications' || /^\/api\/tasks\/[\w-]+$/.test(path))) {
         return await readJsonResponse(req, res, result, path === '/api/state');

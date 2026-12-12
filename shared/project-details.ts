@@ -2,6 +2,9 @@ export const projectDescriptionLimit = 1500;
 export const projectRepositoryLimit = 20;
 export const projectRepositoryInputLimit = 3600;
 export const projectDetailsConflictCode = 'project_details_conflict';
+export const projectDeleteReviewChangedCode = 'project_delete_review_changed';
+
+export type ProjectDeleteReview = { name: string; active: number; trash: number; review: string };
 
 export type ProjectDetails = {
   name: string;

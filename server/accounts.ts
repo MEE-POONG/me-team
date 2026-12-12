@@ -6,7 +6,8 @@ import { rows, nextSeq, type Store } from './mongo.ts';
 import { ApiError, createWorkspace, stringField } from './tasks.ts';
 import { imageUrlFor } from './image-url.ts';
 import { normalizeUsername, usernameHint } from '../shared/account.ts';
-import { profileDetailLimit, type ProfileDetail, type ProfileDisplay } from '../shared/profile.ts';
+import { profileDetailLimit, profileDisplayFields, profileEditFields, profileEditValues, profileEditConflictCode,
+  sameProfileValue, type ProfileDetail, type ProfileDisplay, type ProfileEditValues, type ProfileSnapshot } from '../shared/profile.ts';
 import { defaultTheme, normalizeThemeAccent, themeChoice, type Theme } from '../shared/theme.ts';
 import { revokeAccountMcpConnections } from './mcp-project-tokens.ts';
 import { closeCollaborationGrants } from './collaboration-invitations.ts';
@@ -172,31 +173,48 @@ export async function authenticate(store:Store, input) {
   return user.id;
 }
 
-export async function editProfile(store:Store,user:Actor,input:{name?:unknown,bio?:unknown,username?:unknown,profileDisplay?:unknown,profileDetails?:unknown}) {
+export async function editProfile(store:Store,user:Actor & ProfileSnapshot,input:{name?:unknown,bio?:unknown,username?:unknown,
+  profileDisplay?:unknown,profileDetails?:unknown,expectedProfile?:unknown}) {
   if (user.demo) throw new ApiError(403,'กรุณาเข้าสู่ระบบด้วยบัญชีจริง');
-  const updates:Record<string,unknown> = {};
-  if (input.name !== undefined) updates.name = stringField(input.name,'ชื่อที่แสดง',100,true);
-  if (input.bio !== undefined) updates.bio = stringField(input.bio,'ประวัติย่อ',500);
-  if (input.username !== undefined) updates.username = requireUsername(input.username);
+  const changes:Partial<ProfileEditValues> = {};
+  if (input.name !== undefined) changes.name = stringField(input.name,'ชื่อที่แสดง',100,true);
+  if (input.bio !== undefined) changes.bio = stringField(input.bio,'ประวัติย่อ',500);
+  if (input.username !== undefined) changes.username = requireUsername(input.username);
   if (input.profileDisplay !== undefined) {
     const display = input.profileDisplay as Partial<ProfileDisplay>;
-    if (typeof display?.showBio !== 'boolean' || typeof display?.showPhoto !== 'boolean') {
+    const fields = profileDisplayFields.filter(field=>display?.[field] !== undefined);
+    if (!fields.length || fields.some(field=>typeof display[field] !== 'boolean')) {
       throw new ApiError(400,'การตั้งค่าการแสดงโปรไฟล์ไม่ถูกต้อง');
     }
-    updates.profileDisplay = {showBio:display.showBio,showPhoto:display.showPhoto};
+    for (const field of fields) changes[field] = display[field];
   }
   if (input.profileDetails !== undefined) {
     if (!Array.isArray(input.profileDetails) || input.profileDetails.length > profileDetailLimit) {
       throw new ApiError(400,`เพิ่มรายละเอียดโปรไฟล์ได้สูงสุด ${profileDetailLimit} รายการ`);
     }
-    updates.profileDetails = input.profileDetails.map((detail:Partial<ProfileDetail> | null):ProfileDetail => {
+    changes.profileDetails = input.profileDetails.map((detail:Partial<ProfileDetail> | null):ProfileDetail => {
       if (!detail || typeof detail.visible !== 'boolean') throw new ApiError(400,'รายละเอียดโปรไฟล์ไม่ถูกต้อง');
       return {label:stringField(detail.label,'หัวข้อ',40,true),value:stringField(detail.value,'รายละเอียด',200,true),visible:detail.visible};
     });
   }
-  if (!Object.keys(updates).length) throw new ApiError(400,'กรุณาระบุข้อมูลโปรไฟล์');
+  const fields = profileEditFields.filter(field=>Object.hasOwn(changes,field));
+  if (!fields.length) throw new ApiError(400,'กรุณาระบุข้อมูลโปรไฟล์');
+  const current = profileEditValues(user);
+  if (input.expectedProfile !== undefined) {
+    const expected = input.expectedProfile as Partial<ProfileEditValues>;
+    if (!expected || typeof expected !== 'object' || Object.keys(expected).length !== fields.length || fields.some(field=>!Object.hasOwn(expected,field))) {
+      throw new ApiError(400,'ข้อมูลสำหรับตรวจการแก้โปรไฟล์ไม่ถูกต้อง');
+    }
+    if (fields.some(field=>!sameProfileValue(current[field],expected[field]) && !sameProfileValue(current[field],changes[field]))) {
+      throw new ApiError(409,'ข้อมูลโปรไฟล์เปลี่ยนไปแล้ว กรุณาตรวจค่าล่าสุด',profileEditConflictCode);
+    }
+  }
+  const {showPhoto,showBio,...details} = changes;
+  const display = showPhoto === undefined && showBio === undefined ? {} : {
+    profileDisplay:{showPhoto:showPhoto ?? current.showPhoto, showBio:showBio ?? current.showBio},
+  };
   try {
-    await rows(store,'users').updateOne({_id:user.id},{$set:updates},{session:store.session});
+    await rows(store,'users').updateOne({_id:user.id},{$set:{...details,...display}},{session:store.session});
   } catch (error) {
     throw accountConflict(error);
   }

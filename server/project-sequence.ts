@@ -1,4 +1,4 @@
-import { executionModes, requiresCompletedPredecessors } from '../shared/project-sequence.ts';
+import { canEditProjectSequence, executionModes, requiresCompletedPredecessors } from '../shared/project-sequence.ts';
 import type { Status } from '../shared/workflow.ts';
 import { rows, type Store } from './mongo.ts';
 import { updateProjectActivity } from './project-activity.ts';
@@ -16,17 +16,27 @@ export async function editProjectSequence(store: Store, actorId: string, project
   const workspace = await rows(store,'workspaces').findOne({_id:project.workspaceId},opts(store));
   const member = await rows(store,'members').findOne({workspaceId:project.workspaceId,userId:actorId},opts(store));
   if (!member || !workspace) throw noAccess();
-  if (member.role !== 'owner' && !(workspace.type === 'group' && member.role === 'manager')) {
+  if (!canEditProjectSequence(workspace.type,member.role)) {
     throw new ApiError(403,'เฉพาะหัวหน้าทีมเท่านั้นที่กำหนดลำดับงานได้');
   }
   await rows(store,'workspaces').updateOne({_id:project.workspaceId},{$inc:{mutationVersion:1}},opts(store));
-  const mode = choice(input.executionMode,executionModes);
+  const changes = input.dependencyChanges as {add?:unknown; remove?:unknown} | null | undefined;
+  if (changes !== undefined && (!changes || !Array.isArray(changes.add) || !Array.isArray(changes.remove) ||
+      input.taskId === undefined || input.dependencyIds !== undefined)) {
+    throw new ApiError(400,'รายการแก้ไขงานที่ต้องรอไม่ถูกต้อง');
+  }
   const previousMode = project.executionMode ?? 'parallel';
+  const mode = input.executionMode === undefined && changes ? previousMode : choice(input.executionMode,executionModes);
   let changed = false;
   if (input.taskId !== undefined) {
     const id = idField(input.taskId);
-    if (!Array.isArray(input.dependencyIds)) throw new ApiError(400,'รายการงานที่ต้องรอไม่ถูกต้อง');
-    const requested = input.dependencyIds.map(idField);
+    const selected = changes ? changes.add : input.dependencyIds;
+    if (!Array.isArray(selected)) throw new ApiError(400,'รายการงานที่ต้องรอไม่ถูกต้อง');
+    const requested = selected.map(idField);
+    const removed = new Set(changes && Array.isArray(changes.remove) ? changes.remove.map(idField) : []);
+    if (requested.some(dependency=>removed.has(dependency))) {
+      throw new ApiError(400,'งานเดียวกันไม่สามารถเพิ่มและนำออกพร้อมกันได้');
+    }
     const tasks = store.db.collection<Work>('tasks');
     const roots = await tasks.find({workspaceId:project.workspaceId,projectId,parentId:null,deletedBatch:null},
       {...opts(store),projection:{title:1,dependencyIds:1,workAccessRootId:1}}).toArray();
@@ -35,10 +45,15 @@ export async function editProjectSequence(store: Store, actorId: string, project
     const retained = new Set(current?.dependencyIds);
     if (current?.workAccessRootId && member.role !== 'owner') throw noAccess();
     const hiddenRoots = new Set(await deniedWorkRoots(store,project.workspaceId,projectId,actorId,member.role));
+    if (changes && [...requested,...removed].some(dependency=>hiddenRoots.has(dependency))) {
+      throw new ApiError(409,'สิทธิ์ของงานที่ต้องรอเปลี่ยนแล้ว กรุณาตรวจรายการอีกครั้ง');
+    }
     if (!current || requested.some(dependency=>(!byId.has(dependency) || hiddenRoots.has(dependency)) && !retained.has(dependency))) {
+      if (changes) throw new ApiError(409,'งานที่เลือกถูกย้าย ลบ หรือเปลี่ยนสิทธิ์ กรุณาตรวจงานที่ต้องรออีกครั้ง');
       throw new ApiError(400,'เลือกงานหลักในโปรเจกต์เดียวกัน');
     }
-    const dependencyIds = [...new Set([...requested,...[...retained].filter(dependency=>hiddenRoots.has(dependency))])];
+    const kept = [...retained].filter(dependency=>changes ? !removed.has(dependency) : hiddenRoots.has(dependency));
+    const dependencyIds = [...new Set(changes ? [...kept,...requested] : [...requested,...kept])];
     const visited = new Set<string>();
     const pending = [...dependencyIds];
     while (pending.length) {

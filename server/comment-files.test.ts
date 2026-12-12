@@ -10,15 +10,18 @@ import { testStore } from './test-mongo.ts';
 test('private comment images follow task access, trash, and transaction outcomes', async t => {
   const store = await testStore(t);
   const images = new Map<string,Buffer>();
+  const imageRecordIds = new Set<string>();
   const deleted:string[] = [];
   let duringUpload = async () => {};
   let duringDownload = async () => {};
   let uploads = 0;
   let downloads = 0;
   const service:ImageService = {
-    async uploadImage(file) {
+    async uploadImage(file, recordId) {
       uploads++;
       assert.equal(file.name, 'ภาพทดสอบ.png');
+      assert.ok(!imageRecordIds.has(recordId), 'An upload retry could replace the image of a committed comment');
+      imageRecordIds.add(recordId);
       await duringUpload();
       const resourceId = randomBytes(12).toString('hex');
       images.set(resourceId, Buffer.from(await file.arrayBuffer()));
@@ -63,12 +66,13 @@ test('private comment images follow task access, trash, and transaction outcomes
       assert.equal(response.status,status,JSON.stringify(result));
       return result;
     }
-    function upload(taskId:string, parentId?:string, bodyHtml?:string) {
+    function upload(taskId:string, parentId?:string, bodyHtml?:string, requestId?:string) {
       const data = new FormData();
       data.set('image',new Blob([bytes],{type:'image/png'}),'ภาพทดสอบ.png');
       data.set('body','');
       if (bodyHtml) data.set('bodyHtml',bodyHtml);
       if (parentId) data.set('parentId',parentId);
+      if (requestId) data.set('requestId',requestId);
       return send('/api/tasks/' + taskId + '/comments','POST',data);
     }
     return {send,json,upload};
@@ -93,9 +97,28 @@ test('private comment images follow task access, trash, and transaction outcomes
   });
   await member.json(`${collaboration}/${help}`,'PATCH',{action:'accept'});
 
-  const response = await member.upload(task.id, undefined, '<p><strong>คำอธิบายรูป</strong></p>');
-  assert.equal(response.status,201);
+  const requestId = 'c'.repeat(32);
+  const markup = '<p><strong>คำอธิบายรูป</strong></p>';
+  const bothUploads = Promise.withResolvers<void>();
+  const deadline = setTimeout(() => bothUploads.reject(new Error('The two image uploads did not overlap')),5000);
+  duringUpload = async () => {
+    if (uploads === 2) bothUploads.resolve();
+    await bothUploads.promise;
+  };
+  const [response, concurrent] = await Promise.all([
+    member.upload(task.id,undefined,markup,requestId),member.upload(task.id,undefined,markup,requestId),
+  ]).finally(() => clearTimeout(deadline));
+  assert.equal(response.status,201,await response.clone().text());
+  assert.equal(concurrent.status,201,await concurrent.clone().text());
   const {id:commentId} = await response.json();
+  assert.deepEqual(await concurrent.json(),{id:commentId});
+  const retry = await member.upload(task.id,undefined,markup,requestId);
+  assert.equal(retry.status,201);
+  assert.deepEqual(await retry.json(),{id:commentId});
+  assert.equal((await member.upload(task.id,undefined,'<p>เปลี่ยนข้อความ</p>',requestId)).status,409);
+  assert.equal(uploads,2);
+  assert.equal(deleted.length,1);
+  assert.equal(images.size,1);
   const detail = await owner.json(route);
   assert.equal(detail.comments.length,1);
   assert.deepEqual(detail.comments[0].image,{name:'ภาพทดสอบ.png',url:route + '/comments/' + commentId + '/image'});
@@ -111,7 +134,7 @@ test('private comment images follow task access, trash, and transaction outcomes
   assert.equal((await owner.send(image.replace(task.id,other.id),'GET')).status,404);
   assert.equal((await owner.upload(other.id,commentId)).status,404);
   assert.equal(downloads,1);
-  assert.equal(uploads,1);
+  assert.equal(uploads,2);
 
   await owner.json(route,'DELETE',{version:1});
   assert.equal((await owner.send(image,'GET')).status,404);
@@ -122,11 +145,11 @@ test('private comment images follow task access, trash, and transaction outcomes
   duringUpload = async () => { throw new ApiError(503,'บริการรูปภาพไม่พร้อม'); };
   assert.equal((await member.upload(task.id)).status,503);
   assert.equal((await owner.json(route)).comments.length,1);
-  assert.equal(deleted.length,0);
+  assert.equal(deleted.length,1);
 
   duringUpload = async () => { await owner.json('/api/workspaces/' + group.id + '/remove-member','POST',{userId:memberId}); };
   assert.equal((await member.upload(task.id)).status,404);
-  assert.equal(deleted.length,1);
+  assert.equal(deleted.length,2);
   assert.equal(images.size,1);
   assert.equal((await member.send(image,'GET')).status,404);
   assert.equal((await owner.json(route)).comments.length,1);
@@ -143,7 +166,7 @@ test('private comment images follow task access, trash, and transaction outcomes
 
   duringUpload = async () => { await owner.json('/api/logout','POST'); };
   assert.equal((await owner.upload(task.id)).status,401);
-  assert.equal(deleted.length,2);
+  assert.equal(deleted.length,3);
   assert.equal(images.size,1);
   assert.equal(await store.db.collection('comment_images').countDocuments(),1);
   assert.equal(await store.db.collection('comments').countDocuments(),1);
@@ -202,7 +225,10 @@ test('task and comment files are atomic, downloadable only with current task acc
   attachmentBytes[attachmentBytes.length - 1] = 33;
   const sheet = new File([attachmentBytes],'บัญชี (ทดสอบ).xlsx');
   const descriptionHtml = '<p><strong>' + 'รายละเอียดงานและเอกสารแนบ '.repeat(20).trim() + '</strong></p>';
-  const {id} = await owner.json('/api/tasks','POST',form([doc,sheet],{workspaceId:group.id,title:'งานที่มีเอกสาร',descriptionHtml}),201);
+  const taskDraft = {workspaceId:group.id,title:'งานที่มีเอกสาร',descriptionHtml,requestId:'a'.repeat(32)};
+  const {id} = await owner.json('/api/tasks','POST',form([doc,sheet],taskDraft),201);
+  assert.deepEqual(await owner.json('/api/tasks','POST',form([doc,sheet],taskDraft),201),{id});
+  await owner.json('/api/tasks','POST',form([doc,new File([Buffer.alloc(sheet.size,66)],sheet.name)],taskDraft),409);
   const path = '/api/tasks/' + id;
   const initial = await member.json(path);
   assert.equal(initial.descriptionHtml, descriptionHtml);
@@ -257,8 +283,17 @@ test('task and comment files are atomic, downloadable only with current task acc
   assert.equal((await owner.json(path)).attachments.length,3);
   await member.json(path+'/files','POST',form([new File(['ZIP'],'เอกสารเพิ่ม.zip')]),201);
   assert.equal((await owner.json(path)).attachments.length,4);
-  const comment = await member.json(path+'/comments','POST',form([new File(['PDF'],'แนบในความคิดเห็น.pdf')]),201);
+  const commentUpload = (body:string) => {
+    const data = form([new File([body],'แนบในความคิดเห็น.pdf')]);
+    data.set('requestId','d'.repeat(32));
+    return data;
+  };
+  const comment = await member.json(path+'/comments','POST',commentUpload('PDF'),201);
+  assert.deepEqual(await member.json(path+'/comments','POST',commentUpload('PDF'),201),comment);
+  await member.json(path+'/comments','POST',commentUpload('TXT'),409);
   const detail = await owner.json(path);
+  assert.equal(detail.comments.length,1);
+  assert.equal(detail.comments[0].attachments.length,1);
   const commentFile = detail.comments.find(item=>item.id===comment.id).attachments[0];
   assert.equal(detail.attachments.length,4);
   assert.equal((await member.send(commentFile.url)).status,200);

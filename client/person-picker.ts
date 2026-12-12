@@ -80,6 +80,7 @@ export function bindPersonPicker(root: HTMLElement, people: Person[], allowIdent
     validate();
     input.focus();
     close();
+    input.dispatchEvent(new Event('change', {bubbles: true}));
   }
   input.addEventListener('focus', open);
   input.addEventListener('click', () => { if (list.hidden) open(); });
@@ -110,5 +111,13 @@ export function bindPersonPicker(root: HTMLElement, people: Person[], allowIdent
     if (option) select(Number(option.dataset.personIndex));
   });
   function reset() { selected.value = ''; input.value = ''; status.textContent = ''; validate(); close(); }
-  return { setPeople(next: Person[]) { candidates = next; reset(); }, reset };
+  function setPeople(next: Person[], keepSelection = false) {
+    candidates = next;
+    const removed = Boolean(!keepSelection && selected.value && !next.some(person=>person.id === selected.value));
+    if (removed) reset();
+    if (document.activeElement === input) open();
+    else close();
+    return removed;
+  }
+  return {setPeople,reset};
 }

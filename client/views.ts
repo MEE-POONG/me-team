@@ -11,6 +11,7 @@ type View = 'list' | 'board' | 'calendar' | 'timeline' | 'gantt';
 export type BoardCardMove = {
   taskId: string;
   sourceColumnId: string;
+  expectedPosition: string | null;
   columnId: string;
   anchorId?: string;
   after: boolean;
@@ -45,6 +46,7 @@ export interface ViewContext {
   onMoveMainCard: (id: string, status: Status) => void;
   onCreate: (initial: { dueDate?: string }) => void;
   onQuickCreate: (title: string, columnId?: string) => Promise<void>;
+  quickCreateDraft?: (columnId?:string) => {title:string; saving:boolean} | undefined;
   notify: (message: string) => void;
 }
 type ViewEnv = ReturnType<typeof scope>;
@@ -300,6 +302,7 @@ function board(env: ViewEnv) {
     const tasks = env.tasks.filter(task => cardColumn(task, env) === id)
       .sort((a,b) => (env.taskBoard ? a.boardPlacement?.rank ?? Infinity : 0) - (env.taskBoard ? b.boardPlacement?.rank ?? Infinity : 0));
     const isCustom = !Object.hasOwn(statusLabel,id);
+    const draft = env.quickCreateDraft?.(isCustom ? id : undefined);
     const canMoveColumnCards = visible.length > 1 && Boolean(env.onMoveBoardColumnCards) && tasks.some(canMoveAcrossBoardColumns);
     return `<section class="mt-column mt-s-${isCustom ? 'todo' : id}" data-lane="${id}">
       <header class="mt-column-head"><span class="mt-status"><i></i>${esc(title)}</span><span class="mt-group-count">${tasks.length}</span>
@@ -307,9 +310,9 @@ function board(env: ViewEnv) {
           visible.length > 1 && Boolean(env.onDeleteBoardColumn),canMoveColumnCards) : ''}
       </header>
       <div class="mt-card-list">${tasks.map(task => boardCard(task, env)).join('')}</div>
-      ${(id === 'todo' || isCustom) && env.canCreate !== false ? `<details class="mt-board-add"><summary>${icon('plus', 15)} ${env.taskBoard ? 'เพิ่มงานย่อย' : 'เพิ่มงาน'}</summary>
-        <form data-board-create${isCustom ? ` data-column-id="${id}"` : ''}>${env.saveDestination ? creationDestination(env.saveDestination) : ''}<input name="title" aria-label="ชื่องาน" placeholder="ชื่องาน" maxlength="200" required>
-          <button type="submit" class="primary">เพิ่ม</button>
+      ${(id === 'todo' || isCustom) && env.canCreate !== false ? `<details class="mt-board-add"${draft ? ' open' : ''}><summary>${icon('plus', 15)} ${env.taskBoard ? 'เพิ่มงานย่อย' : 'เพิ่มงาน'}</summary>
+        <form data-board-create${isCustom ? ` data-column-id="${esc(id)}"` : ''}>${env.saveDestination ? creationDestination(env.saveDestination) : ''}<input name="title" aria-label="ชื่องาน" placeholder="ชื่องาน" maxlength="200" value="${esc(draft?.title ?? '')}" required${draft?.saving ? ' readonly' : ''}>
+          <button type="submit" class="primary"${draft?.saving ? ' disabled' : ''}>เพิ่ม</button>
         </form></details>` : ''}
     </section>`;
   }).join('')}</div>`;
@@ -525,7 +528,7 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
     if (ctx.taskBoard) {
       if (anchor?.dataset.boardCard === task.id || !canPlaceBoardCard(task,target,env)) return;
       ctx.onPlaceBoardCard?.({taskId:task.id,sourceColumnId:cardColumn(task,env),columnId:target,
-        anchorId:anchor?.dataset.boardCard,after});
+        expectedPosition:task.boardPositionRevision ?? null,anchorId:anchor?.dataset.boardCard,after});
       return;
     }
     if (canMoveMainCard(task,target)) ctx.onMoveMainCard(task.id,target);
@@ -558,6 +561,12 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
       submit.disabled = false;
       input.readOnly = false;
     }
+  };
+  container.oninput = event => {
+    const input = event.target;
+    if (!(input instanceof HTMLInputElement) || !input.form?.matches('[data-board-create]:not([data-column-action])')) return;
+    const draft = ctx.quickCreateDraft?.(input.form.dataset.columnId);
+    if (draft) draft.title = input.value;
   };
   let dragging: Task | undefined;
   const highlights = ['mt-drop', 'mt-place-before', 'mt-place-after'];

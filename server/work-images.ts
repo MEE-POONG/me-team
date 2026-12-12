@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { extname } from 'node:path';
-import type { WorkImageReview } from '../shared/work-access.ts';
+import type { WorkImageAdvance, WorkImageReview } from '../shared/work-access.ts';
 import type { ImageService } from './comment-files.ts';
 import { cleanupQueuedImages, queueCleanup } from './entity-images.ts';
-import { extensions, type UploadedImage } from './image-resource.ts';
+import { extensions, ImageStorageError, type UploadedImage } from './image-resource.ts';
 import { atomic, readSnapshot, rows, type Store } from './mongo.ts';
 import { updateProjectActivity } from './project-activity.ts';
 import { publicImageGone } from './resource.ts';
@@ -12,7 +12,7 @@ import { ApiError } from './task-validation.ts';
 type Scope = {_id:string;workspaceId:string;projectId:string | null};
 type PublicImage = UploadedImage & {publicUrl:string};
 type Source = {kind:'cover'|'comment';id:string;taskId:string;image:PublicImage};
-type Retirement = {_id:string;rootId:string;resourceId:string;publicUrl:string;deletedAt?:Date};
+type Retirement = {_id:string;rootId:string;resourceId:string;publicUrl:string;filename?:string;deletedAt?:Date};
 type Authorize = (store:Store,lock?:boolean)=>Promise<Scope>;
 
 async function inventory(store:Store,rootId:string,taskIds:string[]) {
@@ -58,7 +58,7 @@ async function replaceImage(store:Store,root:Scope,source:Source,privateImage:Up
   if (!current?.matchedCount) throw new ApiError(409,'รูปเดิมเปลี่ยนแล้ว กรุณาโหลดข้อมูลล่าสุด');
   const {resourceId,publicUrl} = source.image;
   const _id = createHash('sha256').update(JSON.stringify([root._id,resourceId,publicUrl])).digest('hex');
-  await rows(store,'work_image_retirements').updateOne({_id},{$setOnInsert:{rootId:root._id,resourceId,publicUrl}},
+  await rows(store,'work_image_retirements').updateOne({_id},{$setOnInsert:{rootId:root._id,resourceId,publicUrl,filename:source.image.filename}},
     {...options,upsert:true});
   await updateProjectActivity(store,root.projectId);
 }
@@ -106,7 +106,7 @@ async function retireImage(store:Store,job:Retirement,service:ImageService,autho
     const {resourceId} = job;
     for (const kind of ['tasks','projects','workspaces','users','comment_images']) {
       if (await rows(tx,kind).findOne({[kind === 'comment_images' ? 'resourceId' : 'image.resourceId']:resourceId},
-        {session:tx.session,projection:{_id:1}})) throw new ApiError(409,'รูปเดิมยังถูกใช้งานในรายการอื่น จึงยังปิดลิงก์ไม่ได้');
+        {session:tx.session,projection:{_id:1}})) throw new ApiError(409,'รูปเดิมยังถูกใช้งานในรายการอื่น จึงยังปิดลิงก์ไม่ได้','WORK_IMAGE_IN_USE');
     }
   });
   const jobs = rows(store,'work_image_retirements');
@@ -120,15 +120,43 @@ async function retireImage(store:Store,job:Retirement,service:ImageService,autho
   await jobs.deleteOne({_id:job._id});
 }
 
-export async function advanceWorkImages(store:Store,service:ImageService,authorize:Authorize,revision:unknown) {
-  const snapshot = await readSnapshot(store,async tx=>{
+function nextImageStep({images,retirements}: Awaited<ReturnType<typeof inventory>>, after: string) {
+  // Copies are ordered before retirements, including jobs created during this pass.
+  const sourceKey = (source: Source) => `${source.kind === 'cover' ? '0' : '1'}:${source.id}`;
+  const source = images.find(image=>sourceKey(image) > after);
+  if (source) return {key:sourceKey(source), source, retirement:undefined};
+  const retirement = retirements.find(job=>`2:${job._id}` > after);
+  if (retirement) return {key:`2:${retirement._id}`, source:undefined, retirement};
+}
+
+function imageStepFailure(error: unknown, step: NonNullable<ReturnType<typeof nextImageStep>>) {
+  if (!(error instanceof ImageStorageError && [400,404,413,415,422,502].includes(error.status)
+    || error instanceof ApiError && ([415,502].includes(error.status) || error.code === 'WORK_IMAGE_IN_USE'))) throw error;
+  const label = step.source ? (step.source.kind === 'cover' ? 'รูปปก' : 'รูปความคิดเห็น') : 'ลิงก์เดิม';
+  const filename = step.source?.image.filename ?? step.retirement?.filename;
+  return {label:filename ? `${label} · ${filename}` : label, message:error.message};
+}
+
+export async function advanceWorkImages(store:Store,service:ImageService,authorize:Authorize,revision:unknown,after?:unknown):Promise<WorkImageAdvance> {
+  if (after !== undefined && (typeof after !== 'string' || (after !== '' && !/^[012]:[\w-]{1,160}$/.test(after)))) {
+    throw new ApiError(400,'ตำแหน่งที่ย้ายรูปไม่ถูกต้อง กรุณาเริ่มใหม่');
+  }
+  const readInventory = () => readSnapshot(store,async tx=>{
     const root = await authorize(tx);
     return {root,...await scopedInventory(tx,root)};
   });
+  const snapshot = await readInventory();
   if (snapshot.review.imageReview !== revision) throw new ApiError(409,'รายการรูปเดิมเปลี่ยนแล้ว กรุณาโหลดข้อมูลล่าสุด');
-  const source = snapshot.images[0];
-  const retirement = snapshot.retirements[0];
-  if (source) await copyImage(store,snapshot.root,source,service,authorize);
-  else if (retirement) await retireImage(store,retirement,service,authorize);
-  return readSnapshot(store,async tx=>(await scopedInventory(tx,await authorize(tx))).review);
+  const step = nextImageStep(snapshot, typeof after === 'string' ? after : '');
+  if (!step) return typeof after === 'string' ? {...snapshot.review,after,hasMore:false} : snapshot.review;
+  let failure: WorkImageAdvance['failure'];
+  try {
+    if (step.source) await copyImage(store,snapshot.root,step.source,service,authorize);
+    else await retireImage(store,step.retirement,service,authorize);
+  } catch (error) {
+    if (after === undefined) throw error;
+    failure = imageStepFailure(error,step);
+  }
+  const latest = await readInventory();
+  return after === undefined ? latest.review : {...latest.review,after:step.key,hasMore:Boolean(nextImageStep(latest,step.key)),...(failure && {failure})};
 }

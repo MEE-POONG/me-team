@@ -17,7 +17,9 @@ export function readResetToken():string | null {
   return token || 'invalid';
 }
 
-export function renderRecovery(host:HTMLElement,onLogin:()=>void,initialToken?:string | null,initialEmail = '') {
+export function renderRecovery(host:HTMLElement,onLogin:()=>void,{token:initialToken,email:initialEmail='',setPageTitle}: {
+  token?: string | null; email?: string; setPageTitle?: (title: string) => void;
+} = {}) {
   type Mode = 'email' | 'email-code' | 'not-member' | 'backup' | 'token' | 'unavailable' | 'done';
   let mode:Mode = initialToken ? 'token' : 'email';
   let previousEmail = initialEmail;
@@ -31,6 +33,7 @@ export function renderRecovery(host:HTMLElement,onLogin:()=>void,initialToken?:s
   function draw() {
     const titles:Record<Mode,string> = {email:'ลืมรหัสผ่าน','email-code':'ตั้งรหัสผ่านใหม่','not-member':'อีเมลนี้ยังไม่ได้เป็นสมาชิก MeTeam',backup:'กู้คืนด้วยรหัสสำรอง',
       token:'ตั้งรหัสผ่านใหม่',unavailable:'ระบบส่งอีเมลยังไม่พร้อมใช้งาน',done:'ตั้งรหัสผ่านใหม่แล้ว'};
+    setPageTitle?.(titles[mode]);
     const hints:Record<Mode,string> = {
       email:'กรอกอีเมลบัญชีเพื่อรับรหัสตั้งรหัสผ่านใหม่',
       'email-code':`ตรวจอีเมล <strong class="reset-recipient">${esc(previousEmail)}</strong> แล้วนำรหัส 8 หลักมากรอก รหัสใช้ได้ ${resetCodeLifetimeMinutes} นาทีหลังส่งคำขอ`,

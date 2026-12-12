@@ -7,6 +7,12 @@ export type WorkAccessFields = {_id:string; workspaceId:string; projectId:string
 export type WorkVisibleTask = {workspaceId:string;workAccessRootId?:string};
 type StoredPolicy = {_id:string;workspaceId:string;workAccess:WorkPolicy};
 
+export async function restrictChecklistHistory(store:Store,taskIds:string[],workspaceId:string,workAccessRootId:string) {
+  await rows(store,'history').updateMany({
+    taskId:{$in:taskIds},checklistChange:{$exists:true},workScope:{$exists:false},
+  },{$set:{workScope:{workspaceId,workAccessRootId}}},{session:store.session});
+}
+
 export async function workPolicies(store:Store,tasks:WorkVisibleTask[]) {
   const roots = [...new Set(tasks.map(task=>task.workAccessRootId).filter(Boolean))];
   const policyRows = roots.length ? await rows(store,'tasks').find<StoredPolicy>({_id:{$in:roots},parentId:null,'workAccess.revision':{$exists:true}},

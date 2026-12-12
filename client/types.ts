@@ -28,7 +28,7 @@ export interface Project extends Plan {
   publicationStatus?: PublicationStatus;
   publicationRevisionPending?: boolean;
 }
-export type SharedProject = Pick<Project, 'id' | 'name' | 'color' | 'imageUrl'> & { responsible?: boolean; advisor?: boolean };
+export type SharedProject = Pick<Project, 'id' | 'name' | 'color' | 'imageUrl'> & { responsible?: boolean; advisor?: boolean; canEdit?: boolean };
 export interface Task extends Plan {
   id: string; workspaceId: string; projectId: string | null; parentId: string | null;
   creatorId?: string; taskKey?: string;
@@ -45,6 +45,7 @@ export interface Task extends Plan {
   canEditWorkflow: boolean; commentCount: number; imageUrl?: string;
   board?: import('../shared/task-board').TaskBoard;
   boardPlacement?: import('../shared/task-board').BoardPlacement;
+  boardPositionRevision?: string;
   checklistProgress?: {total:number;done:number};
 }
 export interface TrashedTask extends Task {expiresAt:string; deletedCount:number}
@@ -61,6 +62,7 @@ export interface TaskContext {
   onCollaborationChange?: () => void;
   onTaskOpen: (id:string) => void;
   onTaskDismiss: (id:string) => void;
+  onDeleteTask: (id:string,onDeleted:()=>void) => void;
   onWorkAccess: (id:string,restoreFocus:()=>void) => void;
 }
 export interface Reminder {

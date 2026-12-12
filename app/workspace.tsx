@@ -1,14 +1,16 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { showNotice } from '../client/notice';
+import { projectSkeleton, type ProjectSkeletonKind } from '../client/project-skeleton';
+import { mountWorkspace } from '../client/workspace';
 import { readWorkspaceData } from '../client/workspace-state';
-import { parseWorkspaceRoute } from '../shared/routes';
+import { initialWorkspaceScope } from '../shared/workspace-state';
 
-function WorkspaceSkeleton({ profile }: { profile: boolean }) {
+function WorkspaceSkeleton({ profile, project }: { profile: boolean; project?: ProjectSkeletonKind }) {
   return <main className="workspace-skeleton" role="status">
     <span className="skeleton-status">{profile ? 'กำลังโหลดโปรไฟล์…' : 'กำลังโหลดพื้นที่ทำงาน…'}</span>
-    <div aria-hidden="true">
+    <div className="shell" aria-hidden="true" inert>
       <aside className="sidebar">
         <div className="brand"><span className="skeleton skeleton-avatar"/><span className="skeleton" style={{width: 90}}/></div>
         <div className="skeleton-stack">
@@ -18,7 +20,7 @@ function WorkspaceSkeleton({ profile }: { profile: boolean }) {
       </aside>
       <div className="workspace">
         <div className="topbar"><span className="skeleton skeleton-short"/><span className="skeleton skeleton-control skeleton-top-action"/></div>
-        <div id="main" className="skeleton-stack">
+        {project ? <div id="main" className="project-skeleton" dangerouslySetInnerHTML={{ __html: projectSkeleton(project) }}/> : <div id="main" className="skeleton-stack">
           <div className="heading">
             <div className="skeleton-stack skeleton-page-title"><span className="skeleton skeleton-heading"/><span className="skeleton skeleton-medium"/></div>
             <span className="skeleton skeleton-control skeleton-top-action"/>
@@ -45,34 +47,37 @@ function WorkspaceSkeleton({ profile }: { profile: boolean }) {
           <div className="skeleton skeleton-block"/>
           <div className="skeleton skeleton-block"/>
           </>}
-        </div>
+        </div>}
       </div>
     </div>
   </main>;
 }
 
-export default function Workspace({ profile = false }: { profile?: boolean }) {
+export default function Workspace({ profile = false, project }: { profile?: boolean; project?: ProjectSkeletonKind }) {
   const root = useRef<HTMLDivElement>(null);
+  const [pageTitle, setPageTitle] = useState('พื้นที่ทำงาน');
+  // The mounted workspace replaces this placeholder and manages the contents of the host.
+  const skeleton = useMemo(() => <WorkspaceSkeleton profile={profile} project={project}/>, [profile, project]);
   useEffect(() => {
+    const host = root.current;
+    if (!host) return;
     const controller = new AbortController();
-    const params = new URLSearchParams(location.search);
-    const route = parseWorkspaceRoute(location.pathname);
-    const initialRead = !location.hash && !params.has('auth') && params.get('forgot') !== '1'
-      ? readWorkspaceData(route?.page === 'project' ? route.projectId : null, controller.signal)
-      : undefined;
-    let active = true;
+    const scope = initialWorkspaceScope(new URL(location.href));
+    const initialRead = scope === undefined ? undefined : readWorkspaceData(scope, controller.signal);
     let unmount: (() => void) | undefined;
-    import('../client/workspace').then(({mountWorkspace}) => {
-      if (active && root.current) unmount = mountWorkspace(root.current, initialRead);
-    }).catch(() => {
-      if (!active || !root.current) return;
-      root.current.textContent = 'เปิดพื้นที่ทำงานไม่ได้';
+    try {
+      unmount = mountWorkspace(host, setPageTitle, initialRead);
+    } catch {
+      controller.abort();
+      setPageTitle('เปิดพื้นที่ทำงานไม่ได้');
+      host.textContent = 'เปิดพื้นที่ทำงานไม่ได้';
       showNotice('กรุณารีเฟรชหน้าเว็บเพื่อลองอีกครั้ง', 'เปิดพื้นที่ทำงานไม่ได้');
-    });
-    return () => { active = false; controller.abort(); unmount?.(); };
+    }
+    return () => { controller.abort(); unmount?.(); };
   }, []);
   return <>
-    <div id="app" ref={root}><WorkspaceSkeleton profile={profile}/></div>
+    <title>{`${pageTitle} · MeTeam`}</title>
+    <div id="app" ref={root}>{skeleton}</div>
     <div id="workspace-loading" className="loading-popup" role="status"><span data-loading-message/></div>
   </>;
 }

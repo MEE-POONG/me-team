@@ -1,3 +1,6 @@
+[CmdletBinding()]
+param([ValidatePattern('^[a-f0-9]{32}$')] [string] $FixtureId)
+
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
@@ -43,6 +46,10 @@ function Wait-AppHealth([int]$statusCode, [string]$dockerStatus, [int]$seconds) 
 foreach ($container in @($apps.Keys) + $mongo) {
     $connected = Invoke-Docker inspect --format "{{if index .NetworkSettings.Networks `"$network`"}}yes{{end}}" $container
     if ($connected -ne 'yes') { throw "$container is not in the release fixture network" }
+    if ($FixtureId) {
+        $owner = Invoke-Docker inspect --format '{{if .Config.Labels}}{{index .Config.Labels "me-team.release-fixture"}}{{end}}' $container
+        if ($owner -ne $FixtureId) { throw "$container is not part of this release fixture run" }
+    }
 }
 
 $identity = Get-AppIdentity

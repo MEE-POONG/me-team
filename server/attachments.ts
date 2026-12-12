@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Binary } from 'mongodb';
 import { nextSeq, rows, type Store } from './mongo.ts';
 import { ApiError, noAccess } from './task-validation.ts';
@@ -8,6 +8,11 @@ import { matchesEntityTag } from './read-response.ts';
 // Each chunk stays well below MongoDB's per-document size limit.
 const chunkSize = 1024 * 1024;
 export type PreparedFile = { file: Attachment; chunks: Binary[] };
+
+export async function attachmentSignature(file:File) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  return [file.name,file.type,createHash('sha256').update(bytes).digest('hex')];
+}
 
 export async function prepareFiles(files: File[]): Promise<PreparedFile[]> {
   return Promise.all(files.map(async file => {

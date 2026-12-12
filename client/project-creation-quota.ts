@@ -1,5 +1,6 @@
 import { billingPlans, type ProjectCreationQuota } from '../shared/billing-plans';
 import { ApiError, api } from './ui';
+import { retryingProjectCreation } from './project-creation';
 
 export const projectCreationQuotaMarkup = `<section class="billing-account project-creation-quota" aria-label="โควตาสร้างโปรเจกต์">
   <div role="status" data-creation-quota-status tabindex="-1">
@@ -20,9 +21,18 @@ export const projectCreationQuotaMarkup = `<section class="billing-account proje
 const activeRequests = new WeakMap<HTMLFormElement, symbol>();
 const selectWorkspace = (form: HTMLFormElement) => form.querySelector<HTMLSelectElement>('select[name="workspaceId"]');
 
+export function projectQuotaBlocksSubmit(form:HTMLFormElement, retrying:boolean) {
+  const status = form.dataset.quotaBlocked;
+  return !form.dataset.createdId && Boolean(status) && !(retrying && ['full','pending'].includes(status));
+}
+
 export function syncProjectCreationSubmit(form: HTMLFormElement) {
-  form.querySelector<HTMLButtonElement>('[type="submit"]').disabled = form.inert ||
-    (!form.dataset.createdId && Boolean(form.dataset.quotaBlocked));
+  const button = form.querySelector<HTMLButtonElement>('[type="submit"]');
+  const retrying = !form.dataset.createdId && retryingProjectCreation(form);
+  button.disabled = form.inert || projectQuotaBlocksSubmit(form,retrying);
+  if (!form.dataset.createdId) {
+    button.textContent = retrying ? 'ตรวจผลและลองอีกครั้ง' : 'สร้างโปรเจกต์';
+  }
 }
 
 export async function refreshProjectCreationQuota(form: HTMLFormElement, failedSave?: ApiError) {

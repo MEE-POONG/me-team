@@ -14,7 +14,7 @@ export function loadingPopup() {
   return '<div class="loading-popup" role="status"><span data-loading-message></span></div>';
 }
 
-export function contentSkeleton(message: string, layout: 'list' | 'form' | 'detail') {
+export function contentSkeleton(message: string, layout: 'list' | 'form' | 'detail' | 'text') {
   let placeholder: string;
   if (layout === 'list') {
     const row = '<div class="skeleton-row"><span class="skeleton skeleton-avatar"></span><div class="skeleton-stack"><span class="skeleton skeleton-short"></span><span class="skeleton skeleton-medium"></span></div></div>';
@@ -22,6 +22,8 @@ export function contentSkeleton(message: string, layout: 'list' | 'form' | 'deta
   } else if (layout === 'form') {
     const field = '<div class="skeleton-field"><span class="skeleton skeleton-short"></span><span class="skeleton skeleton-control"></span></div>';
     placeholder = field.repeat(2) + '<span class="skeleton skeleton-control skeleton-medium"></span>';
+  } else if (layout === 'text') {
+    placeholder = '<span class="skeleton skeleton-medium"></span><span class="skeleton skeleton-short"></span>';
   } else {
     placeholder = '<span class="skeleton skeleton-heading"></span><span class="skeleton skeleton-short"></span><span class="skeleton skeleton-block"></span><span class="skeleton skeleton-medium"></span><span class="skeleton skeleton-block"></span>';
   }

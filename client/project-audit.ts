@@ -1,21 +1,37 @@
-import { auditActions, auditEntities, type AuditValues, type ProjectAudit } from '../shared/project-audit';
+import { auditActions, auditCursorUnavailable, auditEntities, type AuditOptions, type AuditValues, type ProjectAudit } from '../shared/project-audit';
 import { publicationStatusLabel } from '../shared/project-publication';
+import { workResponsibilityLabel } from '../shared/work-access';
+import { checklistStateLabel } from '../shared/task-checklist';
+import { visibleFormControl } from './form-controls';
 import type { Project, Task } from './types';
 import { api, contentSkeleton, esc, icon, priorityLabel, statusLabel } from './ui';
 
-export const auditLocationKeys = ['audit','auditEntity','auditAction','auditBefore'] as const;
-type AuditFilter = { entity:string; action:string; before:string };
+const auditLocation = {entity:'auditEntity',action:'auditAction',actor:'auditActor',item:'auditItem',
+  from:'auditFrom',to:'auditTo',before:'auditBefore'} as const;
+export const auditLocationKeys = ['audit',...Object.values(auditLocation)] as const;
+type AuditFilter = Record<keyof typeof auditLocation,string>;
+
+export function writeAuditLocation(url:URL, filters:AuditFilter|null) {
+  for (const key of auditLocationKeys) url.searchParams.delete(key);
+  if (!filters) return;
+  url.searchParams.set('audit','1');
+  for (const [name,key] of Object.entries(auditLocation)) {
+    const value = filters[name as keyof AuditFilter];
+    if (value) url.searchParams.set(key,value);
+  }
+}
 const entities = {project:'โปรเจกต์',work:'งานหลัก',card:'การ์ด',subtask:'งานย่อย',membership:'สมาชิก',sharing:'การแชร์',donate:'Donate'};
-const actions = {create:'สร้าง',update:'แก้ไข',move:'ย้าย',delete:'ลบ',restore:'กู้คืน',sequence:'ตั้งลำดับงาน',role:'เปลี่ยนบทบาท',invite:'ส่งคำเชิญ',decision:'เปลี่ยนสถานะคำเชิญ',
+const actions = {create:'สร้าง',update:'แก้ไข',move:'ย้าย',delete:'ลบ',restore:'กู้คืน',sequence:'ตั้งลำดับงาน',checklist:'เปลี่ยนเช็กลิสต์',
+  role:'เปลี่ยนบทบาท',invite:'ส่งคำเชิญ',decision:'เปลี่ยนสถานะคำเชิญ',
   'publish-request':'ขอเผยแพร่', 'publish-approve':'อนุมัติเผยแพร่', 'publish-reject':'ปฏิเสธการเผยแพร่', 'publish-revoke':'เพิกถอนการเผยแพร่',
   'publish-revision-request':'ส่งฉบับแก้', 'publish-revision-approve':'อนุมัติฉบับแก้', 'publish-revision-reject':'ปฏิเสธฉบับแก้'};
 const fieldLabels = {name:'ชื่อ',title:'ชื่องาน',status:'สถานะ',priority:'ความสำคัญ',blocked:'ติดปัญหา',startDate:'วันที่เริ่ม',dueDate:'กำหนดส่ง',
   workflow:'กระบวนการ',requiresTest:'ขั้นทดสอบ',color:'สี',projectId:'โปรเจกต์',assigneeIds:'ผู้รับผิดชอบ',detailsEdited:'แก้ไขรายละเอียด',
   description:'คำอธิบายโปรเจกต์',repositoryUrls:'ลิงก์ GitHub',
-  parent:'งานหลัก',column:'คอลัมน์',deleted:'ถูกลบ',affectedCount:'จำนวนที่ได้รับผล',role:'บทบาท',executionMode:'รูปแบบการทำงาน',dependencyIds:'งานที่ต้องรอ',
+  parent:'งานหลัก',column:'คอลัมน์',deleted:'ถูกลบ',affectedCount:'จำนวนที่ได้รับผล',role:'บทบาท',projectResponsibility:'รับผิดชอบโปรเจกต์',executionMode:'รูปแบบการทำงาน',dependencyIds:'งานที่ต้องรอ',
   publicationStatus:'การเผยแพร่',publicationRevisionStatus:'ฉบับแก้',selectedCount:'จำนวนงานที่เลือก',reason:'เหตุผล',
   donateEnabled:'เปิด Donate',donateDestination:'ปลายทาง Donate',donateDestinationChanged:'ยืนยันปลายทางใหม่',
-  restricted:'จำกัดสิทธิ์เฉพาะงาน',workMemberIds:'สมาชิกงาน',contributorIds:'ผู้ร่วมงาน',contributionEdited:'ปรับหน้าที่'};
+  restricted:'จำกัดสิทธิ์เฉพาะงาน',workMemberIds:'สมาชิกงาน',contributorIds:'ผู้ร่วมงาน'};
 const collaborationStates = {pending_review:'รอทบทวน',pending_approval:'รออนุมัติ',objected:'คัดค้าน',pending_acceptance:'รอตอบรับ',
   accepted:'ตอบรับแล้ว',declined:'ปฏิเสธ',cancelled:'ยกเลิก',revoked:'เพิกถอน',denied:'ไม่อนุมัติ'};
 const roles = {member:'สมาชิก',manager:'ผู้ช่วยจัดการ',responsible:'ผู้รับผิดชอบ',helper:'ผู้ช่วย',advisor:'ที่ปรึกษา'};
@@ -38,11 +54,23 @@ export function openProjectAudit(project:Project, ctx:Context) {
   const select = (name:string,label:string,values:readonly string[],labels:Record<string,string>,current:string | null) =>
     `<label class="field">${label}<select name="${name}"><option value="">ทั้งหมด</option>${values.map(value=>
       `<option value="${value}"${value === current ? ' selected' : ''}>${labels[value]}</option>`).join('')}</select></label>`;
+  const initial = (field:keyof AuditFilter) => ctx.location.searchParams.get(auditLocation[field]) ?? '';
+  const choice = (name:'actor'|'item',label:string) => `<div data-audit-choice>
+    <label class="field" hidden>${label}<select name="${name}">
+      ${initial(name) ? `<option value="${esc(initial(name))}">ตัวเลือกตามลิงก์</option>` : '<option value="">ทั้งหมด</option>'}
+    </select></label><div class="field" data-audit-choice-loading aria-hidden="true">${label}
+      <span class="skeleton skeleton-control"></span></div></div>`;
+  const date = (name:'from'|'to', label:string) =>
+    `<label class="field">${label}<input type="date" name="${name}" value="${esc(initial(name))}"></label>`;
   dialog.innerHTML = `<div class="dialog-head"><h2 id="project-audit-title">ประวัติโปรเจกต์ · ${esc(project.name)}</h2>
     <button class="icon-btn" type="button" data-close aria-label="ปิด">${icon('x',18)}</button></div>
     <div class="dialog-body">
-      <form class="project-audit-filters">${select('entity','ประเภท',auditEntities,entities,ctx.location.searchParams.get('auditEntity'))}
-        ${select('action','การเปลี่ยนแปลง',auditActions,actions,ctx.location.searchParams.get('auditAction'))}</form>
+      <form class="project-audit-filters">${select('entity','ประเภท',auditEntities,entities,initial('entity'))}
+        ${select('action','การเปลี่ยนแปลง',auditActions,actions,initial('action'))}
+        ${choice('actor','ผู้ดำเนินการ')}${choice('item','งานหรือการ์ด')}${date('from','ตั้งแต่วันที่')}${date('to','ถึงวันที่')}
+        <div class="project-audit-filter-actions"><span class="form-help">วันที่อิงเวลาไทย</span>
+          <button type="button" class="secondary" data-clear-audit-filters hidden>ล้างตัวกรอง</button></div>
+      </form>
       <div data-audit-events></div>
       <div class="form-footer"><button type="button" class="secondary" data-first hidden>หน้าแรก</button>
         <button type="button" class="secondary" data-next hidden>หน้าถัดไป</button></div>
@@ -51,12 +79,33 @@ export function openProjectAudit(project:Project, ctx:Context) {
   const panel = dialog.querySelector('[data-audit-events]');
   const first = dialog.querySelector<HTMLButtonElement>('[data-first]');
   const next = dialog.querySelector<HTMLButtonElement>('[data-next]');
-  let cursor = ctx.location.searchParams.get('auditBefore') ?? '';
+  let cursor = initial('before');
   let nextCursor = '';
   let epoch = 0;
   let populated = false;
   const close = () => { if (dialog.open) dialog.close(); };
   const dismiss = () => {ctx.updateLocation(null); close();};
+  const actor = form.querySelector<HTMLSelectElement>('[name="actor"]');
+  const item = form.querySelector<HTMLSelectElement>('[name="item"]');
+  const clear = form.querySelector<HTMLButtonElement>('[data-clear-audit-filters]');
+
+  function setChoices(field:HTMLSelectElement, values:readonly (readonly [string,string])[]) {
+    const picked = field.value;
+    const choices = [['','ทั้งหมด'],...values];
+    if (picked && !values.some(([id])=>id === picked)) choices.push([picked,'ตัวเลือกนี้ไม่พร้อมใช้งาน']);
+    const current = Array.from(field.options,option=>[option.value,option.label]);
+    if (JSON.stringify(current) !== JSON.stringify(choices)) {
+      field.replaceChildren(...choices.map(([id,label])=>new Option(label,id,false,id === picked)));
+    }
+    const holder = field.closest<HTMLElement>('[data-audit-choice]');
+    holder.querySelector('label').hidden = false;
+    holder.querySelector<HTMLElement>('[data-audit-choice-loading]').hidden = true;
+  }
+
+  function renderOptions(choices:AuditOptions) {
+    setChoices(actor,choices.actors.map(person=>[person.id,person.name]));
+    setChoices(item,choices.items.map(record=>[record.id,`${entities[record.entity]} · ${record.title}`]));
+  }
 
   function format(field:string,value:AuditValues[string]) {
     if (value === null || value === '') return '—';
@@ -78,30 +127,44 @@ export function openProjectAudit(project:Project, ctx:Context) {
     if (!result.events.length) return '<p class="form-help" role="status">ยังไม่มีประวัติที่ตรงกับตัวกรอง</p>';
     return `<ol class="project-audit-events">${result.events.map(event=>{
       const fields = new Set([...Object.keys(event.before),...Object.keys(event.after)]);
+      const legacyContribution = fields.delete('contributionEdited') && !event.contribution;
+      const contribution = event.contribution;
+      const checklist = event.checklistChange;
+      const change = contribution ? {label:'หน้าที่ของ',name:contribution.personName,
+        before:workResponsibilityLabel(contribution.before),after:workResponsibilityLabel(contribution.after)}
+        : checklist ? {label:'รายการเช็กลิสต์',name:checklist.title,before:checklistStateLabel(checklist.before),after:checklistStateLabel(checklist.after)} : null;
       const title = `${entities[event.entity]} · ${event.title}`;
       const linkable = ['work','card','subtask'].includes(event.entity) && ctx.taskTitle(event.entityId);
       return `<li><div class="project-audit-event-title"><strong>${linkable ? `<button type="button" class="text-btn" data-task="${esc(event.entityId)}">${esc(title)}</button>` : esc(title)}</strong>
         <time datetime="${esc(event.createdAt)}">${esc(timeFormat.format(new Date(event.createdAt)))}</time></div>
-        <p class="form-help">${actions[event.action]} · ${esc(event.actorName)}</p>${fields.size ? `<dl>${[...fields].map(field=>{
+        <p class="form-help">${actions[event.action]} · ${esc(event.actorName)}</p>${change ? `<dl class="project-audit-comparison">
+          <dt>${change.label}</dt><dd>${esc(change.name)}</dd>
+          <dt>ก่อนแก้ไข</dt><dd>${esc(change.before)}</dd>
+          <dt>หลังแก้ไข</dt><dd>${esc(change.after)}</dd></dl>` : fields.size ? `<dl>${[...fields].map(field=>{
           const previous = field in event.before ? format(field,event.before[field]) : '';
           const value = field in event.after ? format(field,event.after[field]) : '—';
           return `<dt>${esc(fieldLabels[field] ?? field)}</dt><dd>${previous ? `${esc(previous)} → ` : ''}${esc(value)}</dd>`;
-        }).join('')}</dl>` : ''}</li>`;
+        }).join('')}</dl>` : ''}
+        ${legacyContribution ? '<p class="form-help">ประวัตินี้บันทึกเฉพาะรายชื่อผู้ร่วมงาน</p>' : ''}</li>`;
     }).join('')}</ol>`;
   }
 
   async function load(record = true) {
     const ticket = ++epoch;
     const filters = new FormData(form);
-    const picked = {entity:String(filters.get('entity') ?? ''),action:String(filters.get('action') ?? ''),before:cursor};
+    const picked = {entity:String(filters.get('entity') ?? ''),action:String(filters.get('action') ?? ''),
+      actor:actor.value,item:item.value,from:String(filters.get('from') ?? ''),to:String(filters.get('to') ?? ''),before:cursor};
+    clear.hidden = !Object.values(picked).some(Boolean);
     if (record) ctx.updateLocation(picked);
     const query = new URLSearchParams(Object.entries(picked).filter(([,value])=>value));
+    query.set('options','1');
     panel.setAttribute('aria-busy','true');
     if (!populated) panel.innerHTML = contentSkeleton('กำลังโหลดประวัติโปรเจกต์…','list');
     next.disabled = first.disabled = true;
     try {
       const data = await api<ProjectAudit>(`/api/projects/${encodeURIComponent(project.id)}/audit?${query}`);
       if (ticket !== epoch || !dialog.open) return;
+      renderOptions(data.options ?? {actors:[],items:[]});
       panel.innerHTML = rows(data);
       populated = true;
       nextCursor = data.next ?? '';
@@ -109,7 +172,15 @@ export function openProjectAudit(project:Project, ctx:Context) {
       first.hidden = !cursor;
     } catch (failure) {
       if (ticket !== epoch || !dialog.open) return;
+      if (cursor && failure.code === auditCursorUnavailable) {
+        cursor = '';
+        void load();
+        return;
+      }
       if (failure.status === 404 || failure.status === 403) { panel.replaceChildren(); next.hidden = first.hidden = true; populated = false; }
+      nextCursor = '';
+      next.hidden = true;
+      if (!populated) renderOptions({actors:[],items:[]});
       panel.querySelector('[data-audit-error]')?.remove();
       if (!populated) panel.replaceChildren();
       panel.insertAdjacentHTML('afterbegin',`<div data-audit-error><p role="alert">${esc(failure.message || 'โหลดประวัติไม่ได้')}</p><button type="button" class="secondary" data-retry>ลองใหม่</button></div>`);
@@ -120,6 +191,12 @@ export function openProjectAudit(project:Project, ctx:Context) {
 
   form.addEventListener('change',()=>{cursor = ''; void load();});
   form.addEventListener('submit',event=>event.preventDefault());
+  clear.addEventListener('click',()=>{
+    const fields = [...form.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select')];
+    for (const field of fields) field.value = '';
+    fields[0].dispatchEvent(new Event('change',{bubbles:true}));
+    visibleFormControl(fields[0]).focus({preventScroll:true});
+  });
   next.addEventListener('click',()=>{cursor = nextCursor; void load();});
   first.addEventListener('click',()=>{cursor = ''; void load();});
   panel.addEventListener('click',event=>{

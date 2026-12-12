@@ -10,10 +10,10 @@ export async function projectShareAccess(store:Store, userId:string, projectId:s
   return Boolean(workspace && await rows(store,'projects').findOne({_id:projectId,workspaceId},options));
 }
 
-export async function projectShareScopes(store:Store, userId:string, excludeWorkspaceIds:string[] = []) {
+export async function projectShareScopes(store:Store, userId:string, excludeWorkspaceIds:string[] = [], projectId?:string) {
   const options = {session:store.session};
   const grants = await rows(store,'project_shares').find<{projectId:string;workspaceId:string}>({
-    userId,workspaceId:{$nin:excludeWorkspaceIds},
+    userId,workspaceId:{$nin:excludeWorkspaceIds},...(projectId && {projectId}),
   },{...options,projection:{_id:0,projectId:1,workspaceId:1}}).toArray();
   if (!grants.length) return [];
   const projectIds = new Map<string,string[]>();

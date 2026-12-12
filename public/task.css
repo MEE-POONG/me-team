@@ -111,7 +111,7 @@
 .td-section-head { display: flex; align-items: center; gap: 10px; justify-content: space-between; }
 .td-section-head small { display: inline-block; padding: 0 6px; margin-left: 3px; border-radius: 6px; color: var(--muted); background: var(--surface-2); font-size: 11px; }
 .td-dialog p.td-empty-mini { color: var(--muted); font-size: 12px; margin-top: 5px; }
-.td-dialog p.td-prose, .td-dialog p.td-delete-note, .td-comment p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; margin-top: 5px; }
+.td-dialog p.td-prose, .td-comment p { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.75; margin-top: 5px; }
 .td-description-editable [data-description-view] { cursor: text; border-radius: 6px; }
 .td-description-editable [data-description-view]:hover { background: var(--surface-2); }
 .td-inline-field { display: flex; align-items: flex-start; gap: 6px; min-width: 0; }

@@ -33,6 +33,7 @@ test('a work owner can resume copying and retiring old image links without losin
 
   const privateFiles = new Map<string,Buffer>();
   const publicDeletes:string[] = [];
+  const cachedLegacyIds = new Set<string>();
   let corruptVerification = true;
   let failDelete = true;
   let edgeCached = true;
@@ -48,7 +49,7 @@ test('a work owner can resume copying and retiring old image links without losin
     async uploadImage(file,recordId,model,field,visibility) {
       assert.equal(visibility,'PRIVATE');
       assert.equal(field,'image');
-      assert.equal(model,recordId === 'card' ? 'Task' : 'TaskComment');
+      assert.equal(model,recordId.startsWith('card') ? 'Task' : 'TaskComment');
       const resourceId = randomBytes(12).toString('hex');
       privateFiles.set(resourceId,Buffer.from(await file.arrayBuffer()));
       return {resourceId,filename:file.name,mimeType:file.type,size:file.size};
@@ -61,7 +62,7 @@ test('a work owner can resume copying and retiring old image links without losin
     },
     async publicImageGone(url) {
       const id = new URL(url).pathname.split('/')[1];
-      return !edgeCached && !legacy.has(id);
+      return !edgeCached && !cachedLegacyIds.has(id) && !legacy.has(id);
     },
   };
   const server = makeServer(store,service);
@@ -143,4 +144,55 @@ test('a work owner can resume copying and retiring old image links without losin
   await assertImage('card/image','old cover');
   await assertImage('card/comments/comment/image','old comment image');
   assert.equal((await advance(snapshot.imageReview)).status,200);
+
+  // A missing original and a cached public URL must each leave the other images actionable.
+  const brokenId = randomBytes(12).toString('hex'), healthyId = randomBytes(12).toString('hex');
+  const cachedId = randomBytes(12).toString('hex');
+  const publicUrl = (resourceId: string) => `https://images.example.test/${resourceId}/public`;
+  await rows(store,'tasks').insertOne({_id:'card-broken',id:'card-broken',title:'รูปเดิมอ่านไม่ได้',workspaceId:'team',projectId:'project',
+    parentId:'work',workAccessRootId:'work',version:1,
+    image:{...cover,resourceId:brokenId,filename:'broken.png',publicUrl:publicUrl(brokenId)}});
+  await rows(store,'comment_images').insertOne({_id:'comment-progress',taskId:'card',...comment,resourceId:healthyId,filename:'healthy.png',publicUrl:publicUrl(healthyId)});
+  legacy.set(healthyId,Buffer.from('healthy comment image'));
+  cachedLegacyIds.add(cachedId);
+  await rows(store,'work_image_retirements').insertOne({_id:'0-cache',rootId:'work',resourceId:cachedId,publicUrl:publicUrl(cachedId),filename:'cached.png'});
+  const batch = async (snapshot: {imageReview:string}, after = '') => {
+    const response = await send('owner',`${reviewPath}/images`,'POST',{imageReview:snapshot.imageReview,after});
+    assert.equal(response.status,200);
+    return response.json();
+  };
+  const broken = await batch(await review());
+  assert.equal(broken.failure?.label,'รูปปก · broken.png');
+  assert.equal(broken.publicImages,2);
+  assert.equal(broken.hasMore,true);
+  const copied = await batch(broken,broken.after);
+  assert.equal(copied.failure,undefined);
+  assert.equal(copied.publicImages,1);
+  await assertImage('card/comments/comment-progress/image','healthy comment image');
+  const cached = await batch(copied,copied.after);
+  assert.equal(cached.failure?.label,'ลิงก์เดิม · cached.png');
+  assert.equal(cached.hasMore,true);
+  const retired = await batch(cached,cached.after);
+  assert.equal(retired.publicImages,1);
+  assert.equal(retired.retiringImages,1);
+  assert.equal(retired.hasMore,false);
+  assert.equal(legacy.has(healthyId),false);
+  assert.equal((await rows(store,'tasks').findOne({_id:'card-broken'})).image.resourceId,brokenId);
+  const retained = await rows(store,'work_image_retirements').findOne({_id:'0-cache'});
+  assert.ok(retained.deletedAt);
+
+  legacy.set(brokenId,Buffer.from('recovered cover'));
+  cachedLegacyIds.clear();
+  let resumed = await review();
+  for (const remaining of [2,1,0]) {
+    resumed = await batch(resumed,resumed.after ?? '');
+    assert.equal(resumed.failure,undefined);
+    assert.equal(resumed.publicImages + resumed.retiringImages,remaining);
+    assert.equal(resumed.hasMore,remaining > 0);
+  }
+  assert.equal(resumed.failure,undefined);
+  assert.equal(resumed.publicImages,0);
+  assert.equal(resumed.retiringImages,0);
+  assert.equal(publicDeletes.filter(id=>id === cachedId).length,1);
+  await assertImage('card-broken/image','recovered cover');
 });

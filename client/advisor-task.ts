@@ -1,4 +1,5 @@
-import { api, creationDestination, icon, setButtonLoading } from './ui';
+import { creationDestination, icon, setButtonLoading } from './ui';
+import { creationRequest } from './creation-request';
 
 export function openAdvisorTask(project: { id:string; name:string }, created: (id: string) => Promise<void>) {
   const dialog = document.createElement('dialog');
@@ -22,6 +23,7 @@ export function openAdvisorTask(project: { id:string; name:string }, created: (i
   dialog.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click',close));
   dialog.addEventListener('close',()=>dialog.remove(),{once:true});
   let savedId: string | undefined;
+  const submitTaskCreation = creationRequest('งาน').send;
   form.addEventListener('submit',async event=>{
     event.preventDefault();
     if (submit.disabled) return;
@@ -30,7 +32,7 @@ export function openAdvisorTask(project: { id:string; name:string }, created: (i
     try {
       if (!savedId) {
         const data = Object.fromEntries(new FormData(form));
-        ({id:savedId} = await api<{id:string}>(`/api/projects/${encodeURIComponent(project.id)}/advisor-tasks`,'POST',data));
+        ({id:savedId} = await submitTaskCreation(`/api/projects/${encodeURIComponent(project.id)}/advisor-tasks`,data));
         form.querySelector('input').readOnly = true;
         form.querySelector('textarea').readOnly = true;
         submit.textContent = 'โหลดงานล่าสุด';
