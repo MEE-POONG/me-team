@@ -177,7 +177,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     publication?: 'owner' | 'member' | 'view'; workAccess?: boolean } | undefined;
   let profilePage: ReturnType<typeof createProfilePage> | undefined;
   let guideHost: HTMLElement | undefined;
-  const sidebarScroll = new Map<string,number>();
+  const projectListScroll = new Map<string,number>();
   type RecentProject = {id:string;lastActivityAt:string|null};
   type RecentProjectRead = {key:string; projects?:RecentProject[]; request?:AbortController; checkedAt:number; failed?:boolean};
   let recentProjectRead:RecentProjectRead | undefined;
@@ -458,15 +458,16 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     const logo = entityImageSrc('workspaces', ws.id, ws.imageUrl);
     return `<aside class="sidebar" id="sidebar"><a class="brand" href="${workspaceRoutePath('overview')}" data-page="overview"><img width="36" height="36" src="/api/branding/logo" alt=""><span>MeTeam</span></a>
     <button class="ws-picker" data-action="workspaces" aria-haspopup="dialog" aria-label="พื้นที่ทำงานปัจจุบัน: ${esc(ws.name)} เปิดรายการพื้นที่ทำงาน"><span class="ws-symbol">${logo ? `<img src="${esc(logo)}" alt="">` : icon(ws.type === 'personal' ? 'user-round' : ws.type === 'organization' ? 'building-2' : 'layers', 18)}</span><span class="ws-lines"><b>${esc(ws.name)}</b></span>${icon('chevrons-up-down', 15)}</button>
-    <nav class="side-nav" data-sidebar-workspace="${esc(ws.id)}" data-sidebar-account="${esc(state.user.id)}" aria-label="เมนูหลัก"><div class="nav-label">พื้นที่ทำงาน</div>
+    <nav class="side-nav" aria-label="เมนูหลัก"><div class="workspace-nav"><div class="nav-label">พื้นที่ทำงาน</div>
     ${navButton('overview', 'ภาพรวมงาน', 'layout-dashboard')}${navButton('mine', 'งานของฉัน', 'circle-check-big')}
     ${ws.type === 'group' ? `<button type="button" class="nav-link" data-action="members">${icon('users', 19)}<span>ทีมและสมาชิก</span></button>` : ''}
-    ${navButton('trash', 'ถังขยะ', 'trash-2')}
+    ${navButton('trash', 'ถังขยะ', 'trash-2')}</div>
     <div class="nav-section"><div class="nav-label">โปรเจกต์ ${canCreateProject ? `<button class="icon-btn small" data-action="project" aria-label="เพิ่มโปรเจกต์">${icon('plus', 15)}</button>` : ''}</div>
+    <div class="project-nav-list" data-sidebar-workspace="${esc(ws.id)}" data-sidebar-account="${esc(state.user.id)}">
     ${state.projects.filter(p => p.workspaceId === ws.id).map(p => {
       const current = ui.page === 'project' && ui.projectId === p.id;
       return `<div class="project-nav-item${current ? ' active' : ''}"><button class="nav-link project-link${current ? ' active' : ''}" data-project="${esc(p.id)}"${current ? ' aria-current="page"' : ''}><i style="--project:${projectColor(p.color)}"></i><span>${esc(p.name)}</span></button>${ws.role === 'owner' ? `<button type="button" class="icon-btn small project-nav-delete" data-action="project-delete" data-project-id="${esc(p.id)}" aria-label="ลบโปรเจกต์ ${esc(p.name)}" title="ลบโปรเจกต์">${icon('trash-2', 14)}</button>` : ''}</div>`;
-    }).join('') || (canCreateProject ? '<button class="quiet-action" data-action="project">เพิ่มโปรเจกต์แรก</button>' : '')}</div></nav>
+    }).join('') || (canCreateProject ? '<button class="quiet-action" data-action="project">เพิ่มโปรเจกต์แรก</button>' : '')}</div></div></nav>
     <button class="account" data-action="account">${avatar(state.user)}<span><b>${esc(state.user.name)}</b><small>${state.user.demo ? 'บัญชีทดลอง' : 'บัญชีส่วนตัว'}</small></span>${icon('chevrons-up-down', 15)}</button>
   </aside>`;
   }
@@ -1700,12 +1701,12 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     const profileFocus = profilePage?.element.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
     const guideFocus = guideHost?.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
     const boardCreateFocus = quickCreateFocus();
-    const oldSidebar = app.querySelector<HTMLElement>('[data-sidebar-workspace]');
-    if (oldSidebar?.dataset.sidebarAccount === state.user.id) sidebarScroll.set(oldSidebar.dataset.sidebarWorkspace,oldSidebar.scrollTop);
+    const oldProjectList = app.querySelector<HTMLElement>('.project-nav-list');
+    if (oldProjectList?.dataset.sidebarAccount === state.user.id) projectListScroll.set(oldProjectList.dataset.sidebarWorkspace,oldProjectList.scrollTop);
     app.innerHTML = `<div class="shell ${ui.menu ? 'menu-open' : ''}">${sidebar()}${ui.menu ? '<button class="scrim" data-action="menu" aria-label="ปิดเมนู"></button>' : ''}
     <div class="workspace">${topbar()}<main id="main"><div data-project-operation-entry>${projectOperationEntry()}</div><div data-quick-create-recovery></div>${content}</main></div></div>`;
-    const newSidebar = app.querySelector<HTMLElement>('[data-sidebar-workspace]');
-    newSidebar.scrollTop = sidebarScroll.get(newSidebar.dataset.sidebarWorkspace) ?? 0;
+    const newProjectList = app.querySelector<HTMLElement>('.project-nav-list');
+    newProjectList.scrollTop = projectListScroll.get(newProjectList.dataset.sidebarWorkspace) ?? 0;
     if (showingGuide) {
       if (!guideHost) {
         guideHost = document.createElement('section');
@@ -1766,7 +1767,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
       else if (ui.page !== 'profile') ui.page = 'overview';
       ui.projectId = null; ui.workspaceId = null; ui.query = ''; ui.menu = false; clearFilters();
       if (differentUser) {
-        sidebarScroll.clear();
+        projectListScroll.clear();
         stopRecentProjectRead();
         recentProjectRead = undefined;
         resetInvitations();
@@ -1967,7 +1968,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
   async function loginPage(resetToken: string | null = null, message = '', googleSetup = false, forgotPassword = false) {
     quickCreateDrafts.clear();
     quickCreateAccountId = undefined;
-    sidebarScroll.clear();
+    projectListScroll.clear();
     clearGuideHost();
     stopRecentProjectRead();
     recentProjectRead = undefined;
