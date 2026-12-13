@@ -86,7 +86,7 @@ function writeWorkspaceCookie(value?: string) {
   }
 }
 
-type PendingBoardMove = BoardCardMove & { parentId: string; userId: string; revision: string; saved?: boolean };
+type PendingBoardMove = BoardCardMove & { parentId: string; userId: string; revision: string; confirmResponsibility: boolean; saved?: boolean };
 
 function previewBoardMove(tasks: Task[], allTasks: Task[], columns: string[], move: PendingBoardMove) {
   const card = tasks.find(task => task.id === move.taskId);
@@ -99,7 +99,7 @@ function previewBoardMove(tasks: Task[], allTasks: Task[], columns: string[], mo
   const status = statusOrder.find(status => status === move.columnId);
   const crossColumn = move.sourceColumnId !== move.columnId;
   const updateStatus = crossColumn && status && !allTasks.some(task => task.parentId === card.id);
-  const assigneeIds = crossColumn && !card.shared && !card.assigneeIds.includes(move.userId)
+  const assigneeIds = crossColumn && move.confirmResponsibility && !card.canMoveProjectCards && !card.shared && !card.assigneeIds.includes(move.userId)
     ? [...card.assigneeIds, move.userId].sort()
     : card.assigneeIds;
   lane.splice(anchor === -1 ? lane.length : anchor + Number(move.after), 0, {
@@ -460,12 +460,13 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     <button class="ws-picker" data-action="workspaces" aria-haspopup="dialog" aria-label="พื้นที่ทำงานปัจจุบัน: ${esc(ws.name)} เปิดรายการพื้นที่ทำงาน"><span class="ws-symbol">${logo ? `<img src="${esc(logo)}" alt="">` : icon(ws.type === 'personal' ? 'user-round' : ws.type === 'organization' ? 'building-2' : 'layers', 18)}</span><span class="ws-lines"><b>${esc(ws.name)}</b></span>${icon('chevrons-up-down', 15)}</button>
     <nav class="side-nav" data-sidebar-workspace="${esc(ws.id)}" data-sidebar-account="${esc(state.user.id)}" aria-label="เมนูหลัก"><div class="nav-label">พื้นที่ทำงาน</div>
     ${navButton('overview', 'ภาพรวมงาน', 'layout-dashboard')}${navButton('mine', 'งานของฉัน', 'circle-check-big')}
+    ${ws.type === 'group' ? `<button type="button" class="nav-link" data-action="members">${icon('users', 19)}<span>ทีมและสมาชิก</span></button>` : ''}
+    ${navButton('trash', 'ถังขยะ', 'trash-2')}
     <div class="nav-section"><div class="nav-label">โปรเจกต์ ${canCreateProject ? `<button class="icon-btn small" data-action="project" aria-label="เพิ่มโปรเจกต์">${icon('plus', 15)}</button>` : ''}</div>
     ${state.projects.filter(p => p.workspaceId === ws.id).map(p => {
       const current = ui.page === 'project' && ui.projectId === p.id;
       return `<div class="project-nav-item${current ? ' active' : ''}"><button class="nav-link project-link${current ? ' active' : ''}" data-project="${esc(p.id)}"${current ? ' aria-current="page"' : ''}><i style="--project:${projectColor(p.color)}"></i><span>${esc(p.name)}</span></button>${ws.role === 'owner' ? `<button type="button" class="icon-btn small project-nav-delete" data-action="project-delete" data-project-id="${esc(p.id)}" aria-label="ลบโปรเจกต์ ${esc(p.name)}" title="ลบโปรเจกต์">${icon('trash-2', 14)}</button>` : ''}</div>`;
     }).join('') || (canCreateProject ? '<button class="quiet-action" data-action="project">เพิ่มโปรเจกต์แรก</button>' : '')}</div></nav>
-    <div class="side-bottom">${ws.type === 'group' ? `<button class="nav-link" data-action="members">${icon('users', 19)}<span>ทีมและสมาชิก</span></button>` : ''}${navButton('trash', 'ถังขยะ', 'trash-2')}</div>
     <button class="account" data-action="account">${avatar(state.user)}<span><b>${esc(state.user.name)}</b><small>${state.user.demo ? 'บัญชีทดลอง' : 'บัญชีส่วนตัว'}</small></span>${icon('chevrons-up-down', 15)}</button>
   </aside>`;
   }
@@ -1411,11 +1412,10 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
       return;
     }
     const userId = state.user.id;
-
-    const request = createBoardMove(parentId,'board',userId,{
-      action: 'place', ...change, confirmResponsibility: crossColumn,
-    });
-    const move: PendingBoardMove = { ...change, parentId, userId, revision:boardPositionRevisionForMove(userId,request.body.moveId) };
+    const confirmResponsibility = crossColumn && !card.shared && !card.canMoveProjectCards && !card.assigneeIds.includes(userId);
+    const request = createBoardMove(parentId,'board',userId,{ action: 'place', ...change, confirmResponsibility });
+    const move: PendingBoardMove = { ...change, parentId, userId, confirmResponsibility,
+      revision:boardPositionRevisionForMove(userId,request.body.moveId) };
     boardMoveFailure = undefined;
     drawBoardMoveStatus(parentId);
     boardMoves.push(move);
@@ -1457,7 +1457,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
       notify('คุณไม่มีสิทธิ์ย้ายการ์ดที่เลือก');
       return null;
     }
-    const unassigned = cards.filter(task => !task.shared && !task.assigneeIds.includes(userId));
+    const unassigned = cards.filter(task => !task.shared && !task.canMoveProjectCards && !task.assigneeIds.includes(userId));
     if (!unassigned.length) return false;
     const message = cards.length === 1
       ? `ยืนยันรับผิดชอบงาน “${cards[0].title}” และย้ายการ์ดหรือไม่?`

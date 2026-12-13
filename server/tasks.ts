@@ -595,7 +595,8 @@ export async function getTask(s:Store, actorId:string, id:unknown, deleted = fal
   }
   const project = team && task.projectId ? await rows(s,'projects').findOne({_id:task.projectId,workspaceId:task.workspaceId},opt(s)) : null;
   const assigned = team && member ? Boolean(await rows(s,'assignments').findOne({taskId:task.id,userId:actorId},opt(s))) : false;
-  const grant = team && !deleted && (!task.projectId || project) ? await collaborationTaskGrant(s,actorId,scope,Boolean(member)) : null;
+  const collaboration = team && !deleted && (!task.projectId || project) ? await collaborationTaskGrant(s,actorId,scope,Boolean(member)) : null;
+  const grant = collaboration?.access;
   const legacy = !member && !deleted
     ? await taskShareAccess(s,actorId,scope,write) ??
       (task.projectId && await projectShareAccess(s,actorId,task.projectId,task.workspaceId) ? 'view' : null)
@@ -605,7 +606,9 @@ export async function getTask(s:Store, actorId:string, id:unknown, deleted = fal
     !await rows(s,'assignments').findOne({taskId:task.id},opt(s)) &&
     !await rows(s,'collaboration_invitations').findOne({scopeType:'task',scopeId:task.id,workspaceId:task.workspaceId,
       projectId:task.projectId ?? null,parentId:task.parentId,requiresMembership:false,role:'responsible',status:'accepted'},opt(s)));
-  const permissions = taskCollaborationPermissions(scope,actorId,{workspaceType:workspace.type,memberRole:member,project,assigned,unassigned,grantRole:grant});
+  const permissions = taskCollaborationPermissions(scope,actorId,{
+    workspaceType:workspace.type,memberRole:member,project,assigned,unassigned,grantRole:grant,responsibleGrant:collaboration?.responsible,
+  });
   const canEdit = permissions.canEdit || legacy === 'edit';
   const canManageStructure = permissions.canManageStructure || legacy === 'edit';
   const canClaim = Boolean(member && project?.memberIds?.includes(actorId) && grant !== 'edit');
@@ -625,7 +628,7 @@ type AuthorizedTask = Record<string,any> & {
   id:string; workspaceId:string; projectId:string | null; parentId:string | null; title:string;
   version:number; description?:string; descriptionHtml?:string | null;
   status:Status; workflow:Plan['workflow']; requiresTest:number; shared:boolean; canEdit:boolean;
-  canManageStructure:boolean; canClaim:boolean; canApprove:boolean; canDelete:boolean; team:boolean;
+  canManageStructure:boolean; canClaim:boolean; canMoveProjectCards?:boolean; canApprove:boolean; canDelete:boolean; team:boolean;
   workAccessRootId?:string; workPolicy?:WorkPolicy;
 };
 
@@ -947,7 +950,7 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
     }
   } else if (input.expectedField === undefined) checkVersion(task,input.version);
   if (fromMainBoard && (task.parentId || task.shared)) throw noAccess();
-  if (fromMainBoard && !task.canManageStructure && !task.canClaim) requireTaskStructure(task);
+  if (fromMainBoard && !task.canClaim && !task.canMoveProjectCards) requireTaskStructure(task);
   if (fromMainBoard) requireTeamStatusAuthority(task,input.status);
   if (task.shared) {
     checkGuestFields(input);
@@ -978,6 +981,7 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
   const formattingChanged = descriptionHtml !== undefined && descriptionHtml !== (task.descriptionHtml ?? null);
   const changes = Object.entries(fields).filter(([key,value]) => task[key] !== value || (key === 'description' && formattingChanged));
   const assignOnMove = (fromMainBoard || input.boardMove === true) && fields.status && fields.status!==task.status
+    && !task.canMoveProjectCards
     && (task.canManageStructure || task.canClaim)
     && await confirmBoardResponsibility(s,actorId,task,input.confirmResponsibility);
   const labels:string[] = [];
@@ -1236,10 +1240,14 @@ export async function editTaskBoard(s:Store, actorId:string, parentId:string, in
       update:{$set:{boardPlacement:{column,rank},...(movedIds.has(card.id) && {boardPositionRevision:positionRevision})}}}})),opt(s));
   };
   const requireCardMove = async (id:string, crossColumn:boolean) => {
-    if (!parent.workAccessRootId && (!parent.team || !parent.projectId || parent.shared)) return requireTaskStructure(parent);
+    if (!parent.workAccessRootId && (!parent.team || !parent.projectId || parent.shared && !parent.canMoveProjectCards)) {
+      requireTaskStructure(parent);
+      return false;
+    }
     const task = await getTask(s,actorId,id,false,'board');
-    if (!(crossColumn && task.canClaim)) requireTaskStructure(task);
+    if (!crossColumn || !task.canClaim && !task.canMoveProjectCards) requireTaskStructure(task);
     if (crossColumn && statusColumn) requireTeamStatusAuthority(task,statusColumn);
+    return Boolean(task.canMoveProjectCards);
   };
   if (input.action === 'delete') {
     requireTaskStructure(parent);
@@ -1329,8 +1337,8 @@ export async function editTaskBoard(s:Store, actorId:string, parentId:string, in
     const remaining = sourceCards.filter(card => !requestedSet.has(card.id));
     const assignMap = new Map<string,boolean>();
     for (const card of selected) {
-      await requireCardMove(card.id,true);
-      const assign = await confirmBoardResponsibility(s,actorId,{
+      const projectResponsible = await requireCardMove(card.id,true);
+      const assign = !projectResponsible && await confirmBoardResponsibility(s,actorId,{
         id:card.id,workspaceId:parent.workspaceId,projectId:parent.projectId,shared:parent.shared,workAccessRootId:card.workAccessRootId,
       },input.confirmResponsibility);
       assignMap.set(card.id, assign);
@@ -1353,12 +1361,12 @@ export async function editTaskBoard(s:Store, actorId:string, parentId:string, in
   const task = siblings.find(item => item.id === taskId);
   if (!task) throw noAccess();
   const fromColumn = taskBoardColumn(task,visible);
-  await requireCardMove(taskId,fromColumn !== columnId);
+  const projectResponsible = await requireCardMove(taskId,fromColumn !== columnId);
   if ((input.sourceColumnId !== undefined && input.sourceColumnId !== fromColumn) ||
       (input.expectedPosition !== undefined && input.expectedPosition !== (task.boardPositionRevision ?? null))) {
     throw new ApiError(409,'ตำแหน่งการ์ดเปลี่ยนแล้ว กรุณาดูบอร์ดล่าสุดก่อนย้ายอีกครั้ง',boardCardPositionChangedCode);
   }
-  const assignOnMove = fromColumn!==columnId && await confirmBoardResponsibility(s,actorId,{
+  const assignOnMove = fromColumn!==columnId && !projectResponsible && await confirmBoardResponsibility(s,actorId,{
     id:taskId,workspaceId:parent.workspaceId,projectId:parent.projectId,shared:parent.shared,workAccessRootId:task.workAccessRootId,
   },input.confirmResponsibility);
   const lane = inColumn(siblings,columnId).filter(item=>item.id!==taskId);

@@ -22,10 +22,10 @@ export function canCreateProjectTask(project: Project, userId: string, role?: st
 }
 
 export function taskCollaborationPermissions(task: TaskScope, userId: string, {
-  workspaceType, memberRole, project, assigned, unassigned, grantRole,
+  workspaceType, memberRole, project, assigned, unassigned, grantRole, responsibleGrant,
 }: {
   workspaceType?: string; memberRole?: string; project?: Project | null;
-  assigned?: boolean; unassigned?: boolean; grantRole?: CollaborationAccess | null;
+  assigned?: boolean; unassigned?: boolean; grantRole?: CollaborationAccess | null; responsibleGrant?: boolean;
 }) {
   const member = Boolean(memberRole);
   const team = workspaceType === 'group';
@@ -33,10 +33,12 @@ export function taskCollaborationPermissions(task: TaskScope, userId: string, {
   const projectManager = Boolean(project && projectManagementAccess(project, userId, memberRole).canManage);
   const creator = task.creatorId === userId && !task.advisorCreated;
   const manages = member && (isTeamLeader(memberRole) || (team && (projectManager || creator || assigned === true)));
-  const memberCanEdit = member && (!teamProject || manages || project?.assigneeIds?.includes(userId) === true);
+  const projectAssignee = member && project?.assigneeIds?.includes(userId) === true;
+  const memberCanEdit = member && (!teamProject || manages || projectAssignee);
   return {
     canEdit: memberCanEdit || grantRole === 'edit',
     canManageStructure: member && (!teamProject || manages),
+    canMoveProjectCards: teamProject && (projectAssignee || responsibleGrant === true),
     canApprove: isTeamLeader(memberRole) || (teamProject && member && projectManager),
     canDelete: isTeamLeader(memberRole) || (team && Boolean(task.parentId) && memberCanEdit && (assigned === true || unassigned === true)),
     canInvite: team && manages,
@@ -72,20 +74,20 @@ export async function collaborationTaskGrant(store: Store, userId: string, task:
   const grants = (await acceptedGrants(store, userId, {
     workspaceId: task.workspaceId, projectId: task.projectId ?? null,
   })).filter(grant => appliesToMember(grant, member));
-  let access: CollaborationAccess | null = null;
-  for (const grant of grants) {
-    if (grant.scopeType !== 'project' || grant.scopeId !== task.projectId) continue;
-    if (grantAccess(grant) === 'edit') return 'edit';
-    access = 'view';
-  }
+  const projectGrants = grants.filter(grant => grant.scopeType === 'project' && grant.scopeId === task.projectId);
+  const responsible = projectGrants.some(grant => grant.role === 'responsible' && grant.parentId == null);
+  const access: CollaborationAccess | null = projectGrants.some(grant => grantAccess(grant) === 'edit')
+    ? 'edit' : projectGrants.length ? 'view' : null;
+  if (access === 'edit') return {access,responsible};
   const taskGrants = grants.filter(grant => grant.scopeType === 'task' && (!requiresDescendants || grant.includeDescendants));
-  if (!taskGrants.length) return access;
+  if (!taskGrants.length) return {access,responsible};
+  let effectiveAccess = access;
   const seen = new Set<string>();
   for (let current: TaskScope | null = task; current && !seen.has(current.id);) {
     for (const grant of taskGrants) {
       if (grant.scopeId !== current.id || !matchesTask(grant, current) || (current.id !== task.id && !grant.includeDescendants)) continue;
-      if (grantAccess(grant) === 'edit') return 'edit';
-      access = 'view';
+      if (grantAccess(grant) === 'edit') return {access:'edit' as const,responsible};
+      effectiveAccess = 'view';
     }
     if (!current.parentId || !taskGrants.some(grant => grant.includeDescendants)) break;
     seen.add(current.id);
@@ -93,14 +95,14 @@ export async function collaborationTaskGrant(store: Store, userId: string, task:
       _id: current.parentId, workspaceId: task.workspaceId, projectId: task.projectId ?? null, deletedBatch: null,
     }, { session: store.session, projection: { _id: 0, id: 1, workspaceId: 1, projectId: 1, parentId: 1 } });
   }
-  return access;
+  return {access:effectiveAccess,responsible};
 }
 
 export async function hasCollaborationTaskGrant(store: Store, userId: string, task: TaskScope, member: boolean, requiresDescendants = false) {
-  return await collaborationTaskGrant(store, userId, task, member, requiresDescendants) === 'edit';
+  return (await collaborationTaskGrant(store,userId,task,member,requiresDescendants)).access === 'edit';
 }
 
-export type ProjectCollaborationGrant = { workspaceId: string; access: CollaborationAccess; advisor?: boolean };
+export type ProjectCollaborationGrant = { workspaceId: string; access: CollaborationAccess; advisor?: boolean; responsible?: boolean };
 
 export async function collaborationGrantScopes(store: Store, userId: string, memberWorkspaceIds: string[], project?: {workspaceId:string;projectId:string}) {
   const projectGrants = new Map<string, ProjectCollaborationGrant>();
@@ -124,6 +126,7 @@ export async function collaborationGrantScopes(store: Store, userId: string, mem
     projectGrants.set(grant.scopeId, { workspaceId: grant.workspaceId,
       access: existing?.access === 'edit' ? 'edit' : grantAccess(grant),
       ...(existing?.advisor || grant.role === 'advisor' ? {advisor:true} : {}),
+      ...(existing?.responsible || grant.role === 'responsible' && grant.parentId == null ? {responsible:true} : {}),
     });
   }
 

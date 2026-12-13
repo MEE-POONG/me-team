@@ -40,7 +40,7 @@ export interface Task extends Plan {
   canEditAsAdvisor?: boolean;
   dependencyIds?: string[]; waitingFor?: TaskDependency[];
   workAccessRootId?: string; workMemberIds?: string[];
-  canManageWorkAccess?: boolean; canCreateSubtasks?: boolean; canManageBoardCards?: boolean;
+  canManageWorkAccess?: boolean; canCreateSubtasks?: boolean; canManageBoardCards?: boolean; canMoveProjectCards?: boolean;
   canInvite?: boolean; canManageStructure?: boolean; canChangeStatus?: boolean;
   boardMoveBlockedByMembership?: boolean;
   canEditWorkflow: boolean; commentCount: number; imageUrl?: string;

@@ -189,7 +189,6 @@ h1,h2,h3,h4,p{margin:0}
 @media (hover:none){.project-nav-delete{opacity:.75}}
 .project-link{min-height:34px;gap:13px;font-size:13px}
 .project-link>i{background:var(--project);width:9px;height:9px;border-radius:3px;flex:none;margin-left:4px}
-.side-bottom{border-top:1px solid var(--line);padding:11px 0}
 .account{display:flex;align-items:center;gap:10px;text-align:left;border-top:1px solid var(--line);margin:0 -16px;padding:15px 22px;flex:none}
 .account b{font-weight:620;font-size:13px}
 .avatar{--avatar:#597a9d;display:inline-flex;vertical-align:middle;align-items:center;justify-content:center;flex:none;background:color-mix(in srgb,var(--avatar) 17%,var(--surface));color:color-mix(in srgb,var(--avatar) 82%,var(--text));width:29px;height:29px;border-radius:50%;font-size:11px;font-weight:650;line-height:1}

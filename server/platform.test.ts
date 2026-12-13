@@ -4685,6 +4685,67 @@ test('board state matches project membership requirements for moving cards acros
   assert.ok(!(await read(owner)).assigneeIds.includes(ownerId));
 });
 
+test('accepted project responsibility permits board moves without changing task assignments', async t => {
+  const client = await fixture(t);
+  const owner = client(), member = client(), guest = client(), helper = client();
+  const {id:ownerId} = await owner.register('responsible-board-owner@example.test');
+  const {id:memberId} = await member.register('responsible-board-member@example.test');
+  const guestEmail = 'responsible-board-guest@example.test';
+  const helperEmail = 'responsible-board-helper@example.test';
+  await guest.register(guestEmail);
+  await helper.register(helperEmail);
+  const {id:workspaceId} = await owner.call('POST','workspaces',{name:'ทีมทดสอบผู้ร่วมรับผิดชอบ',type:'group'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  await member.call('POST','join',{token});
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'บอร์ดผู้ร่วมรับผิดชอบ',assigneeIds:[memberId]},201);
+  const root = async (title:string) => (await owner.call('POST','tasks',{workspaceId,projectId,title},201)).id;
+  const main = await root('งานในบอร์ดโปรเจกต์');
+  const parentId = await root('บอร์ดงานย่อย');
+  const {id:cardId} = await owner.call('POST','tasks',{workspaceId,parentId,title:'งานย่อยของเจ้าของทีม',assigneeIds:[ownerId]},201);
+  const board = `tasks/${parentId}/board`;
+  const place = {action:'place',taskId:cardId,sourceColumnId:'todo',columnId:'doing'};
+  const read = async (account:typeof owner,id:string,scope = 'projectId') =>
+    (await account.call('GET',`state?${scope}=${projectId}&view=summary`)).tasks.find(task=>task.id===id);
+  const mainMove = async (account:typeof owner,status:string,expected = 200) =>
+    account.call('PATCH',`tasks/${main}/board-status`,{status,version:(await read(account,main)).version,
+      ...(account === owner && {confirmResponsibility:true})},expected);
+
+  assert.equal((await read(member,main)).canChangeStatus,false);
+  await mainMove(member,'doing',403);
+  await member.acceptCollaboration(projectId,'responsible');
+  const memberCard = await read(member,cardId);
+  assert.equal(memberCard.canMoveProjectCards,true);
+  assert.equal(memberCard.canManageStructure,false);
+  await mainMove(member,'doing');
+  await member.call('PATCH',board,place);
+  assert.deepEqual((await read(owner,main)).assigneeIds,[]);
+  assert.deepEqual((await read(owner,cardId)).assigneeIds,[ownerId]);
+  await mainMove(owner,'approval');
+  assert.equal((await read(member,main)).canChangeStatus,false);
+  await mainMove(member,'done',403);
+
+  const invite = (identifier:string,role:string) => owner.call('POST','collaboration/invitations',{scopeType:'project',scopeId:projectId,identifier,role});
+  const {id:guestInvite} = await invite(guestEmail,'responsible');
+  await guest.acceptCollaboration(projectId,'responsible');
+  await invite(helperEmail,'helper');
+  await helper.acceptCollaboration(projectId,'helper');
+  assert.equal((await read(helper,cardId,'sharedProjectId')).canChangeStatus,false);
+  const sharedParent = await read(guest,parentId,'sharedProjectId');
+  assert.equal(sharedParent.canManageBoardCards,true);
+  assert.equal(sharedParent.canManageStructure,false);
+  const batch = {action:'move',taskIds:[cardId],sourceColumnId:'doing',columnId:'done'};
+  await helper.call('PATCH',board,batch,403);
+  await guest.call('PATCH',board,{action:'add',title:'คอลัมน์ใหม่'},403);
+  await guest.call('PATCH',board,batch);
+  assert.equal((await read(owner,cardId)).status,'done');
+  assert.deepEqual((await read(owner,cardId)).assigneeIds,[ownerId]);
+  await owner.call('PATCH',`projects/${projectId}/members`,{action:'set-role',userId:memberId,role:'member',expectedRole:'responsible'});
+  await member.call('PATCH',board,{...place,sourceColumnId:'done',confirmResponsibility:false},409);
+  assert.deepEqual((await read(owner,cardId)).assigneeIds,[ownerId]);
+  await owner.call('PATCH',`collaboration/invitations/${guestInvite}`,{action:'revoke'});
+  await guest.call('PATCH',board,{...batch,sourceColumnId:'done',columnId:'doing'},404);
+});
+
 test('board move receipts recover the original command without duplicating writes or attributing another member’s move', async t => {
   const newClient = await fixture(t);
   const owner = newClient(), member = newClient(), outsider = newClient();

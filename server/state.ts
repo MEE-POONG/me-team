@@ -259,6 +259,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     const taskGrant = taskGrants.get(row.id);
     const projectGrant = projectGrants.get(row.projectId);
     const collaborationEdit = taskGrant === 'edit' || (projectGrant?.workspaceId === row.workspaceId && projectGrant?.access === 'edit');
+    const responsibleGrant = projectGrant?.workspaceId === row.workspaceId && projectGrant.responsible === true;
     const canEditAsAdvisor = Boolean(advisorCreated && projectGrant?.workspaceId === row.workspaceId && projectGrant.advisor && creatorId === user.id);
     const role = roles.get(row.workspaceId);
     const responsible = responsibleGuests('task',row.id,row.workspaceId,row.projectId ?? null,row.parentId ?? null);
@@ -271,7 +272,9 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
       if (folderId) folderEntries.push([row.id,folderId]);
       tasks.push({ ...item, shared: true, workspaceId: '', projectId: projectShare ? row.projectId : null,
         parentId: (projectShare ? projectIds.get(row.parentId) === row.projectId : shareRoles.has(row.parentId) || taskGrants.has(row.parentId)) ? row.parentId : null,
-        canEdit, canEditAsAdvisor, canManageStructure: share === 'edit', canChangeStatus: share === 'edit', canInvite:false,
+        canEdit, canEditAsAdvisor, canManageStructure: share === 'edit',
+        canChangeStatus: share === 'edit' || responsibleGrant && row.status !== 'approval', canInvite:false,
+        ...(responsibleGrant ? {canMoveProjectCards:true,canManageBoardCards:true} : {}),
         canDelete: false, canApprove: false, canEditWorkflow: false, canShare: false, assigneeIds: responsible.includes(user.id) ? [user.id] : [] });
       continue;
     }
@@ -280,26 +283,28 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     const workspaceType = workspaceTypes.get(row.workspaceId);
     const restricted = Boolean(row.workAccessRootId);
     const managesWork = role === 'owner' || Boolean(row.parentId);
-    const permissions = restricted ? {canEdit:managesWork,canManageStructure:managesWork,canApprove:role === 'owner',canDelete:managesWork,canInvite:false} :
+    const {canMoveProjectCards,...permissions} = restricted ? {canEdit:managesWork,canManageStructure:managesWork,canMoveProjectCards:false,canApprove:role === 'owner',canDelete:managesWork,canInvite:false} :
       taskCollaborationPermissions({id:row.id,workspaceId:row.workspaceId,projectId:row.projectId,parentId:row.parentId,creatorId,advisorCreated},user.id,{
       workspaceType,memberRole:role,project,
-      assigned:assigneeIds.includes(user.id),unassigned:!assigneeIds.length && !responsible.length,grantRole:collaborationEdit ? 'edit' : null,
+      assigned:assigneeIds.includes(user.id),unassigned:!assigneeIds.length && !responsible.length,grantRole:collaborationEdit ? 'edit' : null,responsibleGrant,
     });
     if (deletedBatch && (!permissions.canDelete || row.id !== deletedRoot)) continue;
     const canClaim = !restricted && workspaceType === 'group' && project?.memberIds.includes(user.id) === true && !collaborationEdit;
     const approvalRestricted = workspaceType === 'group' && project && row.status === 'approval' && !permissions.canApprove;
-    const boardMoveBlockedByMembership = !assigneeIds.includes(user.id) && boardMoveNeedsProjectMembership(project,user.id,restricted);
+    const boardMoveBlockedByMembership = !canMoveProjectCards && !assigneeIds.includes(user.id)
+      && boardMoveNeedsProjectMembership(project,user.id,restricted);
     const pending = waitingFor(row);
     const visibleDependencies = dependencyIds?.filter(id=>!hidden.has(id));
     const memberTask = {
       ...item, creatorId, ...permissions, canEditAsAdvisor:!restricted && canEditAsAdvisor, canInvite:!deletedBatch && !user.demo && permissions.canInvite,
       ...(visibleDependencies?.length ? {dependencyIds:visibleDependencies} : {}), ...(pending?.length ? {waitingFor:pending} : {}),
-      canChangeStatus: !approvalRestricted && (permissions.canManageStructure || canClaim),
+      canChangeStatus: !approvalRestricted && (permissions.canManageStructure || canClaim || canMoveProjectCards),
       ...(boardMoveBlockedByMembership ? {boardMoveBlockedByMembership:true} : {}),
       canEditWorkflow: !row.parentId && row.status === 'todo' && !startedParents.has(row.id) && (role === 'owner' || !restricted && creatorId === user.id && !advisorCreated),
       canShare: !restricted && !deletedBatch && !user.demo && (role === 'owner' || role === 'manager') && shareWorkspaces.has(row.workspaceId),
       ...(!deletedBatch && !row.parentId && !user.demo && role === 'owner' && (restricted || workspaceType === 'group' && row.projectId) ? {canManageWorkAccess:true} : {}),
       ...(restricted ? {canCreateSubtasks:true,canManageBoardCards:true} : {}),
+      ...(canMoveProjectCards ? {canMoveProjectCards:true,canManageBoardCards:true} : {}),
       ...(restricted && !row.parentId ? {workMemberIds:policies.get(row.id)?.workAccess.memberIds ?? []} : {}),
       assigneeIds, ...(!restricted ? attachGuestAssignees(responsible) : {}),
     };
