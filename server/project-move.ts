@@ -102,6 +102,7 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
   const creatorId = project.creatorId ?? actorId;
   await requireProjectSlot(store,creatorId,destinationId,projectId);
   await closeCollaborationGrants(store,{workspaceId:sourceId,projectId},actorId);
+  await rows(store,'project_join_codes').deleteMany({workspaceId:sourceId,projectId},options);
   await assignments.deleteMany(removedAssignment,options);
   await shares.deleteMany(linked,options);
   await codes.deleteMany(linked,options);

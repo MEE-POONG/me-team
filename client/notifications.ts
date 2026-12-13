@@ -1,5 +1,8 @@
 import { activityPreference, notificationPreferences, publicationResultLabel } from '../shared/notifications';
+import { collaborationQuery, type CollaborationEntry } from '../shared/collaboration';
 import type { InboxNotification, NotificationFeed, NotificationPreference } from '../shared/notifications';
+import { workspaceRoutePath } from '../shared/routes';
+import { roleLabel } from './collaboration';
 import { dateLabel, esc, icon, statusLabel } from './ui';
 
 const timeFormat = new Intl.DateTimeFormat('th-TH', {
@@ -92,18 +95,32 @@ export function notificationItems(feed: NotificationFeed, filters: InboxFilters)
     : '');
 }
 
-export function notificationsPage(filters: InboxFilters, unread: number, items: string) {
+export function projectInvitationNotifications(invites: CollaborationEntry[]) {
+  if (!invites.length) return '';
+  return `<section class="inbox-group"><h2>คำเชิญโปรเจกต์ที่รอตอบรับ</h2><ul class="utility-list inbox-list">${invites.map(invite => {
+    const href = workspaceRoutePath('shared') + '?' + new URLSearchParams({[collaborationQuery]:invite.id});
+    return `<li class="inbox-row"><a class="inbox-open" href="${esc(href)}">
+      <span class="utility-icon inbox-icon">${icon('user-round-plus', 19)}</span>
+      <span class="inbox-description"><span class="inbox-task">${esc(invite.title)}</span>
+        <span class="inbox-meta">${esc(roleLabel(invite.role, 'project'))}${invite.inviterName ? ` · จาก ${esc(invite.inviterName)}` : ''}</span></span>
+      ${icon('chevron-right', 16)}
+    </a></li>`;
+  }).join('')}</ul></section>`;
+}
+
+export function notificationsPage(filters: InboxFilters, unread: number, items: string, invitations: string) {
   const options = [
     '<option value="all">ทุกประเภท</option>',
     ...notificationPreferences.map(key => `<option value="${key}"${filters.category === key ? ' selected' : ''}>${notificationCategories[key].label}</option>`),
   ];
   return `<div class="inbox-page">
-    <div class="heading basic inbox-heading"><div><h1>การแจ้งเตือน</h1><p>กำหนดส่ง กิจกรรมของงาน และการเผยแพร่โปรเจกต์</p></div>
+    <div class="heading basic inbox-heading"><div><h1>การแจ้งเตือน</h1><p>คำเชิญโปรเจกต์ กำหนดส่ง กิจกรรมของงาน และการเผยแพร่โปรเจกต์</p></div>
       <div class="heading-actions">
         <button type="button" class="secondary" data-action="read-all"${unread ? '' : ' disabled'}>${icon('check-check', 17)}อ่านทั้งหมด</button>
         <button type="button" class="secondary" data-action="settings" aria-haspopup="dialog">${icon('settings', 17)}ตั้งค่า</button>
       </div>
     </div>
+    <div data-inbox-invitations>${invitations}</div>
     <div class="inbox-filters">
       <div class="inbox-tabs" role="group" aria-label="สถานะการอ่าน">
         <button type="button" data-inbox-read="all" aria-pressed="${!filters.unreadOnly}">ทั้งหมด</button>

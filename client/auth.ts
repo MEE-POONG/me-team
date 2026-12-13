@@ -196,7 +196,8 @@ export function showAuth(host:HTMLElement,onEnter:()=>Promise<void>,{resetToken,
     const workspaceLogin=!register && !registrationPage;
     const title=register?(registrationPage?'สมัครสมาชิก':'สร้างบัญชีของคุณ'):'เข้าสู่ระบบ';
     setPageTitle?.(title);
-    const intro=taskInvite ? `ใช้อีเมลที่ระบุในคำเชิญเพื่อเข้าถึง${invite.kind === 'project' ? 'โปรเจกต์' : 'งาน'}ที่แชร์กับคุณ` : register ? 'เริ่มจัดการงานในพื้นที่ส่วนตัวของคุณ' : 'เปิดพื้นที่ทำงานของคุณ';
+    const intro=taskInvite ? invite.kind === 'project-join' ? 'เข้าสู่ระบบด้วยบัญชีที่ยืนยันอีเมลของคุณเพื่อเข้าร่วมโปรเจกต์'
+      : `ใช้อีเมลที่ระบุในคำเชิญเพื่อเข้าถึง${invite.kind === 'project' ? 'โปรเจกต์' : 'งาน'}ที่แชร์กับคุณ` : register ? 'เริ่มจัดการงานในพื้นที่ส่วนตัวของคุณ' : 'เปิดพื้นที่ทำงานของคุณ';
     const googleButton='<button type="button" class="auth-google" data-google hidden><img src="/google-logo.png" width="18" height="18" alt="">เข้าสู่ระบบด้วย Google</button>';
     const modeToggle=workspaceLogin && !taskInvite
       ? '<p>ยังไม่มีบัญชี? <a class="text-btn" href="/register">สมัครสมาชิก</a></p>'

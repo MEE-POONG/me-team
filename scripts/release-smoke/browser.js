@@ -460,7 +460,7 @@ async (sessionPage, staging) => {
       await dialog.getByRole('tab',{name:'เชิญผู้ช่วย',exact:true}).click();
       return dialog.getByRole('tabpanel',{name:'เชิญผู้ช่วย',exact:true});
     };
-    const address = panel => panel.getByRole('combobox',{name:/ค้นหาสมาชิกทีม/});
+    const address = panel => panel.getByRole('combobox',{name:'อีเมลหรือชื่อผู้ใช้',exact:true});
     const submit = panel => panel.getByRole('button',{name:'ส่งคำเชิญ',exact:true});
     const choose = async (panel, field, option) => {
       await panel.getByRole('button',{name:field,exact:true}).click();
@@ -888,12 +888,13 @@ async (sessionPage, staging) => {
     const people = member.getByRole('dialog',{name:`จัดการคน · ${projectName}`,exact:true});
     await people.getByRole('tab',{name:'เชิญผู้ช่วย',exact:true}).click();
     const panel = people.getByRole('tabpanel',{name:'เชิญผู้ช่วย',exact:true});
-    const recipient = panel.getByRole('combobox',{name:/ค้นหาสมาชิกทีม/});
-    await panel.locator('[data-invite-candidates]').waitFor({state:'hidden'});
-    await recipient.fill('Release QA owner');
-    const suggestion = panel.getByRole('option',{name:/^Release QA owner(?:\s|$)/});
-    await panel.getByText('พิมพ์อีเมลหรือชื่อผู้ใช้เพื่อเชิญ',{exact:true}).waitFor();
-    assert(!await suggestion.count(), 'A team owner with helper access was suggested for the helper role');
+    const recipient = panel.getByRole('combobox',{name:'อีเมลหรือชื่อผู้ใช้',exact:true});
+    await recipient.fill(`@qaowner${nonce}`);
+    await panel.getByText('ไม่พบบัญชีที่เชิญได้จากผลค้นหา',{exact:true}).waitFor();
+    assert(!await panel.getByRole('option',{name:/^Release QA owner(?:\s|$)/}).count(), 'A team member was suggested in the helper search');
+    await recipient.fill(email);
+    const suggestion = panel.getByRole('option',{name:/^Release QA advisor(?:\s|$)/});
+    await suggestion.waitFor();
     const role = panel.getByRole('button',{name:'บทบาท',exact:true});
     const rolePosition = await role.evaluate(button=>button.getBoundingClientRect().top);
     await role.click();
@@ -903,20 +904,17 @@ async (sessionPage, staging) => {
     await recipient.click();
     await suggestion.waitFor();
     assert(await suggestion.locator('.avatar').count() === 1, 'The person suggestion had no avatar or initials');
-    const ownerHandle = `@qaowner${nonce}`;
-    await suggestion.getByText(ownerHandle,{exact:true}).waitFor();
     assert(await people.evaluate(dialog=>dialog.getBoundingClientRect().height <= window.innerHeight * 0.96 + 1),
       'Person suggestions exceeded the modal height limit');
     await recipient.press('Tab');
     assert(await people.evaluate(dialog => dialog.contains(document.activeElement)), 'Tab left the people dialog while suggestions were open');
     await recipient.click();
-    await recipient.fill(ownerHandle);
+    await recipient.fill(email);
     await suggestion.waitFor();
     await recipient.press('Enter');
     assert(await panel.locator('input[name="recipientId"]').inputValue(), 'Enter did not select the single visible suggestion');
     assert(await recipient.getAttribute('aria-expanded') === 'false', 'Selecting a person left the suggestions open');
-    await panel.locator('[data-person-selection]').filter({hasText:ownerHandle}).waitFor();
-    await recipient.fill(email);
+    await panel.locator('[data-person-selection]').waitFor();
     const sent = member.waitForResponse(response=>response.url()===invitations && response.request().method()==='POST');
     await panel.getByRole('button',{name:'ส่งคำเชิญ',exact:true}).click();
     const sentResponse = await sent;
@@ -963,16 +961,26 @@ async (sessionPage, staging) => {
     await Promise.all([page,member].map(async screen => {
       await screen.getByRole('button',{name:'จัดการคน',exact:true}).click();
       await screen.getByRole('dialog',{name:`จัดการคน · ${projectName}`,exact:true})
-        .getByRole('tab',{name:'เชิญผู้ช่วย',exact:true}).click();
+        .getByRole('tab',{name:'สมาชิกโปรเจกต์',exact:true}).click();
     }));
     const ownerPeople = page.getByRole('dialog',{name:`จัดการคน · ${projectName}`,exact:true});
-    const inviteDraft = panel.getByRole('combobox',{name:/ค้นหาสมาชิกทีม/});
+    const inviteDraft = panel.getByRole('combobox',{name:'อีเมลหรือชื่อผู้ใช้',exact:true});
     const draftAddress = 'unsent-release-qa@example.test';
+    const memberTab = people.getByRole('tab',{name:'สมาชิกโปรเจกต์',exact:true});
+    const inviteTab = people.getByRole('tab',{name:'เชิญผู้ช่วย',exact:true});
+    const checkInviteDraft = async () => {
+      await inviteTab.click();
+      const preserved = await inviteDraft.inputValue() === draftAddress;
+      await memberTab.click();
+      return preserved;
+    };
     const removeOption = people.getByRole('option',{name:'นำออกจากโปรเจกต์',exact:true});
     const removal = member.getByRole('alertdialog',{name:'นำออกจากโปรเจกต์?',exact:true});
     const changedRole = screen => screen.waitForResponse(response=>response.url()===project+'/guests' && response.request().method()==='PATCH');
     await guestRole(people).getByText('ที่ปรึกษา',{exact:true}).waitFor();
+    await inviteTab.click();
     await inviteDraft.fill(draftAddress);
+    await memberTab.click();
     await guestRole(people).click();
     await removeOption.click();
     await removal.waitFor();
@@ -988,7 +996,7 @@ async (sessionPage, staging) => {
       'A stale confirmation removed a guest with a new role');
     await people.getByText('บทบาทเปลี่ยนไปแล้ว กรุณาตรวจรายชื่อล่าสุดก่อนเลือกอีกครั้ง',{exact:true}).waitFor();
     await guestRole(people).getByText('ผู้ช่วย',{exact:true}).waitFor();
-    assert(await inviteDraft.inputValue() === draftAddress && (await advisor.request.get(endpoint)).ok(),
+    assert(await checkInviteDraft() && (await advisor.request.get(endpoint)).ok(),
       'Role refresh lost the invitation draft or revoked the guest');
 
     const revoked = changedRole(member);
@@ -997,7 +1005,7 @@ async (sessionPage, staging) => {
     await removal.getByRole('button',{name:'นำออก',exact:true}).click();
     assert((await revoked).ok() && (await advisor.request.get(endpoint)).status() === 404, 'Reviewed removal left the guest task accessible');
     await people.getByText('นำออกแล้ว',{exact:true}).waitFor();
-    assert(await inviteDraft.inputValue() === draftAddress, 'Guest removal discarded an unrelated invitation draft');
+    assert(await checkInviteDraft(), 'Guest removal discarded an unrelated invitation draft');
     await people.getByRole('button',{name:'ปิด',exact:true}).click();
     await ownerPeople.getByRole('button',{name:'ปิด',exact:true}).click();
     await advisor.goto(`${shared}/projects/${projectId}?task=${createdId}`);

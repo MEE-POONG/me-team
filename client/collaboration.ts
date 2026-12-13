@@ -20,6 +20,8 @@ type Target = {
   sourceProjectId?: string; canShareRead?: boolean; openRead?: () => void; onChange?: () => void;
   requiresOwnerApproval?: boolean; searchTeamRecipients?: boolean;
   teamPeople?: () => Person[]; loadTeamCandidates?: () => Promise<ProjectInvitationCandidates>; emailAvailable?: () => Promise<boolean>;
+  projectJoinLink?: boolean;
+  helperSearchWorkspaceId?: string;
   onAssistRoleConflict?: () => void;
   onAccountChanged?: () => void;
 };
@@ -70,7 +72,7 @@ const statusLabel: Record<Status, string> = {
   pending_acceptance: 'รอผู้รับตอบ', accepted: 'ตอบรับแล้ว', declined: 'ผู้รับปฏิเสธ', denied: 'ทีมปฏิเสธ',
   cancelled: 'ยกเลิกแล้ว', revoked: 'ถอนสิทธิ์แล้ว', expired: 'หมดอายุ',
 };
-function invitationStatus(status: Status, requiresOwnerApproval?: boolean) {
+export function invitationStatus(status: Status, requiresOwnerApproval?: boolean) {
   if (requiresOwnerApproval && status === 'pending_approval') return 'รอเจ้าของทีมอนุมัติ';
   if (requiresOwnerApproval && status === 'denied') return 'เจ้าของทีมปฏิเสธคำขอ';
   return statusLabel[status];
@@ -173,20 +175,26 @@ function dialogFor(title: string) {
 export function mountCollaborationForm(body: HTMLElement, target: Target) {
   const { scopeType, scopeId, sourceProjectId, roles } = target;
   const requestingTeamInvite = scopeType === 'team' && Boolean(sourceProjectId || target.requiresOwnerApproval);
+  const searchableRecipients = target.searchTeamRecipients || Boolean(target.helperSearchWorkspaceId);
   const request = apiForAccount(target.senderId);
   const key = pendingInvitationPrefix + target.senderId + ':' + JSON.stringify([scopeType, scopeId, sourceProjectId, target.section]);
   let pending = readPendingInvitation(key, roles);
   body.innerHTML = `<p class="share-task-title collaboration-trail">${esc(target.title)}</p>
     <form class="project-share-invite-form share-invite-form" data-collaboration-form>
-      ${target.searchTeamRecipients ? personPicker('อีเมลหรือชื่อผู้ใช้', true) :
+      ${target.projectJoinLink ? `<div class="project-invite-modes" role="group" aria-label="วิธีเชิญ">
+        <button type="button" class="secondary" data-project-invite-mode="account" aria-pressed="true">ค้นหาชื่อเพื่อเชิญ</button>
+        <button type="button" class="secondary" data-project-invite-mode="link" aria-pressed="false">สร้างลิงก์เข้าร่วม</button>
+      </div>` : ''}
+      <div data-invite-recipient>${searchableRecipients ? personPicker('อีเมลหรือชื่อผู้ใช้', true) :
         target.loadTeamCandidates || pending?.draft.recipientId ? personPicker('ค้นหาสมาชิกทีม หรือพิมพ์อีเมลหรือชื่อผู้ใช้', true) :
         '<label class="field">อีเมลหรือชื่อผู้ใช้<input name="identifier" required maxlength="254" autocomplete="off" autocapitalize="none" spellcheck="false"></label>'}
-      ${target.loadTeamCandidates || target.searchTeamRecipients ? '<div data-invite-candidates hidden></div>' : ''}
+      ${target.loadTeamCandidates || searchableRecipients ? '<div data-invite-candidates hidden></div>' : ''}</div>
       ${roles.length === 1 ? `<input type="hidden" name="role" value="${roles[0]}"><p class="form-help">บทบาท · ${roleLabel(roles[0], scopeType)}</p>` :
         `<label class="field">บทบาท<select name="role">${roles.map(role => `<option value="${role}">${roleLabel(role, scopeType)}</option>`).join('')}</select></label>`}
       ${scopeType === 'task' ? '<label class="collaboration-checkbox"><input type="checkbox" name="includeDescendants">รวมงานย่อยในขอบเขตคำเชิญ</label>' : ''}
-      <label class="field">วิธีส่ง<select name="delivery"><option value="account">คำเชิญใน MeTeam</option><option value="link">สร้างลิงก์เพื่อส่งเอง</option><option value="email" disabled>ส่งทางอีเมล</option></select></label>
-      <p class="form-help">ผู้รับต้องใช้บัญชีที่ได้รับคำเชิญ หากเชิญคนนอกด้วยอีเมล ผู้รับต้องยืนยันอีเมลนี้ก่อนตอบรับ</p>
+      ${target.projectJoinLink ? '<p class="form-help" data-project-invite-help>ผู้รับจะได้รับคำเชิญใน MeTeam และอีเมลโดยอัตโนมัติ</p>' : `
+        <label class="field">วิธีส่ง<select name="delivery"><option value="account">คำเชิญใน MeTeam</option><option value="link">สร้างลิงก์เพื่อส่งเอง</option><option value="email" disabled>ส่งทางอีเมล</option></select></label>
+        <p class="form-help">ผู้รับต้องใช้บัญชีที่ได้รับคำเชิญ หากเชิญคนนอกด้วยอีเมล ผู้รับต้องยืนยันอีเมลนี้ก่อนตอบรับ</p>`}
       ${target.requiresOwnerApproval ? '<p class="form-help">เจ้าของทีมต้องอนุมัติก่อนผู้รับจะเห็นคำเชิญ</p>' : ''}
       <button class="primary" type="submit">${icon('user-round-plus', 16)}${requestingTeamInvite ? 'ส่งคำขอ' : 'ส่งคำเชิญ'}</button>
     </form>
@@ -199,13 +207,14 @@ export function mountCollaborationForm(body: HTMLElement, target: Target) {
   const error = body.querySelector<HTMLElement>('[data-invite-error]');
   const linkHost = body.querySelector<HTMLElement>('[data-invite-link]');
   const picker = form.querySelector<HTMLElement>('[data-person-picker]');
-  const search = picker ? bindPersonPicker(picker, [], true,target.searchTeamRecipients) : undefined;
+  const search = picker ? bindPersonPicker(picker, [], true,searchableRecipients) : undefined;
   const identifierInput = form.querySelector<HTMLInputElement>('[name="identifier"]');
   const recipientInput = form.querySelector<HTMLInputElement>('[name="recipientId"]');
   const roleInput = form.querySelector<HTMLSelectElement | HTMLInputElement>('[name="role"]');
   const deliveryInput = form.querySelector<HTMLSelectElement>('[name="delivery"]');
   const descendantsInput = form.querySelector<HTMLInputElement>('[name="includeDescendants"]');
   const candidatesHost = form.querySelector<HTMLElement>('[data-invite-candidates]');
+  let creatingJoinLink = false;
   let candidates: ProjectInvitationCandidates | undefined;
   let candidateVersion = 0;
   let selectionRequired = false;
@@ -214,21 +223,21 @@ export function mountCollaborationForm(body: HTMLElement, target: Target) {
   function draftFromForm(): InvitationDraft {
     const selected = recipientInput?.value ?? '';
     const teamIdentifier = teamIdentifiers.get(selected);
-    return {identifier:teamIdentifier ?? identifierInput.value.trim(), recipientId:target.searchTeamRecipients ? '' : selected,
-      role:roleInput.value as Role, delivery:deliveryInput.value as Delivery, includeDescendants:Boolean(descendantsInput?.checked),
+    return {identifier:teamIdentifier ?? identifierInput.value.trim(), recipientId:searchableRecipients ? '' : selected,
+      role:roleInput.value as Role, delivery:(deliveryInput?.value ?? 'account') as Delivery, includeDescendants:Boolean(descendantsInput?.checked),
       ...(teamIdentifier ? {expectedRecipientId:selected} : {})};
   }
   if (pending) {
     const { draft } = pending;
     identifierInput.value = draft.identifier;
     if (recipientInput) {
-      if (target.searchTeamRecipients && draft.expectedRecipientId) {
+      if (searchableRecipients && draft.expectedRecipientId) {
         recipientInput.value = draft.expectedRecipientId;
         teamIdentifiers.set(draft.expectedRecipientId,draft.identifier);
-      } else recipientInput.value = draft.recipientId;
+      } else if (!target.helperSearchWorkspaceId) recipientInput.value = draft.recipientId;
     }
     roleInput.value = draft.role;
-    deliveryInput.value = draft.delivery;
+    if (deliveryInput) deliveryInput.value = draft.delivery;
     if (descendantsInput) descendantsInput.checked = draft.includeDescendants;
     result.textContent = 'คำเชิญครั้งก่อนยังรอตรวจผล กดส่งอีกครั้งเพื่อใช้คำขอเดิม';
   }
@@ -248,8 +257,8 @@ export function mountCollaborationForm(body: HTMLElement, target: Target) {
   }
   form.addEventListener('input', editedDraft);
   form.addEventListener('change', editedDraft);
-  if (target.searchTeamRecipients) {
-    const endpoint = `/api/workspaces/${encodeURIComponent(scopeId)}/invite-recipients`;
+  if (searchableRecipients) {
+    const endpoint = `/api/workspaces/${encodeURIComponent(target.helperSearchWorkspaceId ?? scopeId)}/invite-recipients`;
     let controller: AbortController | undefined;
     let timer: number | undefined;
     function stopSearch() {
@@ -271,6 +280,7 @@ export function mountCollaborationForm(body: HTMLElement, target: Target) {
       timer = window.setTimeout(async () => {
         if (!isCurrent()) return;
         const params = new URLSearchParams({q:query});
+        if (target.helperSearchWorkspaceId) params.set('projectId',scopeId);
         candidatesHost.hidden = false;
         candidatesHost.innerHTML = contentSkeleton('กำลังค้นหาบัญชี…','text');
         try {
@@ -332,9 +342,51 @@ export function mountCollaborationForm(body: HTMLElement, target: Target) {
     }
   }
   roleInput.addEventListener('change', applyCandidates);
+  function showLink(href: string) {
+    linkHost.hidden = false;
+    linkHost.innerHTML = `<label class="field">ลิงก์คำเชิญ<input value="${esc(href)}" readonly></label><button class="secondary" type="button">${icon('copy', 16)}คัดลอกลิงก์</button>`;
+    const linkInput = linkHost.querySelector('input');
+    linkHost.querySelector('button').onclick = async () => {
+      try { await navigator.clipboard.writeText(href); result.textContent = 'คัดลอกลิงก์แล้ว'; }
+      catch { linkInput.focus(); linkInput.select(); result.textContent = 'เลือกลิงก์แล้ว ใช้คำสั่งคัดลอกของอุปกรณ์'; }
+    };
+  }
+  const modes = form.querySelectorAll<HTMLButtonElement>('[data-project-invite-mode]');
+  modes.forEach(mode => mode.onclick = () => {
+    if (submit.disabled || mode.getAttribute('aria-pressed') === 'true') return;
+    creatingJoinLink = mode.dataset.projectInviteMode === 'link';
+    modes.forEach(button => button.setAttribute('aria-pressed',String(button === mode)));
+    form.querySelector<HTMLElement>('[data-invite-recipient]').hidden = creatingJoinLink;
+    identifierInput.disabled = creatingJoinLink;
+    form.querySelector('[data-project-invite-help]').textContent = creatingJoinLink
+      ? 'ลิงก์ใช้ได้หนึ่งครั้ง ภายใน 7 วัน' : 'ผู้รับจะได้รับคำเชิญใน MeTeam และอีเมลโดยอัตโนมัติ';
+    submit.textContent = creatingJoinLink ? 'สร้างลิงก์' : 'ส่งคำเชิญ';
+    result.textContent = !creatingJoinLink && pending ? 'คำเชิญครั้งก่อนยังรอตรวจผล กดส่งอีกครั้งเพื่อใช้คำขอเดิม' : '';
+    error.textContent = '';
+    linkHost.hidden = true;
+  });
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (submit.disabled) return;
+    if (creatingJoinLink) {
+      const role = roleInput.value;
+      error.textContent = result.textContent = '';
+      setButtonLoading(submit, true);
+      roleInput.disabled = true;
+      try {
+        const saved = await request<{link:string;teamOnly:boolean}>(`/api/projects/${encodeURIComponent(scopeId)}/join-code`, 'POST', {role});
+        if (!form.isConnected) return;
+        showLink(new URL(saved.link,location.origin).href);
+        result.textContent = saved.teamOnly ? 'สร้างลิงก์สำหรับสมาชิกทีมแล้ว' : 'สร้างลิงก์เข้าร่วมแล้ว';
+      } catch (failure) {
+        if (failure.status === 401 || failure.code === expectedAccountConflictCode) target.onAccountChanged?.();
+        else error.textContent = failure.message;
+      } finally {
+        roleInput.disabled = false;
+        setButtonLoading(submit, false);
+      }
+      return;
+    }
     const draft = draftFromForm();
     const {identifier, recipientId, role, delivery, includeDescendants, expectedRecipientId} = draft;
     if (!identifier) return identifierInput.focus();
@@ -378,7 +430,7 @@ export function mountCollaborationForm(body: HTMLElement, target: Target) {
       } else if (failure.status && failure.status !== 408 && failure.status < 500) {
         clearPendingInvitation(key, requestId);
         pending = undefined;
-        if (form.isConnected && target.searchTeamRecipients && failure.code === 'collaboration_recipient_changed' &&
+        if (form.isConnected && searchableRecipients && failure.code === 'collaboration_recipient_changed' &&
             draftFromForm().expectedRecipientId === expectedRecipientId) {
           search.reset();
           identifierInput.value = identifier;
@@ -403,7 +455,7 @@ export function mountCollaborationForm(body: HTMLElement, target: Target) {
       if (saved.id && JSON.stringify(draftFromForm()) === signature) {
         if (search) {
           search.reset();
-          if (target.searchTeamRecipients) {
+          if (searchableRecipients) {
             teamIdentifiers.clear();
             search.setPeople([]);
             candidatesHost.hidden = true;
@@ -421,23 +473,16 @@ export function mountCollaborationForm(body: HTMLElement, target: Target) {
         const url = collaborationLink(saved.link);
         if (!url) {
           error.textContent = 'บันทึกคำเชิญแล้ว แต่ลิงก์คำเชิญไม่ถูกต้อง';
-        } else {
-          linkHost.hidden = false;
-          linkHost.innerHTML = `<label class="field">ลิงก์คำเชิญ<input value="${esc(url)}" readonly></label><button class="secondary" type="button">${icon('copy', 16)}คัดลอกลิงก์</button>`;
-          const linkInput = linkHost.querySelector('input');
-          linkHost.querySelector('button').onclick = async () => {
-            try { await navigator.clipboard.writeText(url); result.textContent = 'คัดลอกลิงก์แล้ว'; }
-            catch { linkInput.focus(); linkInput.select(); result.textContent = 'เลือกลิงก์แล้ว ใช้คำสั่งคัดลอกของอุปกรณ์'; }
-          };
-        }
+        } else showLink(url);
       }
     } else if (saved.id) target.onChange?.();
   });
   body.querySelector('[data-open-view-share]')?.addEventListener('click', () => target.openRead?.());
-  const availability = target.emailAvailable ?? (() => request<CollaborationQueue>(collaborationEndpoint).then(queue => queue.emailAvailable));
-  void availability().then(enabled => {
-    form.querySelector<HTMLOptionElement>('option[value="email"]').disabled = !enabled;
-  }).catch(() => {});
+  const emailOption = form.querySelector<HTMLOptionElement>('option[value="email"]');
+  if (emailOption) {
+    const availability = target.emailAvailable ?? (() => request<CollaborationQueue>(collaborationEndpoint).then(queue => queue.emailAvailable));
+    void availability().then(enabled => { emailOption.disabled = !enabled; }).catch(() => {});
+  }
   void reloadCandidates();
   return {reloadCandidates};
 }

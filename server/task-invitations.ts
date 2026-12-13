@@ -9,7 +9,11 @@ import { ApiError, choice, noAccess } from './task-validation.ts';
 import { shareWorkspaceTypes } from './task-shares.ts';
 
 type Actor = { id: string; email: string; demo: boolean };
-export type TaskShareMail = { base: URL; send: (email: string, link: string, kind?: 'task' | 'project' | 'team') => Promise<void> };
+export type TaskShareMail = {
+  base: URL;
+  send: (email: string, link: string, kind?: 'task' | 'project' | 'team') => Promise<void>;
+  sendJoined?: (email: string, link: string, kind: 'task' | 'project' | 'team', title?: string) => Promise<void>;
+};
 export const inviteLifetime = 7 * 86400000;
 export const invalidInvite = () => new ApiError(400, 'ลิงก์เชิญใช้ไม่ได้หรือหมดอายุแล้ว');
 
@@ -21,7 +25,12 @@ export function taskShareMail(): TaskShareMail | null {
       const subject = kind === 'project' ? 'โปรเจกต์' : kind === 'team' ? 'ทีม' : 'งาน';
       return mail.send(email, `คำเชิญเข้าถึง${subject}ใน MeTeam`,
         `คุณได้รับคำเชิญให้เข้าถึง${subject}ใน MeTeam เปิดลิงก์ภายใน 7 วัน แล้วเข้าสู่ระบบด้วยอีเมลที่ได้รับคำเชิญ\n\n${link}`);
-    }
+    },
+    sendJoined(email, link, kind, title) {
+      const scope = kind === 'project' ? 'โปรเจกต์' : kind === 'team' ? 'ทีม' : 'งาน';
+      return mail.send(email, `ยืนยันการเข้าร่วม${scope}ใน MeTeam`,
+        `คุณเข้าร่วม${scope}${title ? ` “${title}”` : ''} ใน MeTeam แล้ว\n\n${link}`);
+    },
   };
 }
 

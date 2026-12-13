@@ -52,12 +52,13 @@ test('team invitation search respects membership, matches exact emails and serve
   const address = server.address();
   assert.ok(address && typeof address === 'object');
   const base = `http://127.0.0.1:${address.port}`;
-  function search(q:string, {actor = 'member', workspace = 'team', recipient}: {actor?:string; workspace?:string; recipient?:string} = {}) {
+  const cookie = (actor:string) => tokens.has(actor) ? {Cookie:`meteam_session=${tokens.get(actor)}`} : {};
+  function search(q:string, {actor = 'member', workspace = 'team', recipient, project}: {actor?:string; workspace?:string; recipient?:string; project?:string} = {}) {
     const url = new URL(`/api/workspaces/${workspace}/invite-recipients`,base);
     if (recipient) url.pathname += `/${recipient}/image`;
     url.searchParams.set('q',q);
-    const token = tokens.get(actor);
-    return fetch(url,{headers:token ? {Cookie:`meteam_session=${token}`} : {},redirect:'manual'});
+    if (project) url.searchParams.set('projectId',project);
+    return fetch(url,{headers:cookie(actor),redirect:'manual'});
   }
 
   assert.equal((await search('al',{actor:'anonymous'})).status,401);
@@ -93,4 +94,33 @@ test('team invitation search respects membership, matches exact emails and serve
   hideDuringRead = true;
   assert.equal((await search('al',{recipient:'private'})).status,404);
   assert.equal(await rows(store,'collaboration_invitations').countDocuments(),0);
+  await rows(store,'projects').insertOne({_id:'project',name:'Project',workspaceId:'team',creatorId:'member',memberIds:['member']});
+  const invitations = rows(store,'collaboration_invitations');
+  const invite = {scopeType:'project',scopeId:'project',projectId:'project',parentId:null,workspaceId:'team',role:'helper',
+    inviterId:'member',status:'pending_acceptance',createdAt:new Date().toISOString(),expiresAt:Date.now()+60000,audit:[]};
+  await invitations.insertMany([
+    {...invite,_id:'pending-photo',recipientId:'public',recipientEmail:'public@example.test'},
+    {...invite,_id:'accepted-photo',recipientId:'hidden',recipientEmail:'hidden@example.test',status:'accepted'},
+  ]);
+  const scoped = await (await search('al',{project:'project'})).json();
+  assert.deepEqual(scoped.recipients.map(person=>person.id),['private','public']);
+  assert.equal((await search('al',{project:'project',recipient:'hidden'})).status,404);
+  assert.equal((await search('al',{project:'different'})).status,404);
+
+  const pending = '/api/projects/project/pending-invitations';
+  const pendingPhoto = `${pending}/pending-photo/image`;
+  assert.equal((await fetch(base+pendingPhoto,{headers:cookie('outsider')})).status,404);
+  const photo = await fetch(base+pendingPhoto,{headers:cookie('member'),redirect:'manual'});
+  assert.equal(photo.status,200);
+  assert.equal(photo.headers.get('cache-control'),'private, no-store');
+  assert.equal(await photo.text(),bytes.toString());
+  const before = await (await fetch(base+pending,{headers:cookie('member')})).json();
+  assert.equal(before[0].hasPhoto,true);
+  assert.equal(before[0].canCancel,true);
+  await rows(store,'users').updateOne({_id:'public'},{$set:{'profileDisplay.showPhoto':false}});
+  assert.equal((await fetch(base+pendingPhoto,{headers:cookie('member')})).status,404);
+  const cancel = await fetch(base+'/api/collaboration/invitations/pending-photo',{method:'PATCH',
+    headers:{...cookie('member'),'Content-Type':'application/json'},body:JSON.stringify({action:'cancel',expectedStatus:'pending_acceptance'})});
+  assert.equal(cancel.status,200);
+  assert.deepEqual(await (await fetch(base+pending,{headers:cookie('member')})).json(),[]);
 });

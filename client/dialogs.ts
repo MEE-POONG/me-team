@@ -565,9 +565,9 @@ function panel(type, returned?: BillingReturn, projectWorkspaceId?: string) {
   }
   if (type === 'project-plan') {
     const project = findWorkspaceProject(ui.projectId);
-    if (!project?.canManage) return;
+    if (!project || !project.canManage && !project.canShare) return;
     const owner = context.workspace()?.role === 'owner';
-    return content('ตั้งค่าโปรเจกต์', `<form data-form="project-plan" data-id="${esc(project.id)}" data-workspace-id="${esc(project.workspaceId)}">
+    const editableSettings = project.canManage ? `<form data-form="project-plan" data-id="${esc(project.id)}" data-workspace-id="${esc(project.workspaceId)}">
       <p class="form-help" data-project-draft-status role="status"></p>
       ${input('ชื่อโปรเจกต์','name',`required maxlength="100" autocomplete="off" autofocus value="${esc(project.name)}"`)}${projectDetailsFields(project)}
       <div class="billing-account project-detail-conflict" data-project-conflict hidden>
@@ -577,8 +577,10 @@ function panel(type, returned?: BillingReturn, projectWorkspaceId?: string) {
       ${projectColorFields(project.color)}<p class="form-help plan-note">ขั้นตอนสำหรับงานใหม่ในโปรเจกต์นี้</p>${planFields(project.workflow, project.requiresTest)}${owner ? imageEditor('ภาพปกโปรเจกต์', entityImageSrc('projects', project.id, project.imageUrl)) : ''}
       <div data-project-cover-note hidden><p class="form-help" role="status">เลือกไฟล์รูปปกใหม่ก่อนบันทึกร่าง</p>
         <button type="button" class="secondary" data-skip-project-cover>ใช้เฉพาะร่างข้อมูล</button></div>
-      <button type="button" class="text-btn" data-discard-project-draft hidden>ล้างฉบับร่าง</button>${footer('บันทึกโปรเจกต์')}</form>
-      <div class="dialog-actions">${owner && !user.demo && projectMoveDestinations(context.workspace(), context.state().workspaces).length ? `<button type="button" class="secondary" data-panel="project-move">${icon('arrow-right', 16)}ย้ายโปรเจกต์</button>` : ''}
+      <button type="button" class="text-btn" data-discard-project-draft hidden>ล้างฉบับร่าง</button>${footer('บันทึกโปรเจกต์')}</form>` : '';
+    return content('ตั้งค่าโปรเจกต์', `${editableSettings}
+      <div class="dialog-actions">${project.canShare ? `<button type="button" class="secondary" data-project-read-share="${esc(project.id)}">${icon('share-2', 16)}แชร์ให้อ่าน</button>` : ''}
+      ${owner && !user.demo && projectMoveDestinations(context.workspace(), context.state().workspaces).length ? `<button type="button" class="secondary" data-panel="project-move">${icon('arrow-right', 16)}ย้ายโปรเจกต์</button>` : ''}
       ${owner ? `<button type="button" class="text-btn danger" data-panel="project-delete">${icon('trash-2', 16)}ลบโปรเจกต์</button>` : ''}</div>`);
   }
   if (type === 'project-move') {
@@ -606,7 +608,10 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
   }
   const targetProject = type === 'project-delete' ? findOwnedProject(itemId ?? context.ui.projectId) : null;
   if (type === 'project-delete' && !targetProject) return;
-  if (type === 'project-plan' && !findWorkspaceProject(context.ui.projectId)?.canManage) return;
+  if (type === 'project-plan') {
+    const project = findWorkspaceProject(context.ui.projectId);
+    if (!project || !project.canManage && !project.canShare) return;
+  }
   const task = ['task-folder-move', 'task-project-move', 'task-delete', 'task-board-card-move'].includes(type) ? context.state().tasks.find(item => item.id === itemId) : null;
   const folder = type === 'task-folder-manage' ? context.state().taskFolders?.find(item => item.id === itemId) : null;
   const boardParent = columnAction || type === 'task-board-card-move' ? context.boardTask() : null;
@@ -1098,6 +1103,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
         return;
       }
       if ('close' in d) { el.close(); return; }
+      if (d.projectReadShare) { context.openProjectReadShare(d.projectReadShare); return; }
       if ('creationQuotaRetry' in d) { void refreshProjectCreationQuota(b.form); return; }
       if ('reloadProjectDetails' in d) { void loadCurrentProjectDetails(b.form); return; }
       if ('skipProjectCover' in d) {

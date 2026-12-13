@@ -7,6 +7,8 @@ import next from 'next';
 import { openMongo } from './server/mongo.ts';
 import { deliveryOrigin } from './server/image-resource.ts';
 import { makeApiHandler, redirectSignedInHome } from './server/main.ts';
+import { processCollaborationMail } from './server/collaboration-invitations.ts';
+import { taskShareMail } from './server/task-invitations.ts';
 import { sessionToken } from './server/accounts.ts';
 import { isMcpPath } from './server/mcp.ts';
 import { publicProjectPage } from './shared/project-publication.ts';
@@ -54,6 +56,15 @@ const server = createServer((req,res) => {
 });
 server.on('upgrade', app.getUpgradeHandler());
 server.listen(port, hostname, () => console.log(`MeTeam (Next.js) http://${hostname}:${port}`));
-function stop() { server.close(async () => { await store.client.close(); await app.close(); }); }
+let processingMail = false;
+const mailTimer = setInterval(async () => {
+  if (processingMail) return;
+  processingMail = true;
+  try { await processCollaborationMail(store,taskShareMail); }
+  catch { console.error('MeTeam collaboration mail check failed'); }
+  finally { processingMail = false; }
+},15000);
+mailTimer.unref();
+function stop() { clearInterval(mailTimer); server.close(async () => { await store.client.close(); await app.close(); }); }
 process.once('SIGTERM',stop);
 process.once('SIGINT',stop);

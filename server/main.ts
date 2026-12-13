@@ -48,8 +48,8 @@ import { createProjectMcpConnection, listProjectMcpConnections, revokeProjectMcp
 import { acceptProjectInvite, findProjectInviteRecipients, inviteToProject, listAccountProjectInvites, listProjectShares, revokeProjectShare } from './project-invitations.ts';
 import { acceptTaskInvite, findTaskInviteRecipients, inviteToTask, listAccountTaskInvites, listTaskShares, redeemTaskInviteCode, revokeTaskInviteCode, revokeTaskShare, taskShareMail, updateTaskShare } from './task-invitations.ts';
 import { findTeamInviteRecipients, teamInviteRecipientImagePath, teamInviteRecipientsPath } from './team-invitation-search.ts';
-import { createCollaborationInvitation, editProjectGuest, listCollaborationInvitations, listProjectGuests, listProjectInvitationCandidates, updateCollaborationInvitation } from './collaboration-invitations.ts';
-import { readCollaborationId } from '../shared/collaboration.ts';
+import { createCollaborationInvitation, createProjectJoinCode, editProjectGuest, listCollaborationInvitations, listPendingProjectInvitations, listProjectGuests, listProjectInvitationCandidates, listProjectPeopleRoster, previewProjectJoinCode, redeemProjectJoinCode, updateCollaborationInvitation } from './collaboration-invitations.ts';
+import { pendingProjectInvitationImagePath, readCollaborationId } from '../shared/collaboration.ts';
 
 const taskSharePath = /^\/api\/tasks\/([\w-]+)\/shares(?:\/([\w-]+))?$/;
 const projectSharePath = /^\/api\/projects\/([\w-]+)\/shares(?:\/([\w-]+))?$/;
@@ -190,6 +190,13 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
   const projectMembers = /^\/api\/projects\/([\w-]+)\/members$/.exec(path);
   if (projectMembers && method === 'PATCH') return editProjectMember(store, user.id, projectMembers[1], body);
   const projectGuests = /^\/api\/projects\/([\w-]+)\/guests$/.exec(path);
+  const projectJoinCode = /^\/api\/projects\/([\w-]+)\/join-code$/.exec(path);
+  if (projectJoinCode && method === 'POST') return createProjectJoinCode(store,user,projectJoinCode[1],body);
+  if (method === 'POST' && path === '/api/project-join-code/preview') return previewProjectJoinCode(store,user,body.token);
+  const pendingProjectInvitations = /^\/api\/projects\/([\w-]+)\/pending-invitations$/.exec(path);
+  if (pendingProjectInvitations && method === 'GET' && !user.demo) return listPendingProjectInvitations(store,user,pendingProjectInvitations[1]);
+  const projectPeopleRoster = /^\/api\/projects\/([\w-]+)\/people-roster$/.exec(path);
+  if (projectPeopleRoster && method === 'GET' && !user.demo) return listProjectPeopleRoster(store,user.id,projectPeopleRoster[1]);
   const projectInvitationCandidates = /^\/api\/projects\/([\w-]+)\/invitation-candidates$/.exec(path);
   if (projectInvitationCandidates && method === 'GET' && !user.demo) {
     return listProjectInvitationCandidates(store,user.id,projectInvitationCandidates[1],url.searchParams.get('includeIdentity') === '1');
@@ -210,10 +217,6 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
   if (method === 'PATCH' && project) {
     await editProject(store, user.id, project[1], body);
     return { ok: true };
-  }
-  if (method === 'POST' && path === '/api/join') {
-    const code = typeof body.token === 'string' ? body.token.trim() : '';
-    return /^MT-/i.test(code) && code.length === 35 ? redeemTaskInviteCode(store, user, code.toUpperCase()) : joinGroup(store, user, body);
   }
   const group = /^\/api\/workspaces\/([\w-]+)\/(invites|remove-member|leave)$/.exec(path);
   if (method === 'POST' && group) {
@@ -246,7 +249,10 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
       : findTaskInviteRecipients(store, user, id, query);
   }
   const teamInviteRecipients = method === 'GET' && teamInviteRecipientsPath.exec(path);
-  if (teamInviteRecipients) return findTeamInviteRecipients(store,user,teamInviteRecipients[1],url.searchParams.get('q'));
+  if (teamInviteRecipients) {
+    const projectId = url.searchParams.get('projectId');
+    return findTeamInviteRecipients(store,user,teamInviteRecipients[1],url.searchParams.get('q'),projectId !== null ? idField(projectId) : undefined);
+  }
   const inviteCode = /^\/api\/tasks\/([\w-]+)\/invite-codes\/([\w-]+)$/.exec(path);
   if (method === 'DELETE' && inviteCode) return revokeTaskInviteCode(store, user, inviteCode[1], inviteCode[2]);
   const share = taskSharePath.exec(path);
@@ -404,6 +410,7 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       if (method === 'GET' && inviteRecipientPath.test(path)) throttle(req, '/api/tasks/invite-recipients', 150);
       if (method === 'GET' && teamInviteRecipientsPath.test(path)) throttle(req, '/api/workspaces/invite-recipients', 150);
       if (method === 'GET' && teamInviteRecipientImagePath.test(path)) throttle(req, '/api/workspaces/invite-recipients/image', 600);
+      if (method === 'GET' && pendingProjectInvitationImagePath.test(path)) throttle(req, '/api/projects/pending-invitations/image', 600);
       if (method === 'POST' && ['/api/login', '/api/demo', '/api/register', '/api/password/forgot', '/api/password/reset',
         '/api/email/verify', '/api/email/resend', '/api/profile/password', '/api/profile/recovery-codes', '/api/join', '/api/task-shares/accept', '/api/project-shares/accept', googleSetupPath].includes(path)) throttle(req, path);
       if (method === 'GET' && path === '/api/auth/options') return json(res, 200, googleAuthOptions(req));
@@ -454,6 +461,26 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       if (method === 'POST' && path === collaborationInvitationsPath) {
         throttle(req,collaborationInvitationsPath);
         return json(res,200,await createCollaborationInvitation(store,req,body,getShareMail));
+      }
+      if (method === 'POST' && path === '/api/project-join-code/accept') {
+        throttle(req,path);
+        return json(res,200,await redeemProjectJoinCode(store,req,body.token,getShareMail));
+      }
+      if (method === 'POST' && /^\/api\/projects\/[\w-]+\/join-code$/.test(path)) throttle(req,'/api/projects/join-code');
+      if (method === 'POST' && path === '/api/project-join-code/preview') throttle(req,path);
+      if (method === 'POST' && path === '/api/join') {
+        const code = typeof body.token === 'string' ? body.token.trim() : '';
+        const isTaskCode = /^MT-/i.test(code) && code.length === 35;
+        const {result,email} = await atomic(store,async tx => {
+          const user = await currentUser(tx,req);
+          if (!user) throw new ApiError(401,'กรุณาเข้าสู่ระบบ');
+          if (isTaskCode) return {result:await redeemTaskInviteCode(tx,user,code.toUpperCase())};
+          return {result:await joinGroup(tx,user,body),email:user.emailVerified ? user.email : undefined};
+        });
+        const mail = email && getShareMail();
+        if (mail?.sendJoined) await mail.sendJoined(email,new URL('/workspace',mail.base).href,'team')
+          .catch(()=>console.error('MeTeam team join confirmation delivery failed'));
+        return json(res,200,result);
       }
       const collaborationInvite = method === 'PATCH' ? collaborationInvitationPath.exec(path) : null;
       if (collaborationInvite) {

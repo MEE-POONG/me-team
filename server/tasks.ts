@@ -25,7 +25,7 @@ import { attachmentPath, type Attachment } from '../shared/attachments.ts';
 import { canCreateWorkspaceProject } from '../shared/workspace-permissions.ts';
 import { canCreateProjectTask, collaborationTaskGrant, hasCollaborationProjectGrant, taskCollaborationPermissions } from './collaboration-access.ts';
 import { checkProjectRoleExpectation, closeCollaborationGrants, queueCollaborationForMember, readProjectCollaborationClosure, withdrawProjectGrants, type CollaborationInvitation } from './collaboration-invitations.ts';
-import { projectRoleChangedCode, type ProjectWithdrawalReview } from '../shared/collaboration.ts';
+import { projectOwnerLeaveMessage, projectRoleChangedCode, type ProjectWithdrawalReview } from '../shared/collaboration.ts';
 import { checkedProjectDetailChanges, checkProjectWorkspace, projectDetails, projectSettingsChanged } from './project-details.ts';
 import { projectDeleteReviewChangedCode, type ProjectDeleteReview } from '../shared/project-details.ts';
 import { checklistChangedCode, type ChecklistHistoryChange, type ChecklistItem } from '../shared/task-checklist.ts';
@@ -369,6 +369,7 @@ export async function deleteProject(s:Store, actorId:string, id:string, confirma
   await recordProjectAudit(s,{projectId,workspaceId:project.workspaceId,actorId,entity:'project',entityId:projectId,
     action:'delete',title:project.name,before:{deleted:false},after:{deleted:true}});
   await rows(s,'project_shares').deleteMany({projectId},opt(s));
+  await rows(s,'project_join_codes').deleteMany({projectId},opt(s));
   await rows(s,'project_notifications').deleteMany({projectId},opt(s));
   await rows(s,'publication_receipts').deleteMany({projectId},opt(s));
   const tasks = rows(s,'tasks');
@@ -407,11 +408,18 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
   if (!project) throw noAccess();
   const role = await workspaceRole(s,actorId,project.workspaceId,true);
   const {canManage,canManageManagers} = projectManagementAccess(project,actorId,role);
-  if (!canManage) throw new ApiError(403,'คุณไม่มีสิทธิ์จัดการสมาชิกโปรเจกต์นี้');
-  const userId = idField(input.userId);
-  const action = choice(input.action,['add','remove','appoint-manager','remove-manager','set-role'] as const);
+  const leaving = input.action === 'leave';
+  if (!leaving && !canManage) throw new ApiError(403,'คุณไม่มีสิทธิ์จัดการสมาชิกโปรเจกต์นี้');
+  const action = choice(input.action,['add','remove','appoint-manager','remove-manager','set-role','leave'] as const);
+  const userId = leaving ? actorId : idField(input.userId);
   const memberIds:string[] = project.memberIds ?? [];
   const managerIds:string[] = project.managerIds ?? [];
+  if (leaving) {
+    if (input.userId !== undefined && input.userId !== actorId) throw new ApiError(403,'ถอนตัวได้เฉพาะบัญชีของตนเอง');
+    checkProjectWorkspace(project.workspaceId,input.expectedWorkspaceId);
+    if (role === 'owner') throw new ApiError(403,projectOwnerLeaveMessage);
+    if (!memberIds.includes(actorId)) return {ok:true};
+  }
   const previousRole = managerIds.includes(userId) ? 'manager' : project.assigneeIds?.includes(userId) ? 'responsible' : memberIds.includes(userId) ? 'member' : null;
   const trackRole = (next:string | null) => previousRole === next ? undefined : recordProjectAudit(s,{
     projectId,workspaceId:project.workspaceId,actorId,entity:'membership',entityId:userId,action:'role',title:project.name,
@@ -419,11 +427,11 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
   });
   const appoint = action === 'appoint-manager';
   const isPrivilegedTarget = userId === project.creatorId || managerIds.includes(userId);
-  if (!canManageManagers && (appoint || action === 'remove-manager' || isPrivilegedTarget)) {
+  if (!leaving && !canManageManagers && (appoint || action === 'remove-manager' || isPrivilegedTarget)) {
     throw new ApiError(403,'เฉพาะเจ้าของพื้นที่หรือผู้สร้างโปรเจกต์ที่เปลี่ยนสมาชิกที่มีสิทธิ์จัดการได้');
   }
   if (appoint && userId === project.creatorId) throw new ApiError(400,'ผู้สร้างโปรเจกต์มีสิทธิ์จัดการโปรเจกต์อยู่แล้ว');
-  const targetRole = await memberRole(s,userId,project.workspaceId);
+  const targetRole = leaving ? role : await memberRole(s,userId,project.workspaceId);
   if (!targetRole) {
     if (action === 'set-role' || action === 'remove') checkProjectRoleExpectation(input.expectedRole,null);
     throw new ApiError(400,'เลือกผู้ใช้จากสมาชิกในพื้นที่นี้');

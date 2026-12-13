@@ -417,6 +417,7 @@ h1,h2,h3,h4,p{margin:0}
 .inbox-tabs button span{min-width:20px;padding:0 5px;border-radius:6px;background:var(--accent-soft);color:var(--accent-strong);font-size:11px}
 .inbox-filters .mt-dropdown-field{width:min(100%,240px)}
 .inbox-group+.inbox-group{margin-top:21px}
+[data-inbox-invitations]:not(:empty){margin-bottom:20px}
 .inbox-group h2{margin:0 0 8px;color:var(--muted);font-size:13px;font-weight:650}
 .inbox-list{margin:0;padding:0;list-style:none}
 .inbox-row{display:flex;align-items:center;gap:5px;padding-inline-end:10px;background:var(--surface)}
@@ -563,8 +564,12 @@ h1,h2,h3,h4,p{margin:0}
 .project-people-tabs{display:flex;flex-wrap:wrap;gap:6px;padding-bottom:10px;margin-bottom:15px;border-bottom:1px solid var(--line)}
 .project-people-tabs button{min-height:40px;padding:6px 11px;border-radius:8px;font-size:13px;font-weight:600;text-align:start}
 .project-people-tabs button:hover,.project-people-tabs button[aria-selected="true"]{background:var(--accent-soft);color:var(--accent-strong)}
+.project-invite-modes{display:flex;flex-wrap:wrap;gap:8px}
+.project-invite-modes button[aria-pressed="true"]{background:var(--accent-soft);color:var(--accent-strong)}
 .project-people-dialog [role="tabpanel"] [hidden],.project-people-dialog [role="tabpanel"][hidden]{display:none}
 .project-person-role{flex:0 0 auto;max-width:min(50%,220px)}
+.project-member-controls{display:grid;justify-items:end;gap:6px;max-width:48%}
+.project-member-controls .project-person-role{max-width:100%}
 .project-person-role select:not([hidden]){max-width:100%;min-height:38px;border:1px solid var(--line);border-radius:7px;background:var(--surface)}
 .project-people-dialog [data-project-guests]{margin-top:8px}
 .project-people-dialog [data-helper-form]{margin:12px 0 18px}

@@ -10,12 +10,12 @@ const recipientName = (match:RecipientSuggestion) => match.name || match.usernam
 const shareTime = new Intl.DateTimeFormat('th-TH', {dateStyle:'medium', timeStyle:'short', timeZone:'Asia/Bangkok'});
 const roleOptions = (role: ShareRole) => `<option value="view"${role === 'view' ? ' selected' : ''}>ดูได้</option><option value="edit"${role === 'edit' ? ' selected' : ''}>แก้ไขได้</option>`;
 
-export type ShareInvite = { kind: 'task' | 'project'; token: string };
+export type ShareInvite = { kind: 'task' | 'project' | 'project-join'; token: string };
 const invitePattern = /^[a-f0-9]{64}$/;
 
 export function readShareInvite(): ShareInvite | null {
   const params = new URLSearchParams(location.hash.slice(1));
-  const kind = params.has('project-invite') ? 'project' : 'task';
+  const kind = params.has('project-join-invite') ? 'project-join' : params.has('project-invite') ? 'project' : 'task';
   const token = params.get(`${kind}-invite`);
   if (token === null) return null;
   history.replaceState(history.state, '', location.pathname + location.search);
@@ -27,7 +27,7 @@ export function restoreGoogleShareInvite(value: string | null): ShareInvite | nu
   if (invitePattern.test(value)) return { kind: 'task', token: value };
   try {
     const invite = JSON.parse(value) as ShareInvite;
-    if (['task', 'project'].includes(invite.kind) && typeof invite.token === 'string') {
+    if (['task', 'project', 'project-join'].includes(invite.kind) && typeof invite.token === 'string') {
       return { kind: invite.kind, token: invitePattern.test(invite.token) ? invite.token : '' };
     }
   } catch { return null; }
@@ -51,7 +51,7 @@ export function openProjectShares(project: Pick<Project, 'id' | 'name'>, notify:
   return openShares({ id: project.id, title: project.name }, notify, 'project', false, { legacyTask }, request);
 }
 
-function openShares(target: { id: string; title: string }, notify: (message: string) => void, kind: ShareInvite['kind'],
+function openShares(target: { id: string; title: string }, notify: (message: string) => void, kind: 'task' | 'project',
   collaboration: boolean, { legacyTask, manageOnly = false, readOnly = false }: { legacyTask?: Pick<Task, 'id' | 'title'>; manageOnly?: boolean; readOnly?: boolean },
   request: typeof api): () => void {
   const dialog = document.createElement('dialog');
