@@ -58,6 +58,7 @@ const indexes:Record<string,IndexDescription[]> = {
     {key:{createdAt:1},expireAfterSeconds:notificationRetentionSeconds}],
   project_notifications:[{key:{userId:1,createdAt:-1}},{key:{projectId:1}},{key:{workspaceId:1}},
     {key:{createdAt:1},expireAfterSeconds:notificationRetentionSeconds}],
+  access_notifications:[{key:{userId:1,createdAt:-1}},{key:{createdAt:1},expireAfterSeconds:notificationRetentionSeconds}],
   comment_images:[{key:{taskId:1}}],
   attachments:[{key:{taskId:1,seq:1}}],
   attachment_chunks:[{key:{taskId:1,fileId:1,index:1},unique:true}],

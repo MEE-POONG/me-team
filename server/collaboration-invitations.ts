@@ -14,7 +14,7 @@ import { currentUser, detachMember, emailAddress, maskedEmail } from './accounts
 import { hasCollaborationProjectGrant, hasCollaborationTaskGrant } from './collaboration-access.ts';
 import { creationRequestHash, readCreationRequest } from './creation-request.ts';
 import { atomic, nextSeq, rows, type Store } from './mongo.ts';
-import { recordTaskActivity } from './notifications.ts';
+import { recordAccessNotification, recordTaskActivity } from './notifications.ts';
 import { updateProjectActivity } from './project-activity.ts';
 import { recordProjectAudit } from './project-audit.ts';
 import { projectManagementAccess } from './project-permissions.ts';
@@ -370,6 +370,9 @@ async function queue(
     audit:[audit(actor.id,'create')],
   };
   await collection.insertOne(invite,opt(store));
+  if (status === 'pending_acceptance') {
+    await recordAccessNotification(store,invite.recipientId,actor.id,{kind:'access-invited',invitationId:invite._id});
+  }
   await recordProjectAudit(store,{projectId:invite.projectId ?? invite.sourceProjectId,workspaceId:invite.workspaceId,
     actorId:actor.id,entity:'sharing',entityId:invite.scopeId,action:'invite',title:invite.title,before:{},after:{status,role}});
   return {id:invite._id,status,...(delivery === 'link' && status === 'pending_acceptance' ? {link:linkFor(invite._id)} : {}),
@@ -783,6 +786,7 @@ export async function editProjectGuest(store:Store, actorId:string, projectId:st
     $push:{audit:audit(actorId,'change-role',invite.role + ' → ' + role)}},opt(store));
   await recordProjectAudit(store,{projectId,workspaceId:invite.workspaceId,actorId,entity:'sharing',entityId:invite.scopeId,
     action:'role',title:invite.title,before:{role:invite.role},after:{role}});
+  await recordAccessNotification(store,invite.recipientId,actorId,{kind:'access-granted',accessProjectId:projectId});
   await updateProjectActivity(store,projectId,true);
   return {ok:true};
 }
@@ -903,7 +907,12 @@ async function changeInvitation(store:Store, actor:Actor, id:string, input:Invit
     $set:changes,$push:{audit:audit(actor.id,action,reason)},
     ...(!openStatuses.includes(status) && status !== 'accepted' ? {$unset:{activeKey:''}} : {}),
   },opt(store));
-  if (result.modifiedCount) await recordCollaborationDecision(store,invite,actor.id,status);
+  if (result.modifiedCount) {
+    await recordCollaborationDecision(store,invite,actor.id,status);
+    if (action === 'approve' || action === 'override') {
+      await recordAccessNotification(store,invite.recipientId,actor.id,{kind:'access-approved',invitationId:id});
+    }
+  }
   return {id,status};
 }
 

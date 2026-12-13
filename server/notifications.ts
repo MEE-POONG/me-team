@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { activityPreference, defaultNotificationPreferences, notificationPreferences, notificationRetentionSeconds } from '../shared/notifications.ts';
-import type { ActivityNotification, NotificationFeed, TaskActivity } from '../shared/notifications.ts';
+import type { AccessNotification, ActivityNotification, NotificationFeed, TaskActivity } from '../shared/notifications.ts';
 import { rows, type Store } from './mongo.ts';
 import { readWorkRoles } from './work-visibility.ts';
 import { dueNotificationId, getReminders, setReminderReads } from './reminders.ts';
@@ -9,6 +9,35 @@ import { projectShareScopes } from './project-share-access.ts';
 import { ApiError } from './task-validation.ts';
 import { collaborationGrantScopes } from './collaboration-access.ts';
 import { visiblePublicationNotifications } from './publication-notifications.ts';
+
+type AccessEvent = Pick<AccessNotification,'kind' | 'invitationId' | 'accessProjectId'>;
+type StoredAccess = AccessEvent & {_id:string; userId:string; createdAt:Date; alreadyRead:boolean};
+
+export async function recordAccessNotification(store:Store, userId:string | undefined, actorId:string, event:AccessEvent) {
+  if (!userId || userId === actorId) return;
+  const options = {session:store.session};
+  if (await rows(store,'reminder_settings').findOne({_id:userId,'activity.access':false},options)) return;
+  await rows(store,'access_notifications').insertOne({
+    _id:randomUUID(),userId,...event,createdAt:new Date(),alreadyRead:false,
+  },options);
+}
+
+async function visibleAccessNotifications(store:Store,userId:string):Promise<AccessNotification[]> {
+  const options = {session:store.session};
+  const entries = await rows(store,'access_notifications').find<StoredAccess>({
+    userId,createdAt:{$gt:new Date(Date.now() - notificationRetentionSeconds * 1000)},
+  },options).toArray();
+  const invitationIds = entries.flatMap(entry=>entry.invitationId ? [entry.invitationId] : []);
+  const visibleInvitations = new Set(invitationIds.length ? await rows(store,'collaboration_invitations').distinct('_id',{
+    _id:{$in:invitationIds},recipientId:userId,
+    $or:[{status:'accepted'},{status:'pending_acceptance',expiresAt:{$gt:Date.now()}}],
+  },options) : []);
+  return entries.filter(entry=>!entry.invitationId || visibleInvitations.has(entry.invitationId))
+    .map(({_id,kind,invitationId,accessProjectId,createdAt,alreadyRead})=>({
+      id:_id,kind,invitationId,accessProjectId,createdAt:createdAt.toISOString(),alreadyRead,
+      title:invitationId ? 'คำเชิญและคำขอ' : 'สิทธิ์ในโปรเจกต์',
+    }));
+}
 
 type StoredActivity = TaskActivity & {
   _id: string; taskId: string; actorId: string; createdAt: Date; alreadyRead: boolean;
@@ -93,13 +122,14 @@ async function notificationSnapshot(store: Store, userId: string) {
   const kinds = (Object.keys(activityPreference) as TaskActivity['kind'][]).filter(kind => preferences[activityPreference[kind]]);
   const activity = await visibleActivity(store, userId, kinds);
   const publication = preferences.publication ? await visiblePublicationNotifications(store,userId) : [];
+  const access = preferences.access ? await visibleAccessNotifications(store,userId) : [];
   const dueItems = due.items.map(item => ({
     id: dueNotificationId(item), taskId: item.taskId, title: item.title, workspaceName: item.workspaceName,
     kind: item.kind, dueDate: item.dueDate, alreadyRead: item.alreadyRead,
   }));
-  const recent = [...activity,...publication].sort((a,b)=>b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+  const recent = [...activity,...publication,...access].sort((a,b)=>b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
   const feed: NotificationFeed = { preferences, items: [...dueItems, ...recent] };
-  return { feed, dueItems: due.items, activity, publication };
+  return { feed, dueItems: due.items, activity, publication, access };
 }
 
 export async function getNotifications(store: Store, userId: string) {
@@ -120,7 +150,7 @@ export async function updateNotifications(store: Store, userId: string, body: Re
     throw new ApiError(400, 'ข้อมูลการแจ้งเตือนไม่ถูกต้อง');
   }
   const alreadyRead = readAll === true || read === true;
-  const { feed, dueItems, activity, publication } = await notificationSnapshot(store, userId);
+  const { feed, dueItems, activity, publication, access } = await notificationSnapshot(store, userId);
   const selected = (item: { id: string; alreadyRead: boolean }) => (readAll === true || item.id === id) && item.alreadyRead !== alreadyRead;
   const markingDue = dueItems.filter(item => selected({ id: dueNotificationId(item), alreadyRead: item.alreadyRead }));
   await setReminderReads(store, userId, markingDue, alreadyRead);
@@ -131,6 +161,10 @@ export async function updateNotifications(store: Store, userId: string, body: Re
   const publicationIds = publication.filter(selected).map(item=>item.id);
   if (publicationIds.length) {
     await rows(store,'project_notifications').updateMany({userId,_id:{$in:publicationIds}},{$set:{alreadyRead}},options);
+  }
+  const accessIds = access.filter(selected).map(item=>item.id);
+  if (accessIds.length) {
+    await rows(store,'access_notifications').updateMany({userId,_id:{$in:accessIds}},{$set:{alreadyRead}},options);
   }
   for (const item of feed.items.filter(selected)) item.alreadyRead = alreadyRead;
   return feed;

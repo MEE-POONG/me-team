@@ -529,6 +529,7 @@ test('sequential projects block start paths, reject cycles and wait for every co
   const create = (title:string,parentId?:string) => owner.call('POST','tasks',{title,workspaceId,projectId,parentId,assigneeIds:[ownerId]},201);
   const {id:a} = await create('A'), {id:b} = await create('B'), {id:c} = await create('C');
   const {id:card} = await create('การ์ดของ B',b);
+  const {id:neighbor} = await create('อีกการ์ดของ B',b);
   const sequence = `projects/${projectId}/sequence`;
   const set = (taskId:string, dependencyIds:string[], expected = 200) =>
     owner.call('PATCH',sequence,{executionMode:'sequential',taskId,dependencyIds},expected);
@@ -546,15 +547,20 @@ test('sequential projects block start paths, reject cycles and wait for every co
   await Promise.all([setStatus(b,'doing',409),setStatus(c,'doing',409)]);
   await place('doing','todo',409);
   assert.equal((await get(card)).status,'todo');
+  await owner.call('PATCH',`tasks/${b}/board`,{
+    action:'place',taskId:card,anchorId:neighbor,after:true,columnId:'todo',sourceColumnId:'todo',
+  });
+  assert.equal((await get(card)).boardPlacement.rank,(await get(neighbor)).boardPlacement.rank + 1);
+  assert.equal((await get(card)).status,'todo');
+  assert.deepEqual((await get(b)).waitingFor,[{id:a,title:'A'}]);
 
-  await set(b,[]);
-  await Promise.all([setStatus(a,'doing'),place('doing','todo')]);
-  assert.equal((await get(a)).status,'doing');
+  await setStatus(a,'doing');
+  await setStatus(a,'done');
+  await place('doing','todo');
   assert.equal((await get(card)).status,'doing');
   await setStatus(b,'doing');
   assert.equal((await get(b)).status,'doing');
   await setStatus(c,'doing',409);
-  await setStatus(a,'done');
   assert.deepEqual((await get(c)).waitingFor,[{id:b,title:'B'}]);
   await place('done','doing');
   assert.equal((await get(card)).status,'done');
@@ -1976,6 +1982,7 @@ test('workspace team invitation requests are private until owner approval and se
   assert.ok(ownerReview.actions.includes('approve') && ownerReview.actions.includes('deny'));
   assert.ok(!(await queue(manager,requested.id)).review.some(entry=>entry.id===requested.id));
   assert.ok(!(await queue(approved,requested.id)).received.some(entry=>entry.id===requested.id));
+  assert.ok(!(await approved.call('GET','notifications')).items.some(item=>item.invitationId===requested.id));
   await act(manager,requested.id,'approve',404);
   await act(manager,forDenial.id,'approve',403);
   await act(manager,forDenial.id,'deny',403);
@@ -2012,6 +2019,13 @@ test('workspace team invitation requests are private until owner approval and se
     {[expectedAccountHeader]:ownerId});
   const approvals = await Promise.all([approve(),approve()]);
   assert.deepEqual(approvals.map(response=>response.status).sort(),[200,409]);
+  const approvedNotices = (await approved.call('GET','notifications')).items.filter(item=>item.invitationId===requested.id);
+  assert.equal(approvedNotices.length,1);
+  assert.equal(approvedNotices[0].kind,'access-approved');
+  assert.equal(approvedNotices[0].alreadyRead,false);
+  assert.ok(!(await member.call('GET','notifications')).items.some(item=>item.invitationId===requested.id));
+  await approved.call('PATCH','notifications',{id:approvedNotices[0].id,read:true});
+  assert.equal((await approved.call('GET','notifications')).items.find(item=>item.id===approvedNotices[0].id).alreadyRead,true);
   assert.deepEqual(messages,[`<${approvedEmail}>`]);
   const approvedRow = await invitationRows.findOne({_id:requested.id});
   assert.equal(approvedRow.approvedBy,ownerId);
@@ -2024,6 +2038,7 @@ test('workspace team invitation requests are private until owner approval and se
 
   const legacyInvite = await owner.call('POST',invites,{...template,identifier:legacyEmail,delivery:'account'});
   assert.equal(legacyInvite.status,'pending_acceptance');
+  assert.ok((await legacy.call('GET','notifications')).items.some(item=>item.invitationId===legacyInvite.id && item.kind==='access-invited'));
   await invitationRows.updateOne({_id:legacyInvite.id},{$set:{inviterId:managerId,approvedBy:managerId}});
   assert.ok((await queue(legacy,legacyInvite.id)).received.some(entry=>entry.id===legacyInvite.id && !entry.requiresOwnerApproval));
   assert.equal((await legacy.call('PATCH',`${invites}/${legacyInvite.id}`,{action:'accept'})).status,'accepted');
@@ -5238,7 +5253,7 @@ test('the notification inbox tracks task activity, read state, and preferences p
   assert.deepEqual([reply.kind,reply.commentId],['reply',responseId]);
   assert.ok(!(await inbox()).items.some(item => item.commentId === responseId));
   await update({preference:'comments',enabled:false});
-  assert.deepEqual((await inbox()).preferences,{due:true,assignments:true,comments:false,changes:true,publication:true});
+  assert.deepEqual((await inbox()).preferences,{due:true,assignments:true,comments:false,changes:true,publication:true,access:true});
   const muted = await owner.call('POST',path+'/comments',{body:'ระหว่างปิดการแจ้งเตือน'},201);
   await update({preference:'comments',enabled:true});
   assert.ok(!(await inbox()).items.some(item => item.commentId === muted.id));

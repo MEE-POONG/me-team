@@ -20,7 +20,7 @@ import { canReadWork, readWorkRoles, restrictChecklistHistory, workPolicies, typ
 import { recordProjectAudit, recordWorkAudit, restrictWorkAudit } from './project-audit.ts';
 import type { AuditValues } from '../shared/project-audit.ts';
 import { workContributionChangedCode, workContributionRevision, type WorkContribution, type WorkContributionChange } from '../shared/work-access.ts';
-import { recordTaskActivity } from './notifications.ts';
+import { recordAccessNotification, recordTaskActivity } from './notifications.ts';
 import { attachmentPath, type Attachment } from '../shared/attachments.ts';
 import { canCreateWorkspaceProject } from '../shared/workspace-permissions.ts';
 import { canCreateProjectTask, collaborationTaskGrant, hasCollaborationProjectGrant, taskCollaborationPermissions } from './collaboration-access.ts';
@@ -413,6 +413,12 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
   const memberIds:string[] = project.memberIds ?? [];
   const managerIds:string[] = project.managerIds ?? [];
   const previousRole = managerIds.includes(userId) ? 'manager' : project.assigneeIds?.includes(userId) ? 'responsible' : memberIds.includes(userId) ? 'member' : null;
+  const roleOrder = ['member','responsible','manager'];
+  const notifyPromotion = async (next:string) => {
+    if (roleOrder.indexOf(next) > roleOrder.indexOf(previousRole ?? '')) {
+      await recordAccessNotification(s,userId,actorId,{kind:'access-granted',accessProjectId:projectId});
+    }
+  };
   const trackRole = (next:string | null) => previousRole === next ? undefined : recordProjectAudit(s,{
     projectId,workspaceId:project.workspaceId,actorId,entity:'membership',entityId:userId,action:'role',title:project.name,
     before:{role:previousRole},after:{role:next},
@@ -446,6 +452,7 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
     if (nextRole === 'responsible') nextAssignees.push(userId);
     await projects.updateOne({_id:projectId},{$set:{managerIds:nextManagers,assigneeIds:nextAssignees}},opt(s));
     await trackRole(nextRole);
+    await notifyPromotion(nextRole);
     await updateProjectActivity(s,projectId,true);
     return {ok:true};
   }
@@ -470,6 +477,7 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
     }},opt(s));
     if (change.modifiedCount) {
       await trackRole(appoint ? 'manager' : 'member');
+      await notifyPromotion(appoint ? 'manager' : 'member');
       await updateProjectActivity(s,projectId);
     }
     return {ok:true};

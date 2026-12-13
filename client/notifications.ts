@@ -13,6 +13,7 @@ export const notificationCategories = {
   comments: { label: 'ความคิดเห็นและการตอบกลับ', help: 'ความคิดเห็นในงานของคุณ การตอบกลับ และเมื่อมีคนแท็กคุณ' },
   changes: { label: 'การเปลี่ยนแปลงงาน', help: 'การเปลี่ยนสถานะและกำหนดส่งในงานที่คุณสร้างหรือรับผิดชอบ' },
   publication: { label: 'เผยแพร่โปรเจกต์', help: 'คำขอเผยแพร่หน้าสาธารณะและผลการพิจารณา' },
+  access: { label: 'สิทธิ์และคำเชิญ', help: 'คำเชิญใหม่ ผลอนุมัติ และสิทธิ์โปรเจกต์ที่เพิ่มให้คุณ' },
 } satisfies Record<NotificationPreference, { label: string; help: string }>;
 
 export type InboxFilters = {
@@ -22,6 +23,7 @@ export type InboxFilters = {
 export const initialInboxFilters: InboxFilters = { unreadOnly: false, category: 'all', limit: batchSize };
 
 function categoryFor(item: InboxNotification) {
+  if (item.kind === 'access-invited' || item.kind === 'access-approved' || item.kind === 'access-granted') return 'access';
   if ('projectId' in item) return 'publication';
   return 'createdAt' in item ? activityPreference[item.kind] : 'due';
 }
@@ -31,6 +33,9 @@ function itemLabel(item: InboxNotification): [string, string] {
     case 'upcoming': return ['ใกล้ครบกำหนด', 'calendar-days'];
     case 'overdue': return ['เลยกำหนดส่ง', 'alarm-clock'];
     case 'assigned': return ['มอบหมายงานให้คุณ', 'user-round-plus'];
+    case 'access-invited': return ['มีคำเชิญใหม่สำหรับคุณ', 'user-round-plus'];
+    case 'access-approved': return ['คำเชิญสำหรับคุณได้รับอนุมัติแล้ว', 'circle-check'];
+    case 'access-granted': return ['เพิ่มสิทธิ์ให้คุณแล้ว', 'user-round-plus'];
     case 'comment': return ['แสดงความคิดเห็น', 'message-square'];
     case 'reply': return ['ตอบกลับความคิดเห็นของคุณ', 'message-circle'];
     case 'mention': return ['แท็กคุณในความคิดเห็น', 'at-sign'];
@@ -98,7 +103,7 @@ export function notificationsPage(filters: InboxFilters, unread: number, items: 
     ...notificationPreferences.map(key => `<option value="${key}"${filters.category === key ? ' selected' : ''}>${notificationCategories[key].label}</option>`),
   ];
   return `<div class="inbox-page">
-    <div class="heading basic inbox-heading"><div><h1>การแจ้งเตือน</h1><p>กำหนดส่ง กิจกรรมของงาน และการเผยแพร่โปรเจกต์</p></div>
+    <div class="heading basic inbox-heading"><div><h1>การแจ้งเตือน</h1><p>กำหนดส่ง กิจกรรมของงาน สิทธิ์ และการเผยแพร่โปรเจกต์</p></div>
       <div class="heading-actions">
         <button type="button" class="secondary" data-action="read-all"${unread ? '' : ' disabled'}>${icon('check-check', 17)}อ่านทั้งหมด</button>
         <button type="button" class="secondary" data-action="settings" aria-haspopup="dialog">${icon('settings', 17)}ตั้งค่า</button>
