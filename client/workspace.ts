@@ -2243,6 +2243,18 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
           const focus = item ? app.querySelector<HTMLElement>(`[${d.notificationOpen ? 'data-notification-open' : 'data-notification-toggle'}="${CSS.escape(item.id)}"]`) : null;
           (focus ?? app.querySelector<HTMLElement>('.inbox-tabs [aria-pressed="true"]'))?.focus({ preventScroll: true });
           if (d.notificationOpen) {
+            if (current?.kind === 'access-invited' || current?.kind === 'access-approved' || current?.kind === 'access-granted') {
+              if (current.invitationId) {
+                location.assign(`${workspaceRoutePath('shared')}?${collaborationQuery}=${encodeURIComponent(current.invitationId)}`);
+              } else {
+                const selected = state.projects.find(project=>project.id === current.accessProjectId);
+                if (selected) {
+                  ui.workspaceId = selected.workspaceId;
+                  await navigate('project',selected.id);
+                } else notify('รายการนี้ไม่พร้อมใช้งานแล้ว');
+              }
+              return;
+            }
             if (current && 'projectId' in current) {
               const selected = state.projects.find(project=>project.id === current.projectId);
               const role = selected && publicationRole(state,selected);

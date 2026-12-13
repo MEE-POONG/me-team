@@ -16,6 +16,7 @@ export const notificationCategories = {
   comments: { label: 'ความคิดเห็นและการตอบกลับ', help: 'ความคิดเห็นในงานของคุณ การตอบกลับ และเมื่อมีคนแท็กคุณ' },
   changes: { label: 'การเปลี่ยนแปลงงาน', help: 'การเปลี่ยนสถานะและกำหนดส่งในงานที่คุณสร้างหรือรับผิดชอบ' },
   publication: { label: 'เผยแพร่โปรเจกต์', help: 'คำขอเผยแพร่หน้าสาธารณะและผลการพิจารณา' },
+  access: { label: 'สิทธิ์และคำเชิญ', help: 'คำเชิญใหม่ ผลอนุมัติ และสิทธิ์โปรเจกต์ที่เพิ่มให้คุณ' },
 } satisfies Record<NotificationPreference, { label: string; help: string }>;
 
 export type InboxFilters = {
@@ -25,6 +26,7 @@ export type InboxFilters = {
 export const initialInboxFilters: InboxFilters = { unreadOnly: false, category: 'all', limit: batchSize };
 
 function categoryFor(item: InboxNotification) {
+  if (item.kind === 'access-invited' || item.kind === 'access-approved' || item.kind === 'access-granted') return 'access';
   if ('projectId' in item) return 'publication';
   return 'createdAt' in item ? activityPreference[item.kind] : 'due';
 }
@@ -34,6 +36,9 @@ function itemLabel(item: InboxNotification): [string, string] {
     case 'upcoming': return ['ใกล้ครบกำหนด', 'calendar-days'];
     case 'overdue': return ['เลยกำหนดส่ง', 'alarm-clock'];
     case 'assigned': return ['มอบหมายงานให้คุณ', 'user-round-plus'];
+    case 'access-invited': return ['มีคำเชิญใหม่สำหรับคุณ', 'user-round-plus'];
+    case 'access-approved': return ['คำเชิญสำหรับคุณได้รับอนุมัติแล้ว', 'circle-check'];
+    case 'access-granted': return ['เพิ่มสิทธิ์ให้คุณแล้ว', 'user-round-plus'];
     case 'comment': return ['แสดงความคิดเห็น', 'message-square'];
     case 'reply': return ['ตอบกลับความคิดเห็นของคุณ', 'message-circle'];
     case 'mention': return ['แท็กคุณในความคิดเห็น', 'at-sign'];
@@ -98,7 +103,7 @@ export function notificationItems(feed: NotificationFeed, filters: InboxFilters)
 export function projectInvitationNotifications(invites: CollaborationEntry[]) {
   if (!invites.length) return '';
   return `<section class="inbox-group"><h2>คำเชิญโปรเจกต์ที่รอตอบรับ</h2><ul class="utility-list inbox-list">${invites.map(invite => {
-    const href = workspaceRoutePath('shared') + '?' + new URLSearchParams({[collaborationQuery]:invite.id});
+    const href = workspaceRoutePath('shared') + '?' + new URLSearchParams({ [collaborationQuery]: invite.id });
     return `<li class="inbox-row"><a class="inbox-open" href="${esc(href)}">
       <span class="utility-icon inbox-icon">${icon('user-round-plus', 19)}</span>
       <span class="inbox-description"><span class="inbox-task">${esc(invite.title)}</span>

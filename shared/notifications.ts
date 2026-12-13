@@ -1,12 +1,12 @@
 import type { Status } from './workflow.ts';
 
-export const notificationPreferences = ['due', 'assignments', 'comments', 'changes', 'publication'] as const;
+export const notificationPreferences = ['due', 'assignments', 'comments', 'changes', 'publication', 'access'] as const;
 export const notificationRetentionSeconds = 90 * 24 * 60 * 60;
 export type NotificationPreference = typeof notificationPreferences[number];
 export type NotificationPreferences = Record<NotificationPreference, boolean>;
 
 export const defaultNotificationPreferences: NotificationPreferences = {
-  due: true, assignments: true, comments: true, changes: true, publication: true,
+  due: true, assignments: true, comments: true, changes: true, publication: true, access: true,
 };
 
 export type TaskActivity =
@@ -40,7 +40,11 @@ export type PublicationNotificationKind = 'publication-request' | PublicationRes
 export type PublicationNotification = NotificationTarget & {
   kind: PublicationNotificationKind; projectId: string; createdAt: string;
 };
-export type InboxNotification = DueNotification | ActivityNotification | PublicationNotification;
+export type AccessNotification = NotificationTarget & {
+  kind: 'access-invited' | 'access-approved' | 'access-granted';
+  invitationId?: string; accessProjectId?: string; createdAt: string;
+};
+export type InboxNotification = DueNotification | ActivityNotification | PublicationNotification | AccessNotification;
 
 export interface NotificationFeed {
   preferences: NotificationPreferences;
