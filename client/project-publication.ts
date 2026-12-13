@@ -14,7 +14,8 @@ const decisionButtons = {
 };
 const reloadButton = '<button type="button" class="secondary" data-publication-reload>โหลดสถานะล่าสุด</button>';
 
-type Context = { accountId:string; refresh:()=>Promise<void>; restoreFocus:()=>void; notificationId?:string };
+type Context = { accountId:string; refresh:()=>Promise<void>; restoreFocus:()=>void; notificationId?:string;
+  openReadShare?:()=>()=>void };
 
 export function openProjectPublication(project:Project, allTasks:Task[], context:Context) {
   const tasks = allTasks.filter(task=>task.projectId === project.id && task.workspaceId === project.workspaceId && !task.shared && !task.workAccessRootId);
@@ -28,7 +29,12 @@ export function openProjectPublication(project:Project, allTasks:Task[], context
   dialog.setAttribute('aria-labelledby','publication-title');
   dialog.innerHTML = `<div class="dialog-head"><h2 id="publication-title">เผยแพร่โปรเจกต์ · ${esc(project.name)}</h2>
     <button type="button" class="icon-btn" data-close aria-label="ปิด">${icon('x',18)}</button></div>
-    <div class="dialog-body"><div data-publication-body></div><p class="form-help" role="status" data-publication-status></p>
+    <div class="dialog-body">
+      ${context.openReadShare ? `<div class="publication-read-share">
+        <button type="button" class="secondary" data-open-project-read-share aria-haspopup="dialog">${icon('share-2',16)}แชร์ให้อ่านเฉพาะคน</button>
+        <p class="form-help">ให้บัญชี MeTeam ที่ระบุอ่านรายละเอียดงานในโปรเจกต์</p>
+      </div>` : ''}
+      <div data-publication-body></div><p class="form-help" role="status" data-publication-status></p>
       <div data-donate-settings></div>
       <p class="collaboration-error" role="alert" data-publication-error></p></div>`;
   const host = dialog.querySelector<HTMLElement>('[data-publication-body]');
@@ -39,7 +45,11 @@ export function openProjectPublication(project:Project, allTasks:Task[], context
   let editing = false;
   let busy = false;
   let formRevision = 0;
-  const close = () => { if (dialog.open) dialog.close(); };
+  let closeReadShare: (()=>void) | undefined;
+  const close = () => {
+    closeReadShare?.();
+    if (dialog.open) dialog.close();
+  };
   function invalidatePreview() {
     preview = undefined;
     host.querySelector<HTMLElement>('[data-publication-preview]').hidden = true;
@@ -310,6 +320,11 @@ export function openProjectPublication(project:Project, allTasks:Task[], context
         status.textContent = 'คัดลอกลิงก์แล้ว';
       } catch { status.textContent = 'เปิดหน้าสาธารณะแล้วคัดลอกลิงก์จากแถบที่อยู่ได้'; }
     }
+  });
+  const readShare = dialog.querySelector<HTMLButtonElement>('[data-open-project-read-share]');
+  readShare?.addEventListener('click',()=>{
+    readShare.focus({preventScroll:true});
+    closeReadShare = context.openReadShare();
   });
   dialog.querySelector('[data-close]').addEventListener('click',close);
   dialog.addEventListener('close',()=>{dialog.remove();context.restoreFocus();},{once:true});

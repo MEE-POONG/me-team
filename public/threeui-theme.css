@@ -36,10 +36,10 @@
 }
 
 .mt-view .mt-card:is(.mt-list-card, .mt-board-card):is(:hover, :focus-within) {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
-  box-shadow: inset 0 1px var(--surface-highlight), 0 9px 25px color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--progress-color, var(--accent)) 45%, var(--line));
+  box-shadow: inset 0 1px var(--surface-highlight), 0 9px 25px color-mix(in srgb, var(--progress-color, var(--accent)) 16%, transparent);
 }
-.mt-view .mt-card.mt-list-card:hover { border-top-color: var(--status-color); }
+.mt-view .mt-card.mt-list-card:is(:hover, :focus-within) { border-top-color: var(--progress-color); }
 
 .mt-card-id {
   display: inline-block;
@@ -49,6 +49,7 @@
   color: var(--accent-strong);
   width: fit-content;
 }
+.mt-view .mt-list-card:is(:hover, :focus-within) .mt-card-id { color: var(--card-ink); background: var(--card-tint); }
 
 .mt-board-reference { background: color-mix(in srgb, var(--surface-2) 50%, var(--surface)); }
 .mt-copy-task-link, .td-window-actions .td-fullscreen-btn { border-radius: 7px; }

@@ -32,6 +32,7 @@ export interface ViewContext {
   canCreate?: boolean;
   saveDestination?: string;
   taskBoard?: TaskBoard;
+  boardTools?: HTMLElement;
   onRenameBoardColumn?: (id: string) => void;
   onDeleteBoardColumn?: (id: string) => void;
   onMoveBoardCard?: (id: string) => void;
@@ -53,6 +54,7 @@ export interface ViewContext {
 }
 type ViewEnv = ReturnType<typeof scope>;
 type TreeEntry = { task: Task; depth: number };
+type CardProgress = { total: number; done: number; inDoneColumn: number; started: boolean };
 
 const priorityRank = { low: 0, normal: 1, high: 2 };
 const dayMs = 86400000;
@@ -101,11 +103,18 @@ function projectTag(task: Task, env: ViewEnv) {
 function assigned(task: Task, env: ViewEnv) {
   return [...new Set([...(task.assigneeIds ?? []), ...(task.guestAssigneeIds ?? [])])].map(id => env.people.get(id)).filter(Boolean);
 }
+function avatarGroup(people: Person[], preview = false) {
+  const emptyLabel = preview ? 'ยังไม่มีผู้ร่วมงาน' : 'ยังไม่ได้มอบหมาย';
+  if (!people.length) return `<span class="mt-dash" aria-label="${emptyLabel}">—</span>`;
+  const visible = people.slice(0, 3);
+  const remaining = people.length - visible.length;
+  const names = (preview ? visible : people).map(person => person.name);
+  if (preview && remaining) names.push(`และอีก ${remaining} คน`);
+  const label = esc((preview ? 'ผู้ร่วมงาน · ' : '') + names.join(', '));
+  return `<span class="mt-avatars" role="img" title="${label}" aria-label="${label}">${visible.map(person => avatar(person)).join('')}${remaining ? `<span class="mt-overflow">+${remaining}</span>` : ''}</span>`;
+}
 function avatars(task: Task, env: ViewEnv) {
-  const people = assigned(task, env);
-  if (!people.length) return '<span class="mt-dash" aria-label="ยังไม่ได้มอบหมาย">—</span>';
-  const nameList = esc(people.map(person => person.name).join(', '));
-  return `<span class="mt-avatars" role="img" title="${nameList}" aria-label="${nameList}">${people.slice(0, 3).map(person => avatar(person)).join('')}${people.length > 3 ? `<span class="mt-overflow">+${people.length - 3}</span>` : ''}</span>`;
+  return avatarGroup(assigned(task, env));
 }
 function statusStyle(status: Status) {
   return statusOrder.includes(status) ? status : 'todo';
@@ -172,10 +181,10 @@ function emptyList(env: ViewEnv) {
   return `<div class="mt-empty"><span class="mt-empty-icon">${icon('list', 24)}</span><p>ไม่มีงานในรายการนี้</p>
     ${env.canCreate === false ? '' : `<button type="button" class="mt-text-button" data-action="create">${icon('plus', 15)} เพิ่มงาน</button>`}</div>`;
 }
-function taskName(task: Task, env: ViewEnv) {
+function taskName(task: Task, env: ViewEnv, showKey = true) {
   const id = esc(task.id), title = esc(task.title);
   const projectLabel = env.showProject ? projectTag(task, env) : '';
-  return `<div class="mt-name-stack">${taskCardId(task.id,task.taskKey)}<div class="mt-title-line"><button type="button" class="mt-title-button" data-action="open" data-id="${id}" title="${title}">${title}</button>${task.blocked ? '<span class="mt-blocked" title="ติดปัญหา" aria-label="ติดปัญหา">!</span>' : ''}${task.commentCount > 0 ? `<span class="mt-comment-count">${icon('message-square', 12)} ${Number(task.commentCount)}</span>` : ''}</div>${workspaceRef(task, env)}${projectLabel ? `<span class="mt-mobile-meta">${projectLabel}</span>` : ''}${waitingNotice(task)}</div>`;
+  return `<div class="mt-name-stack">${showKey ? taskCardId(task.id,task.taskKey) : ''}<div class="mt-title-line"><button type="button" class="mt-title-button" data-action="open" data-id="${id}" title="${title}"><span>${title}</span></button>${task.blocked ? '<span class="mt-blocked" title="ติดปัญหา" aria-label="ติดปัญหา">!</span>' : ''}${task.commentCount > 0 ? `<span class="mt-comment-count">${icon('message-square', 12)} ${Number(task.commentCount)}</span>` : ''}</div>${workspaceRef(task, env)}${projectLabel ? `<span class="mt-mobile-meta">${projectLabel}</span>` : ''}${waitingNotice(task)}</div>`;
 }
 function listRow(task: Task, env: ViewEnv) {
   const id = esc(task.id);
@@ -214,27 +223,36 @@ function checklistProgress(task:Task) {
   </span>`;
 }
 
-function taskCard(task: Task, env: ViewEnv, progress?: {total:number,done:number}) {
+function workHasStarted(status: Status) {
+  return status === 'doing' || status === 'done' || status === 'rework' || status === 'mixed' || isDecisionStage(status);
+}
+
+function taskCard(task: Task, env: ViewEnv, participants: Person[], progress?: CardProgress) {
   const project = env.showProject && task.projectId ? projectTag(task, env) : '';
   const folder = env.folderNames?.get(env.taskFolderIds?.[task.id]);
-  return `<article class="mt-card mt-list-card mt-s-${statusStyle(task.status)}${task.status === 'done' ? ' mt-finished-card' : ''}" data-row="${esc(task.id)}">
+  const done = progress ? progress.inDoneColumn === progress.total : task.status === 'done';
+  const started = progress?.started ?? workHasStarted(task.status);
+  const phase = done ? 'done' : started ? 'doing' : 'todo';
+  const phaseLabel = done ? 'การ์ดงานย่อยอยู่คอลัมน์เสร็จสิ้นครบแล้ว' : started ? 'เริ่มทำงานย่อยแล้ว' : 'ยังไม่เริ่มทำงานย่อย';
+  return `<article class="mt-card mt-list-card mt-s-${statusStyle(task.status)}${task.status === 'done' ? ' mt-finished-card' : ''}" data-row="${esc(task.id)}" data-progress-phase="${phase}">
     ${taskCover(task, 'mt-card-cover')}
-    <div class="mt-list-card-head">
-      <div class="mt-list-card-title">
-        ${taskName(task,env)}
-        <div class="mt-list-card-project">${statusPill(task.status)}${project}${folder ? `<span class="mt-task-folder-tag">${icon('folder',12)}${esc(folder)}</span>` : ''}</div>
+    <div class="mt-list-card-title">
+      <div class="mt-list-card-head">
+        ${taskCardId(task.id,task.taskKey)}
+        ${taskActions(task,env)}
       </div>
-      ${taskActions(task,env)}
+      ${taskName(task,env,false)}
+      <div class="mt-list-card-project">${statusPill(phase)}${project}${folder ? `<span class="mt-task-folder-tag">${icon('folder',12)}${esc(folder)}</span>` : ''}</div>
     </div>
     ${task.description?.trim() ? `<p class="mt-list-card-description">${esc(task.description)}</p>` : ''}
-    ${progress ? `<div class="mt-list-card-progress">
-      <div><span>งานย่อยเสร็จแล้ว</span><span>${progress.done}/${progress.total}</span></div>
+    ${progress ? `<div class="mt-list-card-progress" title="${phaseLabel}">
+      <div><span>งานย่อยเสร็จแล้ว<span class="mt-sr"> · ${phaseLabel}</span></span><span>${progress.done}/${progress.total}</span></div>
       <progress aria-label="งานย่อยเสร็จแล้ว" value="${progress.done}" max="${progress.total}"></progress>
     </div>` : ''}
     ${checklistProgress(task)}
     <div class="mt-list-card-foot">
       <div class="mt-list-card-meta">${task.dueDate ? `<span class="mt-list-card-due">${icon('calendar', 13)}${due(task, env)}</span>` : ''}${priority(task)}</div>
-      ${avatars(task, env)}
+      ${avatarGroup(participants, true)}
     </div>
   </article>`;
 }
@@ -243,16 +261,29 @@ function list(env: ViewEnv) {
   const ordered = orderedTasks(env);
   const roots = env.flatList ? ordered : taskTree(ordered).roots;
   if (env.listMode === 'card') {
-    const progress = new Map<string,{total:number,done:number}>();
+    const progress = new Map<string,CardProgress>();
+    const {children} = taskTree(env.allTasks);
     for (const task of env.allTasks) {
       if (!task.parentId) continue;
-      const count = progress.get(task.parentId) ?? {total:0,done:0};
+      const count = progress.get(task.parentId) ?? {total:0,done:0,inDoneColumn:0,started:false};
+      const placement = task.boardPlacement?.column;
+      // A card with its own subtasks can change columns independently of its workflow status.
+      const boardStatus = placement === 'todo' || placement === 'doing' || placement === 'done' ? placement : task.status;
       count.total++;
       if (task.status==='done') count.done++;
+      if (boardStatus === 'done') count.inDoneColumn++;
+      count.started ||= workHasStarted(boardStatus);
       progress.set(task.parentId,count);
     }
     const cards = statusOrder.flatMap(status=>roots.filter(task=>task.status===status));
-    return `<div class="mt-task-grid">${cards.map(task=>taskCard(task,env,progress.get(task.id))).join('')}</div>`;
+    return `<div class="mt-task-grid">${cards.map(task => {
+      const ids = new Set<string>();
+      for (const {task: work} of treeRows([task], children)) {
+        for (const id of [...work.assigneeIds, ...(work.guestAssigneeIds ?? []), ...(work.workParticipantIds ?? [])]) ids.add(id);
+      }
+      const participants = [...ids].map(id => env.people.get(id)).filter(Boolean);
+      return taskCard(task,env,participants,progress.get(task.id));
+    }).join('')}</div>`;
   }
   const headers = [
     ['title', 'ชื่องาน', 'mt-task-col'],
@@ -296,35 +327,40 @@ function board(env: ViewEnv) {
     ? env.boardDisplayOrder.map(id => ({id,title:taskBoardColumnTitle(env.taskBoard,id) ?? id}))
     : boardColumns(env).map(id => ({id,title:statusLabel[id]}));
   const canReorder = Boolean(env.onBoardChange) && visible.length > 1;
-  const tools = env.taskBoard && env.onBoardChange ? `<div class="mt-board-toolbar">
-    <div class="mt-board-tools">${columnEditor()}</div>
-  </div>` : '';
-  return `${tools}<div class="mt-board${env.taskBoard ? ' mt-subtask-board' : ''}"${env.taskBoard ? ' id="task-board-columns"' : ''} role="region" aria-label="คอลัมน์บอร์ดงาน" tabindex="0">${visible.map((column,index) => {
+  return `<div class="mt-board${env.taskBoard ? ' mt-subtask-board' : ''}"${env.taskBoard ? ' id="task-board-columns"' : ''} role="region" aria-label="คอลัมน์บอร์ดงาน" tabindex="0">${visible.map((column,index) => {
     const {id,title} = column;
     const tasks = env.tasks.filter(task => cardColumn(task, env) === id)
       .sort((a,b) => (env.taskBoard ? a.boardPlacement?.rank ?? Infinity : 0) - (env.taskBoard ? b.boardPlacement?.rank ?? Infinity : 0));
     const isCustom = !Object.hasOwn(statusLabel,id);
-    const draft = env.quickCreateDraft?.(isCustom ? id : undefined);
+    const columnId = env.taskBoard && id !== 'todo' ? id : undefined;
+    const draft = env.quickCreateDraft?.(columnId);
+    const canQuickCreate = env.canCreate !== false && (env.taskBoard || id === 'todo');
+    const formId = `mt-quick-create-${esc(id)}`;
+    const addLabel = env.taskBoard ? 'เพิ่มงานย่อย' : 'เพิ่มงาน';
     const canMoveColumnCards = visible.length > 1 && Boolean(env.onMoveBoardColumnCards) && tasks.some(canMoveAcrossBoardColumns);
     return `<section class="mt-column mt-s-${isCustom ? 'todo' : id}" data-lane="${id}">
       <header class="mt-column-head">${canReorder ? `<span class="mt-column-grip" data-column-drag="${esc(id)}" aria-hidden="true" title="ลากเพื่อจัดลำดับคอลัมน์">${icon('grip-vertical',16)}</span>` : ''}
         <span class="mt-status"><i></i>${esc(title)}</span><span class="mt-group-count">${tasks.length}</span>
-        ${env.onRenameBoardColumn || canMoveColumnCards || canReorder ? columnMenu(column,Boolean(env.onRenameBoardColumn),
-          visible.length > 1 && Boolean(env.onDeleteBoardColumn),canMoveColumnCards,canReorder && index > 0,
-          canReorder && index < visible.length - 1) : ''}
+        <div class="mt-column-actions">
+          ${canQuickCreate ? `<button type="button" class="mt-icon-button mt-column-add-trigger" data-action="quick-create"
+            aria-controls="${formId}" aria-expanded="${Boolean(draft)}" aria-label="${addLabel} · ${esc(title)}" title="${addLabel}">${icon('plus',16)}</button>` : ''}
+          ${env.onRenameBoardColumn || canMoveColumnCards || canReorder ? columnMenu(column,Boolean(env.onRenameBoardColumn),
+            visible.length > 1 && Boolean(env.onDeleteBoardColumn),canMoveColumnCards,canReorder && index > 0,
+            canReorder && index < visible.length - 1) : ''}
+        </div>
       </header>
-      <div class="mt-card-list">${tasks.map(task => boardCard(task, env)).join('')}</div>
-      ${(id === 'todo' || isCustom) && env.canCreate !== false ? `<details class="mt-board-add"${draft ? ' open' : ''}><summary>${icon('plus', 15)} ${env.taskBoard ? 'เพิ่มงานย่อย' : 'เพิ่มงาน'}</summary>
-        <form data-board-create${isCustom ? ` data-column-id="${esc(id)}"` : ''}>${env.saveDestination ? creationDestination(env.saveDestination) : ''}<input name="title" aria-label="ชื่องาน" placeholder="ชื่องาน" maxlength="200" value="${esc(draft?.title ?? '')}" required${draft?.saving || draft?.pending ? ' readonly' : ''}>
+      ${canQuickCreate ? `<form id="${formId}" class="mt-board-add" data-board-create${columnId ? ` data-column-id="${esc(columnId)}"` : ''}${draft ? '' : ' hidden'}>
+        ${env.saveDestination ? creationDestination(env.saveDestination) : ''}<input name="title" aria-label="ชื่องาน" placeholder="ชื่องาน" maxlength="200" value="${esc(draft?.title ?? '')}" required${draft?.saving || draft?.pending ? ' readonly' : ''}>
           <button type="submit" class="primary"${draft?.saving || draft?.expired ? ' disabled' : ''}>${draft?.pending ? 'ลองส่งคำขอเดิม' : 'เพิ่ม'}</button>
-        </form></details>` : ''}
+      </form>` : ''}
+      <div class="mt-card-list">${tasks.map(task => boardCard(task, env)).join('')}</div>
     </section>`;
   }).join('')}</div>`;
 }
 
 function columnEditor() {
   return `<details class="mt-column-editor">
-    <summary data-add-board-column>${icon('plus',15)}เพิ่มคอลัมน์</summary>
+    <summary data-add-board-column aria-label="เพิ่มคอลัมน์" title="เพิ่มคอลัมน์">${icon('plus',15)}<span>เพิ่มคอลัมน์</span></summary>
     <form data-board-create data-column-action="add">
       <input name="title" aria-label="ชื่อคอลัมน์" placeholder="ชื่อคอลัมน์" maxlength="80" required>
       <div class="mt-column-editor-actions">
@@ -474,9 +510,20 @@ function closest(target: EventTarget | null, selector: string): HTMLElement | nu
 }
 export const quickCreateTitleSelector = '[data-board-create]:not([data-column-action]) input[name="title"]';
 
+export function setBoardQuickCreateOpen(form: HTMLFormElement, open: boolean) {
+  form.hidden = !open;
+  form.closest('.mt-column')?.querySelector('[data-action="quick-create"]')?.setAttribute('aria-expanded',String(open));
+}
+
 export function renderViews(container: HTMLElement, ctx: ViewContext) {
   const env = scope(ctx);
   container.innerHTML = `<div class="mt-view">${(views[ctx.view] || list)(env)}</div>`;
+  const tools = ctx.boardTools;
+  if (tools) {
+    if (ctx.view === 'board' && ctx.onBoardChange) {
+      if (!tools.firstElementChild) tools.innerHTML = columnEditor();
+    } else tools.replaceChildren();
+  }
   const board = container.querySelector<HTMLElement>('.mt-subtask-board');
   let reordering = false;
   async function moveColumn(columnId: string, targetColumnId: string | undefined) {
@@ -537,6 +584,14 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
       }
       case 'move-board-card': ctx.onMoveBoardCard?.(id); return;
       case 'move-board-column-cards': ctx.onMoveBoardColumnCards?.(id); return;
+      case 'quick-create': {
+        const form = button.closest('.mt-column')?.querySelector<HTMLFormElement>('.mt-board-add');
+        if (!form) return;
+        const open = form.hidden;
+        setBoardQuickCreateOpen(form,open);
+        if (open) form.querySelector<HTMLInputElement>(quickCreateTitleSelector)?.focus({preventScroll:true});
+        return;
+      }
       case 'create': ctx.onCreate(date ? { dueDate: date } : {}); return;
       case 'group':
         if (collapsedGroups.has(status)) collapsedGroups.delete(status); else collapsedGroups.add(status);
@@ -563,7 +618,7 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
     }
     if (canMoveMainCard(task,target)) ctx.onMoveMainCard(task.id,target);
   }
-  container.onsubmit = async event => {
+  const submitBoardForm = async (event: SubmitEvent) => {
     const form = closest(event.target, '[data-board-create]') as HTMLFormElement | null;
     if (!form) return;
     event.preventDefault();
@@ -592,6 +647,8 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
       input.readOnly = false;
     }
   };
+  container.onsubmit = submitBoardForm;
+  if (tools) tools.onsubmit = submitBoardForm;
   container.oninput = event => {
     const input = event.target;
     if (!(input instanceof HTMLInputElement) || !input.matches(quickCreateTitleSelector)) return;

@@ -1,4 +1,4 @@
-import { avatar, contentSkeleton, dateLabel, entityImageSrc, esc, icon, projectColor, shiftDate, statusLabel, terminal, todayKey } from './ui';
+import { avatar, dateLabel, entityImageSrc, esc, icon, projectColor, shiftDate, statusLabel, terminal, todayKey } from './ui';
 import { workspaceRoutePath } from '../shared/routes';
 import type { AppState, Project, Task, Workspace } from './types';
 
@@ -18,9 +18,47 @@ export function matchesOverviewMetric(task:Task, key:string, today = todayKey())
 }
 
 const projectDate = new Intl.DateTimeFormat('th-TH',{dateStyle:'medium',timeZone:'Asia/Bangkok'});
+const recentProjectLimit = 12;
+type ProjectWorkSummary = {total:number; done:number; doing:number; featuredTask?:Task};
 
-export function renderWorkspaceProjects(projects: readonly Project[],
+function workspaceProjectPanel(content:string, all:boolean) {
+  const heading = all ? '<h1 id="workspace-projects-title" tabindex="-1">โปรเจกต์ทั้งหมด</h1>'
+    : '<h2 id="workspace-projects-title">โปรเจกต์ล่าสุด</h2>';
+  const allProjects = all ? '' : `<a class="secondary workspace-projects-all" data-page="projects" href="${workspaceRoutePath('projects')}">ดูโปรเจกต์ทั้งหมด ${icon('arrow-right',15)}</a>`;
+  return `<section class="summary-panel workspace-projects" aria-labelledby="workspace-projects-title">
+    <header class="workspace-projects-header">${heading}${allProjects}</header>${content}</section>`;
+}
+
+export function workspaceProjectsSkeleton(count:number, all = true) {
+  const message = all ? 'กำลังโหลดโปรเจกต์ทั้งหมด…' : 'กำลังโหลดโปรเจกต์ล่าสุด…';
+  const card = `<li class="workspace-project-card">
+    <span class="workspace-project-card-head"><span class="project-symbol skeleton"></span>
+      <span class="workspace-project-name"><span class="skeleton skeleton-medium"></span>${all ? '' : '<span class="skeleton skeleton-short"></span>'}</span></span>
+    <span class="skeleton-stack"><span class="skeleton"></span><span class="skeleton skeleton-medium"></span></span>
+    <span class="workspace-project-work"><span class="skeleton skeleton-short"></span><span class="skeleton workspace-project-meter"></span></span>
+  </li>`;
+  return workspaceProjectPanel(`<div role="status"><span class="skeleton-status">${message}</span>
+    <ul class="my-project-list workspace-projects-list" aria-hidden="true">${card.repeat(Math.max(1,Math.min(recentProjectLimit,count)))}</ul></div>`,all);
+}
+
+function projectWorkSummaries(tasks:readonly Task[]) {
+  const byProject = new Map<string,ProjectWorkSummary>();
+  for (const task of tasks) {
+    if (!task.projectId) continue;
+    const summary = byProject.get(task.projectId) ?? {total:0,done:0,doing:0};
+    summary.total++;
+    if (task.status === 'done') summary.done++;
+    if (task.status === 'doing') summary.doing++;
+    if (!task.parentId && !terminal.has(task.status) &&
+        (!summary.featuredTask || task.status === 'doing' && summary.featuredTask.status !== 'doing')) summary.featuredTask = task;
+    byProject.set(task.projectId,summary);
+  }
+  return byProject;
+}
+
+export function renderWorkspaceProjects(projects: readonly Project[], tasks:readonly Task[],
   recent: readonly {id:string; lastActivityAt:string | null}[] | undefined, all = false) {
+  if (!all && projects.length && recent === undefined) return workspaceProjectsSkeleton(projects.length,false);
   const activity = new Map<string,number>();
   for (const {id,lastActivityAt} of recent ?? []) {
     const timestamp = lastActivityAt ? Date.parse(lastActivityAt) : NaN;
@@ -28,24 +66,30 @@ export function renderWorkspaceProjects(projects: readonly Project[],
   }
   const byName = (left:Project, right:Project) => left.name.localeCompare(right.name,'th') || left.id.localeCompare(right.id);
   const shown = all ? [...projects].sort(byName) : projects.filter(project => activity.has(project.id))
-    .sort((left,right) => activity.get(right.id) - activity.get(left.id) || byName(left,right)).slice(0,12);
-  const heading = all ? '<h1 id="workspace-projects-title" tabindex="-1">โปรเจกต์ทั้งหมด</h1>'
-    : '<h2 id="workspace-projects-title">โปรเจกต์ล่าสุด</h2>';
-  const allProjects = all ? '' : `<a class="secondary workspace-projects-all" data-page="projects" href="${workspaceRoutePath('projects')}">ดูโปรเจกต์ทั้งหมด ${icon('arrow-right',15)}</a>`;
+    .sort((left,right) => activity.get(right.id) - activity.get(left.id) || byName(left,right)).slice(0,recentProjectLimit);
+  const workByProject = projectWorkSummaries(tasks);
   const rows = shown.map(project => {
     const cover = entityImageSrc('projects',project.id,project.imageUrl);
     const timestamp = activity.get(project.id);
-    return `<li><a class="my-project-link" href="${workspaceRoutePath('project',project.id)}" data-project="${esc(project.id)}">
-      <span class="project-symbol" style="--project:${projectColor(project.color)}" aria-hidden="true">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy" draggable="false">` : icon('folder',16)}</span>
-      <span class="summary-task-copy"><strong>${esc(project.name)}</strong>${timestamp === undefined ? '' : `<small><time datetime="${new Date(timestamp).toISOString()}">${projectDate.format(timestamp)}</time></small>`}</span>${icon('chevron-right',15)}
+    const {total,done,doing,featuredTask} = workByProject.get(project.id) ?? {total:0,done:0,doing:0};
+    const nameId = `workspace-project-name-${esc(project.id)}`;
+    const description = project.descriptionPreview?.trim();
+    return `<li><a class="workspace-project-card" href="${workspaceRoutePath('project',project.id)}" data-project="${esc(project.id)}" aria-labelledby="${nameId}">
+      <span class="workspace-project-card-head">
+        <span class="project-symbol" style="--project:${projectColor(project.color)}" aria-hidden="true">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy" draggable="false">` : icon('folder',18)}</span>
+        <span class="workspace-project-name"><strong id="${nameId}">${esc(project.name)}</strong>${timestamp === undefined ? '' : `<time datetime="${new Date(timestamp).toISOString()}">${projectDate.format(timestamp)}</time>`}</span>${icon('chevron-right',15)}
+      </span>
+      ${description ? `<span class="workspace-project-excerpt">${esc(description)}</span>`
+        : featuredTask ? `<span class="workspace-project-excerpt"><small>งานหลัก${featuredTask.status === 'doing' ? 'ที่กำลังทำ' : ''}</small>${esc(featuredTask.title)}</span>` : ''}
+      <span class="workspace-project-work">
+        ${total ? `<span class="workspace-project-work-count"><span>เสร็จ <strong>${done}/${total}</strong> งาน</span>${doing ? `<span>กำลังทำ <strong>${doing}</strong></span>` : ''}</span>
+          <progress class="workspace-project-meter" aria-label="งานในโปรเจกต์ที่เสร็จแล้ว" value="${done}" max="${total}"></progress>` : 'ยังไม่มีงาน'}
+      </span>
     </a></li>`;
   }).join('');
   const empty = projects.length ? 'ยังไม่มีข้อมูลกิจกรรมล่าสุดของโปรเจกต์' : 'ยังไม่มีโปรเจกต์ในพื้นที่นี้';
-  const content = rows ? `<ul class="my-project-list workspace-projects-list">${rows}</ul>`
-    : !all && projects.length && recent === undefined ? contentSkeleton('กำลังโหลดโปรเจกต์ล่าสุด…','list')
-    : `<p class="summary-empty">${empty}</p>`;
-  return `<section class="summary-panel workspace-projects" aria-labelledby="workspace-projects-title">
-    <header class="workspace-projects-header">${heading}${allProjects}</header>${content}</section>`;
+  return workspaceProjectPanel(rows ? `<ul class="my-project-list workspace-projects-list">${rows}</ul>`
+    : `<p class="summary-empty">${empty}</p>`,all);
 }
 
 function byDueDate(a:Task, b:Task) {

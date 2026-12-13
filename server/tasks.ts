@@ -660,9 +660,7 @@ function checkQuickCreateScope(quick:QuickTaskCreation,parent:AuthorizedTask|nul
   } else if (quick.workspaceId !== parent.workspaceId || quick.projectId !== (parent.projectId ?? null) ||
     (quick.parentScope !== undefined && quick.parentScope !== taskDraftScope(parent))) throw quickCreateScopeChanged();
   const lane = quick.boardColumn;
-  const board = parent.board ?? {};
-  const canCreateInLane = lane === 'todo' ? taskBoardColumnIds(board).includes(lane) : board.columns?.some(column=>column.id === lane);
-  if (!canCreateInLane) throw quickCreateScopeChanged();
+  if (lane === null || !taskBoardColumnIds(parent.board ?? {}).includes(lane)) throw quickCreateScopeChanged();
 }
 
 async function checkedQuickCreateTarget<T>(read:Promise<T>,quick:QuickTaskCreation|undefined) {
@@ -841,6 +839,10 @@ export async function createTask(s:Store, actorId:string, input:Input,
     throw new ApiError(400,'ไม่พบคอลัมน์ของงานแม่');
   }
   const id = randomUUID();
+  if (parent && (quick?.boardColumn === 'doing' || quick?.boardColumn === 'done')) {
+    await requireProjectPredecessors(s,{id,parentId:parent.id,projectId,workspaceId,status:fields.status,shared:parent.shared,actorId},quick.boardColumn);
+    fields.status = quick.boardColumn;
+  }
   const [taskKey] = await allocateTaskKeys(s,project && {id:project.id,name:project.name},1);
   await rows(s,'tasks').insertOne({_id:id,id,taskKey,seq:seq(),workspaceId,projectId,parentId:parent?.id ?? null,creatorId:actorId,...fields,
     ...options.creation,

@@ -21,7 +21,7 @@ export interface Workspace {
 }
 export interface Project extends Plan {
   id: string; workspaceId: string; name: string; color: string; imageUrl?: string;
-  description?: string; repositoryUrls?: string[];
+  description?: string; descriptionPreview?: string; repositoryUrls?: string[];
   creatorId?: string; memberIds: string[]; managerIds?: string[]; assigneeIds: string[]; guestAssigneeIds?: string[];
   canShare?: boolean; canManage?: boolean; canManageManagers?: boolean; canInvite?: boolean; canCreateTask?: boolean;
   creatorResponsibilityWithdrawn?: boolean; canWithdrawResponsibility?: boolean; canCreateAsAdvisor?: boolean;
@@ -39,7 +39,7 @@ export interface Task extends Plan {
   canShare: boolean; shared?: boolean;
   canEditAsAdvisor?: boolean;
   dependencyIds?: string[]; waitingFor?: TaskDependency[];
-  workAccessRootId?: string; workMemberIds?: string[];
+  workAccessRootId?: string; workMemberIds?: string[]; workParticipantIds?: string[];
   canManageWorkAccess?: boolean; canCreateSubtasks?: boolean; canManageBoardCards?: boolean; canMoveProjectCards?: boolean;
   canInvite?: boolean; canManageStructure?: boolean; canChangeStatus?: boolean;
   boardMoveBlockedByMembership?: boolean;

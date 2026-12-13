@@ -240,9 +240,14 @@ test('project details persist canonical GitHub links, guard permissions and dete
   const saved = await read(member);
   assert.equal(saved.name,change.name);
   assert.equal(saved.description,change.description);
+  assert.equal(saved.descriptionPreview,undefined);
   assert.deepEqual(saved.repositoryUrls,repositoryUrls);
   assert.equal((await owner.call('GET',`tasks/${taskId}`)).taskKey,taskKey);
-  assert.equal((await owner.state()).projects.find(project=>project.id === id).repositoryUrls,undefined);
+  const summary = (await member.call('GET','state?view=summary')).projects.find(project=>project.id === id);
+  assert.equal(summary.descriptionPreview,change.description);
+  assert.equal(summary.description,undefined);
+  assert.equal(summary.repositoryUrls,undefined);
+  assert.ok((await visitor.call('GET','state?view=summary')).projects.every(project=>project.id !== id));
   for (const url of ['https://github.com.example.test/Team/app','https://fake@github.com/Team/app','https://github.com/Team/app?token=fake','https://github.com/Team/app/tree/main','javascript:alert(1)']) {
     assert.match((await owner.call('PATCH',patchPath,{repositoryUrls:[url]},400)).error,/ลิงก์ GitHub รายการที่ 1/);
   }
@@ -256,11 +261,14 @@ test('project details persist canonical GitHub links, guard permissions and dete
   const {events} = await owner.call('GET',`${patchPath}/audit`);
   assert.equal(events.filter(event=>event.entity === 'project' && event.action === 'update' && event.after.name===change.name).length,1);
 
-  const created = await owner.call('POST','projects',{workspaceId,name:'ใหม่พร้อมรายละเอียด',description:'คำอธิบายตอนสร้าง',repositoryUrls},201);
+  const description = 'ข้อมูลโปรเจกต์ 🧩 '.repeat(30).trim();
+  const created = await owner.call('POST','projects',{workspaceId,name:'ใหม่พร้อมรายละเอียด',description,repositoryUrls},201);
   const receipt = await owner.call('GET',`state?view=summary&projectId=${created.id}`);
   const project = receipt.projects.find(item=>item.id===created.id);
-  assert.equal(project.description,'คำอธิบายตอนสร้าง');
+  assert.equal(project.description,description);
   assert.deepEqual(project.repositoryUrls,repositoryUrls);
+  const preview = (await member.call('GET','state?view=summary')).projects.find(item=>item.id===created.id).descriptionPreview;
+  assert.equal(preview,[...description].slice(0,220).join('') + '…');
 });
 
 test('project settings check color, default plan and workspace across concurrent edits and retries', async t => {
@@ -546,6 +554,13 @@ test('sequential projects block start paths, reject cycles and wait for every co
   assert.deepEqual((await get(b)).waitingFor,[{id:a,title:'A'}]);
   await Promise.all([setStatus(b,'doing',409),setStatus(c,'doing',409)]);
   await place('doing','todo',409);
+  const quickDraft = {workspaceId,projectId,parentId:b,title:'งานด่วนที่ยังเริ่มไม่ได้',requestId:randomUUID().replaceAll('-',''),
+    quickCreateAt:Date.now()};
+  for (const boardColumn of ['doing','done']) {
+    const response = await owner.request('POST','tasks',{...quickDraft,boardColumn},{[expectedAccountHeader]:ownerId});
+    assert.equal(response.status,409);
+    assert.match((await response.json()).error,/รอให้งานก่อนหน้าเสร็จก่อน/);
+  }
   assert.equal((await get(card)).status,'todo');
   await owner.call('PATCH',`tasks/${b}/board`,{
     action:'place',taskId:card,anchorId:neighbor,after:true,columnId:'todo',sourceColumnId:'todo',
@@ -794,6 +809,9 @@ test('owners review and activate work access, delegate descendants, and revoke d
   assert.equal(contribution.responsibility,'ทดสอบและส่งผล');
   assert.ok(contribution.revision);
   assert.deepEqual((await alice.state()).tasks.find(task=>task.id===newCard).assigneeIds,[bobId]);
+  const cardSummary = (await bob.state()).tasks.find(task=>task.id===newCard);
+  assert.deepEqual(cardSummary.workParticipantIds,[aliceId]);
+  assert.equal(cardSummary.workContributions,undefined);
   current = await version(alice,newCard);
   await alice.call('PATCH',`tasks/${newCard}`,{version:current,title:'การ์ดที่แก้แล้ว'});
   await alice.call('PATCH',`tasks/${a}/board`,{action:'place',taskId:newCard,sourceColumnId:'todo',columnId:'doing',confirmResponsibility:true});
@@ -4687,13 +4705,17 @@ test('board state matches project membership requirements for moving cards acros
 
 test('accepted project responsibility permits board moves without changing task assignments', async t => {
   const client = await fixture(t);
-  const owner = client(), member = client(), guest = client(), helper = client();
+  const owner = client(), member = client(), guest = client(), helper = client(), taskHelper = client(), viewer = client();
   const {id:ownerId} = await owner.register('responsible-board-owner@example.test');
   const {id:memberId} = await member.register('responsible-board-member@example.test');
   const guestEmail = 'responsible-board-guest@example.test';
   const helperEmail = 'responsible-board-helper@example.test';
-  await guest.register(guestEmail);
-  await helper.register(helperEmail);
+  const taskHelperEmail = 'responsible-board-task-helper@example.test';
+  const viewerEmail = 'responsible-board-viewer@example.test';
+  const {id:guestId} = await guest.register(guestEmail);
+  const {id:helperId} = await helper.register(helperEmail);
+  const {id:taskHelperId} = await taskHelper.register(taskHelperEmail);
+  const {id:viewerId} = await viewer.register(viewerEmail);
   const {id:workspaceId} = await owner.call('POST','workspaces',{name:'ทีมทดสอบผู้ร่วมรับผิดชอบ',type:'group'},201);
   const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
   await member.call('POST','join',{token});
@@ -4719,6 +4741,7 @@ test('accepted project responsibility permits board moves without changing task 
   await mainMove(member,'doing');
   await member.call('PATCH',board,place);
   assert.deepEqual((await read(owner,main)).assigneeIds,[]);
+  assert.deepEqual((await read(owner,main)).workParticipantIds,[memberId]);
   assert.deepEqual((await read(owner,cardId)).assigneeIds,[ownerId]);
   await mainMove(owner,'approval');
   assert.equal((await read(member,main)).canChangeStatus,false);
@@ -4729,6 +4752,16 @@ test('accepted project responsibility permits board moves without changing task 
   await guest.acceptCollaboration(projectId,'responsible');
   await invite(helperEmail,'helper');
   await helper.acceptCollaboration(projectId,'helper');
+  const taskInvitation = await owner.call('POST','collaboration/invitations',{
+    scopeType:'task',scopeId:cardId,role:'helper',identifier:taskHelperEmail,
+  });
+  assert.ok(!(await read(owner,cardId)).workParticipantIds.includes(taskHelperId));
+  await owner.call('PATCH',`collaboration/invitations/${taskInvitation.id}`,{action:'override',reason:'ให้ช่วยทำการ์ดนี้'});
+  await taskHelper.acceptCollaboration(cardId,'helper');
+  const {link} = await owner.call('POST',`projects/${projectId}/shares`,{identifier:viewerEmail,delivery:'link'});
+  const tokenFromLink = new URLSearchParams(link.split('#')[1]).get('project-invite');
+  await viewer.call('POST','project-shares/accept',{token:tokenFromLink});
+  assert.equal((await read(viewer,cardId,'sharedProjectId')).workParticipantIds,undefined);
   assert.equal((await read(helper,cardId,'sharedProjectId')).canChangeStatus,false);
   const sharedParent = await read(guest,parentId,'sharedProjectId');
   assert.equal(sharedParent.canManageBoardCards,true);
@@ -4739,6 +4772,11 @@ test('accepted project responsibility permits board moves without changing task 
   await guest.call('PATCH',board,batch);
   assert.equal((await read(owner,cardId)).status,'done');
   assert.deepEqual((await read(owner,cardId)).assigneeIds,[ownerId]);
+  assert.deepEqual(new Set((await read(owner,cardId)).workParticipantIds),new Set([taskHelperId,guestId,memberId]));
+  assert.ok((await owner.state()).people.some(person=>person.id===taskHelperId));
+  for (const id of [helperId,viewerId]) assert.ok(!(await read(owner,cardId)).workParticipantIds.includes(id));
+  await owner.call('PATCH',`collaboration/invitations/${taskInvitation.id}`,{action:'revoke'});
+  assert.ok(!(await read(owner,cardId)).workParticipantIds.includes(taskHelperId));
   await owner.call('PATCH',`projects/${projectId}/members`,{action:'set-role',userId:memberId,role:'member',expectedRole:'responsible'});
   await member.call('PATCH',board,{...place,sourceColumnId:'done',confirmResponsibility:false},409);
   assert.deepEqual((await read(owner,cardId)).assigneeIds,[ownerId]);
@@ -4964,9 +5002,18 @@ test('quick task creation receipts survive changed lanes, moved parents and work
   await bound(owner,actorId,'POST','tasks',todoDraft,201);
   await owner.call('PATCH',board,{action:'delete',columnId:'todo',destinationId:'doing'});
   await rejectScope({...todoDraft,requestId:'4'.repeat(32)});
-  await rejectScope({...todoDraft,boardColumn:'doing',requestId:'4'.repeat(32)});
   await rejectScope({...draft,boardColumn:null,requestId:'4'.repeat(32)});
-  assert.equal(await taskRows.countDocuments({parentId}),2);
+  for (const [boardColumn,idPrefix] of [['doing','a'],['done','b']]) {
+    const request = {...todoDraft,boardColumn,requestId:idPrefix.repeat(32)};
+    const task = await bound(owner,actorId,'POST','tasks',request,201);
+    const reloaded = await taskRows.findOne({_id:task.id});
+    assert.equal(reloaded.status,boardColumn);
+    assert.equal(reloaded.manualStatus,boardColumn);
+    assert.equal(reloaded.boardPlacement.column,boardColumn);
+    assert.deepEqual(await bound(owner,actorId,'POST','tasks',request,201),task);
+  }
+  await owner.call('POST','tasks',{workspaceId,projectId,parentId,title:'กำหนดสถานะผ่านฟอร์มเดิม',status:'done'},400);
+  assert.equal(await taskRows.countDocuments({parentId}),4);
 
   await owner.call('PATCH',parentPath,{projectId:destination,expectedProjectMove:{workspaceId,projectId}});
   assert.deepEqual(await save(),created);

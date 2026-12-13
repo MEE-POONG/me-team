@@ -260,6 +260,15 @@ h1,h2,h3,h4,p{margin:0}
 }
 .project-work-actions>.secondary{min-height:40px}
 .task-board-back{gap:6px;margin-bottom:12px}
+.workspace[data-task-board]{display:flex;flex-direction:column;min-height:100dvh}
+.workspace[data-task-board]>.topbar{flex:none}
+.workspace[data-task-board]>#main{width:100%;max-width:none;padding-block:18px 12px}
+.workspace[data-task-board]>#main,.task-board-page,.task-board-page .tasks-section,.task-board-page #view,.task-board-page #view>.mt-view{display:flex;flex:1;flex-direction:column;min-width:0}
+.task-board-page .tasks-section{margin-top:12px}
+.task-board-page .subtask-viewbar{justify-content:space-between;margin-bottom:10px}
+.task-board-page [data-board-move-status]:empty{margin:0}
+.breadcrumbs .task-board-return{min-height:36px}
+.breadcrumbs .task-board-return>svg{display:block;flex:none}
 .task-board-heading{background:linear-gradient(115deg,var(--accent-soft),var(--surface) 72%)}
 .task-board-identity{display:flex;align-items:center;gap:14px;min-width:0}
 .task-board-identity>div{min-width:0}
@@ -363,7 +372,19 @@ h1,h2,h3,h4,p{margin:0}
 .my-project-link>.icon{flex:none;color:var(--muted)}
 .workspace-projects>.workspace-projects-header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px}
 .workspace-projects .workspace-projects-list{padding:13px 16px}
-.workspace-projects-list .summary-task-copy{flex:1;min-width:0}
+.workspace-project-card{display:grid;grid-template-rows:auto 1fr auto;gap:10px;min-width:0;min-height:154px;height:100%;padding:12px;border:1px solid var(--line);border-radius:var(--theme-card-radius,9px);background:var(--surface)}
+a.workspace-project-card:hover{background:var(--accent-soft);border-color:var(--accent)}
+.workspace-project-card-head{display:flex;align-items:center;gap:9px;min-width:0;min-height:38px}
+.workspace-project-card-head .project-symbol{width:36px;height:36px;border-radius:8px}
+.workspace-project-card-head>.icon{flex:none;color:var(--muted)}
+.workspace-project-name{display:grid;gap:2px;flex:1;min-width:0;overflow-wrap:anywhere;line-height:1.35}
+.workspace-project-name time{font-size:11px;color:var(--muted)}
+.workspace-project-excerpt{align-self:start;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;overflow-wrap:anywhere;color:var(--text);font-size:12px;line-height:1.55}
+.workspace-project-excerpt small{display:block;color:var(--muted);font-size:11px}
+.workspace-project-work{display:grid;grid-row:3;gap:5px;align-self:end;color:var(--muted);font-size:12px;line-height:1.35}
+.workspace-project-work-count{display:flex;flex-wrap:wrap;justify-content:space-between;gap:3px 8px}
+.workspace-project-work-count strong{color:var(--text);font-variant-numeric:tabular-nums}
+.workspace-project-meter{width:100%;height:6px;accent-color:var(--accent)}
 .workspace-projects-feedback{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 16px}
 .member-stack{margin-left:auto;gap:0;color:var(--muted);padding:5px 0}
 .member-stack>.avatar{width:23px;height:23px;font-size:9.5px;border:2px solid var(--surface);margin-left:-5px}
@@ -480,6 +501,8 @@ h1,h2,h3,h4,p{margin:0}
 .project-audit-events dd{margin:0;font-size:13px}
 .project-audit-comparison dd{white-space:pre-wrap}
 .project-publication-dialog{width:min(680px,calc(100vw - 28px));overscroll-behavior:contain}
+.publication-read-share{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px;margin-bottom:16px;padding-bottom:12px;border-bottom:1px solid var(--line)}
+.publication-read-share .form-help{margin:0}
 .publication-task-list{display:grid;gap:6px;max-height:min(28dvh,220px);overflow:auto;margin-bottom:8px;padding:2px}
 .publication-task-list [hidden]{display:none}
 .publication-task-list small{display:block;margin-top:3px;color:var(--muted)}
@@ -881,7 +904,8 @@ button[data-button-loading]::after{
   .summary-progress-grid{grid-template-columns:minmax(0,1fr);padding:10px}
   .viewbar{flex-wrap:wrap;justify-content:flex-end}
   .viewbar .tabs{flex:1 0 100%;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));overflow:visible}
-  .subtask-viewbar .tabs{grid-template-columns:repeat(4,minmax(0,1fr))}
+  .task-board-page .subtask-viewbar{flex-wrap:nowrap}
+  .task-board-page .subtask-viewbar .tabs{flex:1 1 0;min-width:0;grid-template-columns:repeat(4,minmax(0,1fr))}
   .viewbar .view-tab{justify-content:center;padding:6px 2px;min-height:44px;white-space:nowrap}
   .viewbar .view-tab svg{display:block;width:13px;height:13px;flex:none}
   .task-list-toolbar .task-list-search{flex:1 0 100%;height:44px}
@@ -897,7 +921,12 @@ button[data-button-loading]::after{
   .task-list-toolbar .task-list-scope button{flex:1 1 0;justify-content:center;padding-inline:6px}
   .task-list-toolbar .list-mode button,.task-list-toolbar .filter-btn,.view-controls .filter-btn,.task-folder-bar .secondary{min-height:44px}
   .task-list-toolbar .list-mode button,.task-list-toolbar .filter-btn,.view-controls .filter-btn{min-width:44px}
-  .task-board-heading .heading-actions{justify-content:flex-start}
+  .task-board-heading{padding:10px;gap:8px}
+  .task-board-heading h1{font-size:1.2rem}
+  .task-board-identity{gap:8px}
+  .task-board-symbol{width:36px;height:36px}
+  .task-board-heading .heading-actions{justify-content:flex-start;flex-wrap:nowrap;gap:4px}
+  .task-board-heading .heading-actions>button{flex:1 1 auto;min-width:0;gap:4px;padding-inline:5px;white-space:normal;line-height:1.3;text-align:center}
   .app-dialog[open]{width:100%;max-width:100%;max-height:92dvh;margin:auto 0 0;border-radius:16px 16px 0 0;display:flex;flex-direction:column}
   .app-dialog .dialog-head{flex:none;padding:13px 16px}
   .app-dialog .dialog-head h2{font-size:17px}
