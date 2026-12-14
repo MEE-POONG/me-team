@@ -1,4 +1,4 @@
-import { defaultTheme, normalizeThemeAccent, themeChoice, themeColor, type Theme } from '../shared/theme';
+import { defaultTheme, normalizeThemeAccent, normalizeThemeCustomization, themeChoice, themeColor, themeColors, type Theme, type ThemeCustomization } from '../shared/theme';
 
 export const themeStorageKey = 'meteam-theme';
 const themeImagePath = /^\/api\/theme\/image\/[\da-f-]{36}$/;
@@ -26,6 +26,50 @@ function legibleColor(hex: string, background: string, minimum: number) {
   return target === 0 ? '#000000' : '#ffffff';
 }
 
+function mixColor(from: string, to: string, weight: number) {
+  const target = fromHex(to);
+  return toHex(fromHex(from).map((channel, index) => channel + (target[index] - channel) * weight));
+}
+
+function paletteSurface(hex: string, mode: 'light' | 'dark') {
+  const light = mode === 'light';
+  const neutral = light ? '#ffffff' : '#000000';
+  for (let step = 0; step <= 20; step++) {
+    const color = mixColor(hex, neutral, step / 20);
+    const brightness = luminance(fromHex(color));
+    if (light ? brightness >= 0.74 : brightness <= 0.095) return color;
+  }
+  return neutral;
+}
+
+function paletteFor(settings: ThemeCustomization, hue: string, mode: 'light' | 'dark') {
+  const background = settings.background ? paletteSurface(settings.background, mode) : themeColors.background[mode];
+  const surface = settings.surface ? paletteSurface(settings.surface, mode) : themeColors.surface[mode];
+  const navigation = settings.navigation ? paletteSurface(settings.navigation, mode) : themeColors.navigation[mode];
+  const secondary = settings.surface ? mixColor(surface, mode === 'light' ? '#e3eaf6' : '#354258', 0.24)
+    : mode === 'light' ? '#f3f7fe' : '#233146';
+  const candidates = [background, surface, navigation, secondary].sort((left, right) => luminance(fromHex(left)) - luminance(fromHex(right)));
+  const reference = mode === 'light' ? candidates[0] : candidates.at(-1)!;
+  const text = legibleColor(settings.text ?? themeColors.text[mode], reference, 7);
+  const muted = legibleColor(mixColor(text, reference, 0.33), reference, 4.8);
+  const accent = legibleColor(hue, reference, 5.1);
+  return { background, surface, navigation, secondary, text, muted, accent };
+}
+
+const paletteKeys = ['background', 'surface', 'navigation', 'secondary', 'text', 'muted', 'accent'] as const;
+
+function paintPalette(element: HTMLElement, settings: ThemeCustomization, hue: string) {
+  const enabled = Boolean(settings.background || settings.surface || settings.navigation || settings.text);
+  element.toggleAttribute('data-theme-palette', enabled);
+  if (!enabled) {
+    for (const key of paletteKeys) element.style.removeProperty(`--theme-palette-${key}`);
+    return;
+  }
+  const light = paletteFor(settings, hue, 'light');
+  const dark = paletteFor(settings, hue, 'dark');
+  for (const key of paletteKeys) element.style.setProperty(`--theme-palette-${key}`, `light-dark(${light[key]}, ${dark[key]})`);
+}
+
 function computeThemePalette(theme: Theme) {
   const hue = themeColor(theme.accent);
   return {
@@ -48,6 +92,22 @@ export function paintTheme(element: HTMLElement, theme: Theme = defaultTheme, im
   element.style.setProperty('--theme-readable-light', palette.readableLight);
   element.style.setProperty('--theme-readable-dark', palette.readableDark);
   element.style.setProperty('--theme-primary', palette.primary);
+  const settings = theme.custom ?? {};
+  paintPalette(element, settings, palette.hue);
+  element.setAttribute('data-theme-density', settings.density ?? 'default');
+  element.setAttribute('data-theme-shadow', settings.shadow ?? 'default');
+  element.toggleAttribute('data-theme-radius', settings.radius !== undefined);
+  const variables = {
+    '--theme-text-scale': settings.textScale === undefined ? undefined : String(settings.textScale / 100),
+    '--theme-custom-card-radius': settings.radius === undefined ? undefined : `${settings.radius}px`,
+    '--theme-photo-position': settings.photoPosition,
+    '--theme-custom-photo-veil': settings.photoVeil === undefined ? undefined
+      : `light-dark(rgb(255 255 255 / ${settings.photoVeil}%), rgb(12 18 29 / ${settings.photoVeil}%))`,
+  };
+  for (const [key, value] of Object.entries(variables)) {
+    if (value === undefined) element.style.removeProperty(key);
+    else element.style.setProperty(key, value);
+  }
   if (theme.backdrop === 'photo' && imageUrl) element.style.setProperty('--theme-photo', `url(${JSON.stringify(imageUrl)})`);
   else element.style.removeProperty('--theme-photo');
 }
@@ -91,7 +151,7 @@ export function restoreCachedTheme(element: HTMLElement) {
     const fit = themeChoice('fit', candidate.fit);
     if (!accent || !mode || !backdrop || !font || !cards || !fit) return;
     const imageUrl = typeof saved.imageUrl === 'string' && themeImagePath.test(saved.imageUrl) ? saved.imageUrl : undefined;
-    paintTheme(element, { accent, mode, backdrop, font, cards, fit }, imageUrl);
+    paintTheme(element, { accent, mode, backdrop, font, cards, fit, custom: normalizeThemeCustomization(candidate.custom) }, imageUrl);
   } catch {
     // Ignore malformed or blocked storage values.
   }

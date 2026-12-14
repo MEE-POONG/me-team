@@ -10,7 +10,7 @@
   color: var(--text);
   box-shadow: 0 24px 90px #092d2540;
   font: inherit;
-  font-size: 14px;
+  font-size: calc(14px * var(--theme-text-scale, 1));
   overflow: hidden;
 }
 .td-dialog[open] { display: flex; flex-direction: column; }
@@ -55,7 +55,7 @@
 .td-btn-danger { background: #a73837; color: white !important; }
 .td-btn-danger:hover { background: #922a2b; }
 .td-dialog h2, .td-dialog h3, .td-dialog p { margin: 0; }
-.td-dialog h2 { font-size: clamp(21px, 4vw, 26px); line-height: 1.45; font-weight: 700; letter-spacing: -.025em; overflow-wrap: anywhere; }
+.td-dialog h2 { font-size: calc(clamp(21px, 4vw, 26px) * var(--theme-text-scale, 1)); line-height: 1.45; font-weight: 700; letter-spacing: -.025em; overflow-wrap: anywhere; }
 .td-dialog h3 { font-size: 14px; font-weight: 650; }
 .td-heading-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-bottom: 9px; }
 .td-cover { display: block; width: 100%; max-height: 250px; aspect-ratio: 2.6; object-fit: cover; }
@@ -95,7 +95,7 @@
 .td-workflow .td-workflow-note { margin-top: 8px; }
 .td-property { display: grid; gap: 2px; }
 .td-property dt { color: var(--muted); font-size: 11px; }
-.td-property dd { margin: 0; font-size: 13px; overflow-wrap: anywhere; }
+.td-property dd { margin: 0; font-size: calc(13px * var(--theme-text-scale, 1)); overflow-wrap: anywhere; }
 .td-wide { grid-column: 1 / -1; }
 .td-assignee-names { display: flex; flex-wrap: wrap; gap: 6px 15px; }
 .td-assignee-names > span { display: inline-flex; align-items: center; gap: 6px; }

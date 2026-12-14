@@ -2,7 +2,7 @@
   container-type: inline-size;
   min-width: 0;
   color: var(--text);
-  font-size: 13px;
+  font-size: calc(13px * var(--theme-text-scale, 1));
   line-height: 1.55;
 }
 .mt-view *, .mt-view *::before, .mt-view *::after { box-sizing: border-box; }
@@ -111,7 +111,7 @@
 }
 .mt-task-row { cursor: pointer; }
 .mt-task-row:hover { background: var(--surface-2); }
-.mt-task-row td { height: 50px; vertical-align: middle; }
+.mt-task-row td { height: calc(50px * var(--theme-spacing-scale, 1)); vertical-align: middle; }
 .mt-task-name { display: flex; align-items: center; gap: 12px; min-width: 0; }
 .mt-name-stack { min-width: 0; }
 .mt-card-id { color: var(--muted); font: 650 12px/1.4 ui-monospace, monospace; white-space: nowrap; letter-spacing: .015em; }
@@ -127,7 +127,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 13px;
+  font-size: calc(13px * var(--theme-text-scale, 1));
   line-height: 1.6;
   font-weight: 500;
 }
@@ -263,8 +263,8 @@
 .mt-column-menu button { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 5px 9px; border: 0; border-radius: 5px; background: transparent; color: inherit; text-align: start; font-weight: 550; }
 .mt-column-menu button:is(:hover, :focus-visible) { background: var(--surface-2); }
 .mt-column-menu button.danger { margin-top: 4px; border-top: 1px solid var(--line); border-radius: 0 0 5px 5px; color: light-dark(#ae4140, #ec9893); }
-.mt-card-list { display: grid; gap: 8px; }
-.mt-task-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 14px; }
+.mt-card-list { display: grid; gap: calc(8px * var(--theme-spacing-scale, 1)); }
+.mt-task-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: calc(14px * var(--theme-spacing-scale, 1)); }
 .mt-list-card[data-progress-phase="todo"] { --progress-color: light-dark(#c79717, #f2c85d); }
 .mt-list-card[data-progress-phase="doing"] { --progress-color: var(--tone-slate-blue); }
 .mt-list-card[data-progress-phase="done"] { --progress-color: var(--tone-emerald); }
@@ -274,9 +274,9 @@
   --card-ink: color-mix(in srgb, var(--status-color) 74%, var(--text));
   display: flex;
   flex-direction: column;
-  gap: 13px;
-  min-height: 149px;
-  padding: 15px;
+  gap: calc(13px * var(--theme-spacing-scale, 1));
+  min-height: calc(149px * var(--theme-spacing-scale, 1));
+  padding: calc(15px * var(--theme-spacing-scale, 1));
   border: 1px solid var(--card-edge);
   border-top: 3px solid var(--progress-color);
   border-radius: 14px;
@@ -306,7 +306,7 @@
 .mt-task-name .mt-card-actions { margin-inline-start: auto; }
 .mt-task-folder-tag { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 6px; border-radius: 6px; background: var(--surface-2); color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .mt-list-card .mt-title-line { flex-wrap: wrap; }
-.mt-list-card .mt-title-button { max-width: 100%; padding-block: 1px; white-space: normal; font-size: 15px; font-weight: 700; }
+.mt-list-card .mt-title-button { max-width: 100%; padding-block: 1px; white-space: normal; font-size: calc(15px * var(--theme-text-scale, 1)); font-weight: 700; }
 .mt-list-card .mt-title-button > span,
 .mt-list-card-description { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
 .mt-list-card .mt-title-button > span { -webkit-line-clamp: 2; }

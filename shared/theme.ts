@@ -6,6 +6,30 @@ export const themeChoices = {
   fit: { cover: 'เต็มพื้นที่', repeat: 'เรียงซ้ำ' },
 } as const;
 
+export const themeColors = {
+  background: { label: 'พื้นพื้นที่ทำงาน', light: '#ffffff', dark: '#151e2c' },
+  surface: { label: 'การ์ดและแผง', light: '#ffffff', dark: '#1b2636' },
+  navigation: { label: 'แถบเมนู', light: '#f2f7ff', dark: '#172231' },
+  text: { label: 'ข้อความ', light: '#172741', dark: '#edf3fc' },
+} as const;
+
+export const themeRanges = {
+  textScale: { label: 'ขนาดตัวอักษร', min: 90, max: 125, value: 100, unit: '%' },
+  radius: { label: 'ความโค้งของการ์ด', min: 0, max: 30, value: 12, unit: ' px' },
+  photoVeil: { label: 'ความทึบของสีทับรูป', min: 65, max: 95, value: 78, unit: '%' },
+} as const;
+
+export const themeDetails = {
+  density: { compact: 'กระชับ', comfortable: 'โปร่ง' },
+  shadow: { flat: 'ไม่มีเงา', soft: 'เงาบาง', raised: 'เงาชัด' },
+  photoPosition: { center: 'กึ่งกลาง', top: 'ด้านบน', bottom: 'ด้านล่าง', left: 'ด้านซ้าย', right: 'ด้านขวา' },
+} as const;
+
+export type ThemeCustomization = Partial<
+  Record<keyof typeof themeColors, string> & Record<keyof typeof themeRanges, number>
+  & { [Key in keyof typeof themeDetails]: keyof typeof themeDetails[Key] }
+>;
+
 export interface Theme {
   accent: string;
   mode: keyof typeof themeChoices.mode;
@@ -13,6 +37,7 @@ export interface Theme {
   font: keyof typeof themeChoices.font;
   cards: keyof typeof themeChoices.cards;
   fit: keyof typeof themeChoices.fit;
+  custom?: ThemeCustomization;
 }
 
 export const defaultTheme: Theme = {
@@ -41,7 +66,28 @@ export function themeChoice<Key extends keyof typeof themeChoices>(key: Key, val
     ? value as keyof typeof themeChoices[Key] & string : undefined;
 }
 
+export function normalizeThemeCustomization(input: unknown): ThemeCustomization | undefined {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
+  const settings: Record<string, string | number> = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (Object.hasOwn(themeColors, key) && typeof value === 'string' && themeHexPattern.test(value)) {
+      settings[key] = value.toLowerCase();
+    } else if (Object.hasOwn(themeRanges, key) && typeof value === 'number' && Number.isInteger(value)) {
+      const { min, max } = themeRanges[key as keyof typeof themeRanges];
+      if (value < min || value > max) return undefined;
+      settings[key] = value;
+    } else if (Object.hasOwn(themeDetails, key) && typeof value === 'string'
+      && Object.hasOwn(themeDetails[key as keyof typeof themeDetails], value)) {
+      settings[key] = value;
+    } else return undefined;
+  }
+  return settings;
+}
+
 export function sameTheme(left: Theme, right: Theme) {
+  const custom = Object.entries(left.custom ?? {});
   return left.accent === right.accent && left.mode === right.mode && left.backdrop === right.backdrop
-    && left.font === right.font && left.cards === right.cards && left.fit === right.fit;
+    && left.font === right.font && left.cards === right.cards && left.fit === right.fit
+    && custom.length === Object.keys(right.custom ?? {}).length
+    && custom.every(([key, value]) => value === right.custom?.[key as keyof ThemeCustomization]);
 }

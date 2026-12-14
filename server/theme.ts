@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { defaultTheme, normalizeThemeAccent, themeChoice, type Theme } from '../shared/theme.ts';
+import { defaultTheme, normalizeThemeAccent, normalizeThemeCustomization, themeChoice, type Theme } from '../shared/theme.ts';
 import { currentUser, digest, sessionToken } from './accounts.ts';
 import type { ImageService } from './comment-files.ts';
 import { cleanupAfterCommit, cleanupQueuedImages, queueCleanup, sendImage } from './entity-images.ts';
@@ -9,15 +9,16 @@ import { readImageForm, readJson } from './request.ts';
 import type { UploadedImage } from './resource.ts';
 import { ApiError } from './task-validation.ts';
 
-function parseTheme(input: Record<string, unknown>): Theme {
+function parseTheme(input: Record<string, unknown>, previous?: Theme['custom']): Theme {
   const accent = normalizeThemeAccent(input.accent);
   const mode = themeChoice('mode', input.mode);
   const backdrop = themeChoice('backdrop', input.backdrop);
   const font = themeChoice('font', input.font);
   const cards = themeChoice('cards', input.cards);
   const fit = themeChoice('fit', input.fit);
-  if (!accent || !mode || !backdrop || !font || !cards || !fit) throw new ApiError(400, 'กรุณาตรวจสอบค่าธีมที่เลือก');
-  return { accent, mode, backdrop, font, cards, fit };
+  const custom = Object.hasOwn(input, 'custom') ? normalizeThemeCustomization(input.custom) : previous ?? {};
+  if (!accent || !mode || !backdrop || !font || !cards || !fit || !custom) throw new ApiError(400, 'กรุณาตรวจสอบค่าธีมที่เลือก');
+  return { accent, mode, backdrop, font, cards, fit, ...(Object.keys(custom).length ? { custom } : {}) };
 }
 
 function settingsChanged() {
@@ -41,7 +42,7 @@ export async function saveTheme(store: Store, req: IncomingMessage, service: Ima
     input = decoded as Record<string, unknown>;
   } else input = await readJson(req, 4096);
 
-  const theme = parseTheme(input);
+  const theme = parseTheme(input, user.theme.custom);
   if ((input.version ?? null) !== user.themeVersion) throw settingsChanged();
   const removeImage = input.removeImage === true;
   if (removeImage && image) throw new ApiError(400, 'กรุณาเลือกระหว่างเปลี่ยนรูปกับลบรูปพื้นหลัง');
