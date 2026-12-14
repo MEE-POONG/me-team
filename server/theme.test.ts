@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import test from 'node:test';
-import { defaultTheme } from '../shared/theme.ts';
+import { defaultTheme, themePresets } from '../shared/theme.ts';
 import { digest } from './accounts.ts';
 import type { ImageService } from './comment-files.ts';
 import { makeServer } from './main.ts';
@@ -66,6 +66,7 @@ test('a personal theme validates settings, saves its photo atomically, and survi
   assert.deepEqual((await settings()).theme, { ...defaultTheme, accent: 'green', mode: 'dark' });
   assert.equal((await send('', 'theme', defaultTheme)).status, 401);
   assert.equal((await send('owner', 'theme', { ...defaultTheme, accent: 'url(image)' })).status, 400);
+  assert.equal((await send('owner', 'theme', { ...defaultTheme, font: 'unknown' })).status, 400);
   assert.equal((await send('owner', 'theme', { ...defaultTheme, custom: { background: 'url(image)' } })).status, 400);
   assert.equal((await send('owner', 'theme', { ...defaultTheme, custom: { textScale: 126 } })).status, 400);
   const appearance = { background: '#E9DFFB', surface: '#F5F0FF', navigation: '#E4DBEF', text: '#201734',
@@ -113,4 +114,10 @@ test('a personal theme validates settings, saves its photo atomically, and survi
   assert.equal(images.size, 0);
   assert.equal((await send('owner', path)).status, 404);
   assert.deepEqual((await settings('second-session')).theme, defaultTheme);
+
+  const songkran = themePresets.find(preset => preset.id === 'songkran')!.theme;
+  const festival = await send('owner', 'theme', { ...songkran, version: (await reset.json()).version });
+  assert.equal(festival.status, 200);
+  assert.deepEqual((await settings('second-session')).theme, songkran);
+  assert.equal(songkran.font, 'kanit');
 });

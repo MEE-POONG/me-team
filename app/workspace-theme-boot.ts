@@ -1,3 +1,5 @@
+import { themeChoices } from '../shared/theme';
+
 // Runs synchronously before first paint on workspace routes so the loading skeleton uses the active theme.
 export const workspaceThemeBootScript = `(() => {
   try {
@@ -14,7 +16,7 @@ export const workspaceThemeBootScript = `(() => {
     if (theme.backdrop === 'plain' || theme.backdrop === 'aurora' || theme.backdrop === 'grid' || theme.backdrop === 'dots' || theme.backdrop === 'photo') {
       root.dataset.themeBackdrop = theme.backdrop;
     }
-    if (theme.font === 'original' || theme.font === 'system' || theme.font === 'serif') root.dataset.themeFont = theme.font;
+    if (${JSON.stringify(Object.keys(themeChoices.font))}.includes(theme.font)) root.dataset.themeFont = theme.font;
     if (theme.cards === 'classic' || theme.cards === 'square' || theme.cards === 'rounded') root.dataset.themeCards = theme.cards;
     if (theme.fit === 'cover' || theme.fit === 'repeat') root.dataset.themeFit = theme.fit;
     if (typeof saved.hue === 'string' && hex.test(saved.hue)) root.style.setProperty('--theme-hue', saved.hue);

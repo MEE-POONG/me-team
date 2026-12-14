@@ -1,10 +1,11 @@
-import { defaultTheme, normalizeThemeCustomization, sameTheme, themeChoice, themeChoices, themeColor, themeColors, themeDetails, themePresets, themeRanges, type Theme, type ThemeCustomization } from '../shared/theme';
+import { defaultTheme, normalizeThemeCustomization, sameTheme, themeChoice, themeChoices, themeColor, themeColors, themeDetails, themePresetGroups, themePresets, themeRanges, type Theme, type ThemeCustomization } from '../shared/theme';
 import { bindImagePreviews, imageEditor, validateImageSelection } from './entity-image';
 import { paintTheme } from './theme';
 import type { User } from './types';
 import { api, esc, icon, loadingPopup, setLoadingNotice } from './ui';
 
 type SavedTheme = { theme: Theme; version: string; themeImageUrl?: string };
+type PresetGroup = keyof typeof themePresetGroups;
 
 const shades = [
   ['blue', 'น้ำเงิน'], ['green', 'เขียว'], ['#008b82', 'เขียวอมฟ้า'], ['#db6350', 'พีช'],
@@ -51,10 +52,10 @@ export function openThemeEditor(user: User, saved: (result: SavedTheme) => Promi
         <div class="theme-controls">
           <fieldset class="theme-fieldset">
             <legend>ธีมสำเร็จรูป</legend>
-            <div class="theme-presets">${themePresets.map(preset => `<button type="button" class="theme-preset" data-theme-preset="${preset.id}" aria-pressed="false">
-              <span class="theme-thumbnail" data-thumbnail="${preset.id}" aria-hidden="true"><i></i><b></b><span></span></span>
-              <span class="theme-preset-label">${preset.name}<i>${icon('check', 14)}</i></span>
-            </button>`).join('')}</div>
+            <div class="theme-preset-groups" role="group" aria-label="หมวดธีมสำเร็จรูป">
+              ${Object.entries(themePresetGroups).map(([group, label]) => `<button type="button" data-theme-group="${group}" aria-controls="theme-preset-grid" aria-pressed="false">${label}</button>`).join('')}
+            </div>
+            <div class="theme-presets" id="theme-preset-grid"></div>
           </fieldset>
           <fieldset class="theme-fieldset theme-custom">
             <legend>ปรับเอง</legend>
@@ -65,7 +66,6 @@ export function openThemeEditor(user: User, saved: (result: SavedTheme) => Promi
             <div class="theme-fields">
               ${field('mode', 'โหมดหน้าจอ', draft.mode, user.demo)}
               ${field('backdrop', 'พื้นหลัง', draft.backdrop, user.demo)}
-              ${field('font', 'แบบอักษร', draft.font, user.demo)}
               ${field('cards', 'มุมการ์ด', draft.cards, user.demo)}
             </div>
             ${user.demo ? '<p class="form-help">เข้าสู่ระบบด้วยบัญชีจริงเพื่อใช้รูปพื้นหลังของคุณ</p>' : ''}
@@ -83,6 +83,7 @@ export function openThemeEditor(user: User, saved: (result: SavedTheme) => Promi
           </fieldset>
           <fieldset class="theme-fieldset theme-section">
             <legend>ตัวอักษรและการ์ด</legend>
+            ${field('font', 'ฟอนต์', draft.font, user.demo)}
             <div class="theme-fields">${detailChoice('density', 'ระยะห่างของรายการ')}${detailChoice('shadow', 'เงาการ์ด')}</div>
             <div class="theme-detail-ranges">${rangeControl('textScale')}${rangeControl('radius')}</div>
           </fieldset>
@@ -129,7 +130,8 @@ export function openThemeEditor(user: User, saved: (result: SavedTheme) => Promi
   const photoSection = form.querySelector<HTMLElement>('[data-theme-photo-section]');
   const error = dialog.querySelector<HTMLElement>('[data-theme-error]')!;
   const submit = form.querySelector<HTMLButtonElement>('button[type="submit"]')!;
-  const presets = [...dialog.querySelectorAll<HTMLButtonElement>('[data-theme-preset]')];
+  const presetGrid = dialog.querySelector<HTMLElement>('#theme-preset-grid')!;
+  const groups = [...dialog.querySelectorAll<HTMLButtonElement>('[data-theme-group]')];
   const swatches = [...dialog.querySelectorAll<HTMLButtonElement>('[data-theme-accent]')];
   const customControls = [...form.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-theme-detail]')];
   const customValues = new Map([...form.querySelectorAll<HTMLOutputElement>('[data-theme-value]')]
@@ -138,6 +140,18 @@ export function openThemeEditor(user: User, saved: (result: SavedTheme) => Promi
     .map(button => [button.dataset.resetDetail, button]));
   let saving = false;
   let syncing = false;
+
+  function showPresetGroup(group: PresetGroup) {
+    for (const button of groups) button.setAttribute('aria-pressed', String(button.dataset.themeGroup === group));
+    const visible = themePresets.filter(preset => preset.group === group);
+    presetGrid.innerHTML = visible.map(preset => `<button type="button" class="theme-preset" data-theme-preset="${preset.id}" aria-pressed="${sameTheme(preset.theme, draft)}">
+      <span class="theme-thumbnail" aria-hidden="true"><i></i><b></b><span></span></span>
+      <span class="theme-preset-label">${preset.name}<i aria-hidden="true">${icon('check', 14)}</i></span>
+    </button>`).join('');
+    for (const [index, thumbnail] of [...presetGrid.querySelectorAll<HTMLElement>('.theme-thumbnail')].entries()) {
+      paintTheme(thumbnail, visible[index].theme);
+    }
+  }
 
   function selectedPhoto() {
     const chosen = form.querySelector<HTMLImageElement>('[data-image-preview]:not([hidden]) img');
@@ -148,7 +162,10 @@ export function openThemeEditor(user: User, saved: (result: SavedTheme) => Promi
     const photo = selectedPhoto();
     paintTheme(preview, draft, photo);
     name.textContent = themeName(draft);
-    for (const [index, preset] of themePresets.entries()) presets[index].setAttribute('aria-pressed', String(sameTheme(preset.theme, draft)));
+    const chosenPreset = themePresets.find(preset => sameTheme(preset.theme, draft));
+    for (const button of presetGrid.querySelectorAll<HTMLButtonElement>('[data-theme-preset]')) {
+      button.setAttribute('aria-pressed', String(button.dataset.themePreset === chosenPreset?.id));
+    }
     for (const swatch of swatches) swatch.setAttribute('aria-pressed', String(swatch.dataset.themeAccent === draft.accent));
     if (photoControls) photoControls.hidden = draft.backdrop !== 'photo' && !remove?.checked;
     if (photoSection) photoSection.hidden = Boolean(photoControls?.hidden);
@@ -215,9 +232,12 @@ export function openThemeEditor(user: User, saved: (result: SavedTheme) => Promi
     const button = (event.target as Element).closest<HTMLButtonElement>('button');
     if (!button || saving) return;
     if (button.hasAttribute('data-theme-close')) return dialog.close();
+    const group = button.dataset.themeGroup;
+    if (group && Object.hasOwn(themePresetGroups, group)) return showPresetGroup(group as PresetGroup);
     if (button.dataset.resetDetail) return setDetail(button.dataset.resetDetail);
     if (button.hasAttribute('data-theme-reset')) {
       draft = { ...defaultTheme };
+      showPresetGroup('everyday');
       if (picker) {
         picker.value = '';
         picker.dispatchEvent(new Event('change', { bubbles: true }));
@@ -305,7 +325,7 @@ export function openThemeEditor(user: User, saved: (result: SavedTheme) => Promi
   });
 
   document.body.append(dialog);
-  for (const [index, preset] of themePresets.entries()) paintTheme(presets[index].querySelector<HTMLElement>('.theme-thumbnail')!, preset.theme);
+  showPresetGroup(themePresets.find(preset => sameTheme(preset.theme, original))?.group ?? 'everyday');
   renderPreview();
   dialog.showModal();
   return () => { if (dialog.open) dialog.close(); };
