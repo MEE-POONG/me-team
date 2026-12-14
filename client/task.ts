@@ -118,8 +118,8 @@ function taskFamily(task: DraftTask, tasks: Task[]) {
   return { children, leaves };
 }
 
-function property(label: string, value: string) {
-  return `<div class="td-property"><dt>${esc(label)}</dt><dd>${value}</dd></div>`;
+function property(label: string, symbol: string, value: string, wide = false) {
+  return `<div class="td-property${wide ? ' td-wide' : ''}"><dt>${icon(symbol, 15)}${esc(label)}</dt><dd>${value}</dd></div>`;
 }
 
 function commentImage(comment: TaskComment, taskId: string) {
@@ -504,7 +504,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       const count = leaves.filter(item => item.status === key).length;
       return count ? `<span>${esc(statusLabel[key])} ${count}</span>` : '';
     }).join('');
-    return `<section class="td-section"><div class="td-section-head"><h3>งานย่อย <small>${children.length}</small></h3>
+    return `<section class="td-section" aria-labelledby="td-subtasks-title"><div class="td-section-head"><h3 id="td-subtasks-title">${icon('list-tree', 18)}งานย่อย <small>${children.length}</small></h3>
       ${canAddChild ? action('child', 'เพิ่มงานย่อย', 'plus', 'td-btn-plain') : ''}</div>
       ${children.length ? `<div class="td-subtasks">${children.map(child => `<div class="td-subtask-row">
         <button type="button" data-act="open" data-id="${esc(child.id)}"><span>${icon('corner-down-right', 14)}${esc(child.title)} ${taskCardId(child.id,child.taskKey)}</span>${task.parentId ? '' : statusChip(child.status)}${icon('chevron-right', 14)}</button>
@@ -519,7 +519,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const steps = workflowSteps(workflow, task.requiresTest);
     if (task.status === 'rework' && !steps.includes('rework')) steps.splice(1, 0, 'rework');
     const index = steps.indexOf(task.status);
-    return `<section class="td-workflow" aria-labelledby="td-workflow-heading"><div class="td-workflow-heading"><h3 id="td-workflow-heading">ขั้นตอนของงาน</h3>${taskFieldSlot('workflow', esc(workflowNames[workflow]))}</div>
+    return `<section class="td-workflow" aria-labelledby="td-workflow-heading"><div class="td-workflow-heading"><h3 id="td-workflow-heading">${icon('workflow', 16)}ขั้นตอนของงาน</h3>${taskFieldSlot('workflow', esc(workflowNames[workflow]))}</div>
       <ol class="td-step-list">${steps.map((step, i) => `<li${step === task.status ? ' aria-current="step"' : ''} class="${i < index ? 'td-step-done' : ''}"><i aria-hidden="true"></i>${esc(statusLabel[step])}</li>`).join('')}</ol>
       ${feedbackBlock(details?.reviewFeedback)}
       ${task.canEdit && task.canManageStructure !== false && !task.shared ? '<p class="td-workflow-note">ลากการ์ดบนบอร์ดรวมเพื่อเปลี่ยนสถานะ</p>' : ''}
@@ -530,7 +530,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const items = details?.checklist ?? [];
     const editable = task.canEdit !== false;
     const canSubmit = !pendingChecklistAdd || canRetryChecklistAdd(pendingChecklistAdd);
-    return `<div class="td-section-head"><h3 id="td-checklist-title">เช็กลิสต์ <small aria-live="polite">${items.filter(item=>item.done).length}/${items.length}</small></h3></div>
+    return `<div class="td-section-head"><h3 id="td-checklist-title">${icon('list-checks', 18)}เช็กลิสต์ <small aria-live="polite">${items.filter(item=>item.done).length}/${items.length}</small></h3></div>
       ${items.length ? `<ul class="td-checklist-items">${items.map(item=>`<li>
         <label><input type="checkbox" data-checklist-item="${esc(item.id)}"${item.done?' checked':''}${editable?'':' disabled'}><span>${esc(item.title)}</span></label>
         ${editable ? `<button type="button" class="td-icon-btn" data-act="remove-checklist" data-id="${esc(item.id)}" data-expected-done="${item.done}" aria-label="ลบรายการ ${esc(item.title)}">${icon('trash-2',15)}</button>` : ''}
@@ -636,7 +636,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   function taskAttachmentsBody() {
     const files = details?.attachments ?? [];
     if (!files.length && !canUploadFiles()) return '';
-    return `<div class="td-section-head"><h3>ไฟล์แนบของงาน</h3>
+    return `<div class="td-section-head"><h3 id="td-files-title">${icon('folder-open', 18)}ไฟล์แนบของงาน</h3>
       ${canUploadFiles() ? `${action('attach-task-files', 'แนบไฟล์', 'folder-open', 'td-btn-secondary', 'aria-label="แนบไฟล์ในรายละเอียดงาน" aria-describedby="td-task-file-help"')}<input type="file" name="task-files" multiple hidden>` : ''}</div>
       ${canUploadFiles() ? '<p class="form-help" id="td-task-file-help">สูงสุด 10 ไฟล์ รวมไม่เกิน 20 MB ต่อครั้ง</p>' : ''}
       ${attachmentList(files, taskId, undefined, canUploadFiles()) || '<p class="td-empty-mini">ยังไม่มีไฟล์แนบ</p>'}`;
@@ -746,8 +746,8 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   function descriptionSection(compact: boolean) {
     const editable = task.canEdit !== false || task.canEditAsAdvisor;
     if (!editable && compact && !task.descriptionHtml && !task.description) return '';
-    return `<section class="td-section${editable ? ' td-description-editable' : ''}" aria-labelledby="td-description-label">
-      <div class="td-section-head"><h3 id="td-description-label">รายละเอียด</h3>
+    return `<section class="td-section td-document-description${editable ? ' td-description-editable' : ''}" aria-labelledby="td-description-label">
+      <div class="td-section-head"><h3 id="td-description-label">${icon('clipboard-list', 18)}รายละเอียด</h3>
         ${editable ? action('edit-description', 'แก้ไขรายละเอียด', 'pencil', 'td-btn-plain') : ''}</div>
       <div data-description-panel>${descriptionView()}</div>
       <p data-description-status class="td-description-status" role="status"></p>
@@ -771,35 +771,41 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const hasParentChoices = Boolean(parent) && taskParentChoices(task as Task,state).length > 0;
     const badges = `${compact ? '' : statusChip(task.status)}${task.shared ? `<span class="td-access-note">${icon(task.canEdit ? 'pencil' : 'eye', 14)}${task.canEdit ? 'แก้ไขได้' : 'ดูได้'}</span>` : ''}`;
     const meta = [
-      !task.shared && (!compact || project) ? property('โปรเจกต์', taskFieldSlot('projectId', project ? esc(project.name) : 'ไม่ได้ระบุ')) : '',
+      !task.shared && (!compact || project) ? property('โปรเจกต์', 'folder', taskFieldSlot('projectId', project ? esc(project.name) : 'ไม่ได้ระบุ')) : '',
       hasParentChoices || task.parentId && drafts?.readStructure('parentId')
-        ? property('งานหลัก', taskFieldSlot('parentId',esc(parent?.title ?? 'งานหลักปัจจุบัน'),hasParentChoices)) : '',
-      editable || !compact || task.startDate ? property('วันที่เริ่ม', taskFieldSlot('startDate', dueDate(task.startDate))) : '',
-      editable || !compact || task.dueDate ? property('กำหนดส่ง', taskFieldSlot('dueDate', dueDate(task.dueDate))) : '',
-      editable || !compact || task.priority !== 'normal' ? property('ความสำคัญ', taskFieldSlot('priority', esc(priorityLabel[task.priority]))) : '',
-      editable || !compact || task.blocked ? property('ป้ายติดปัญหา', taskFieldSlot('blocked', task.blocked ? `<span class="td-blocked">${icon('flag', 13)}ติดปัญหา</span>` : 'ไม่มีป้าย')) : '',
-      (!task.shared && (editable || !compact || assignees.length)) || (task.shared && task.assigneeIds.includes(state.user.id)) ? `<div class="td-property td-wide"><dt>ผู้รับผิดชอบ</dt><dd>${taskFieldSlot('assigneeIds', task.shared ? 'คุณ' : assignees.length ? `<div class="td-assignee-names">${assignees.map(person => `<span>${avatar(person)}${esc(person.name)}</span>`).join('')}</div>` : 'ยังไม่ได้มอบหมาย')}</dd></div>` : '',
+        ? property('งานหลัก', 'list-tree', taskFieldSlot('parentId',esc(parent?.title ?? 'งานหลักปัจจุบัน'),hasParentChoices)) : '',
+      editable || !compact || task.startDate ? property('วันที่เริ่ม', 'calendar', taskFieldSlot('startDate', dueDate(task.startDate))) : '',
+      editable || !compact || task.dueDate ? property('กำหนดส่ง', 'calendar-check', taskFieldSlot('dueDate', dueDate(task.dueDate))) : '',
+      editable || !compact || task.priority !== 'normal' ? property('ความสำคัญ', 'activity', taskFieldSlot('priority', esc(priorityLabel[task.priority]))) : '',
+      editable || !compact || task.blocked ? property('ป้ายติดปัญหา', 'flag', taskFieldSlot('blocked', task.blocked ? `<span class="td-blocked">${icon('flag', 13)}ติดปัญหา</span>` : 'ไม่มีป้าย')) : '',
+      (!task.shared && (editable || !compact || assignees.length)) || (task.shared && task.assigneeIds.includes(state.user.id))
+        ? property('ผู้รับผิดชอบ', 'users', taskFieldSlot('assigneeIds', task.shared ? 'คุณ' : assignees.length
+          ? `<div class="td-assignee-names">${assignees.map(person => `<span>${avatar(person)}${esc(person.name)}</span>`).join('')}</div>`
+          : 'ยังไม่ได้มอบหมาย'), true) : '',
     ].join('');
-    return `<div class="td-intro"><div class="td-heading-row">${taskCardId(task.id,task.taskKey)}${badges}</div>${taskFieldSlot('title', esc(task.title))}${waitingNotice(task)}</div>
-      ${compact ? feedbackBlock(details?.reviewFeedback) : workflowPanel()}
-      ${meta ? `<dl class="td-meta">${meta}</dl>` : ''}`;
+    return `<header class="td-intro"><div class="td-heading-row">${taskCardId(task.id,task.taskKey)}${badges}</div>${taskFieldSlot('title', esc(task.title))}${waitingNotice(task)}</header>
+      ${meta ? `<dl class="td-meta" aria-label="ข้อมูลงาน">${meta}</dl>` : ''}
+      ${compact ? feedbackBlock(details?.reviewFeedback) : workflowPanel()}`;
   }
 
   function taskCover() {
     const cover = entityImageSrc('tasks', task.id, task.imageUrl);
-    if (!cover && !canEditTaskDetailField('cover', task as Task)) return '';
-    return `<div class="td-section-head"><h3>รูปปกงาน</h3>${cover ? `<a href="${esc(cover)}" target="_blank" rel="noopener noreferrer" class="td-text-btn">เปิดรูปปก</a>` : ''}</div>
-      ${taskFieldSlot('cover', cover ? `<img class="td-cover" src="${esc(cover)}" alt="รูปปกงาน ${esc(task.title)}">` : '<p class="td-empty-mini">ยังไม่มีรูปปก</p>')}`;
+    if (!cover) return canEditTaskDetailField('cover', task as Task)
+      ? `<div class="td-inline-field" data-task-field="cover">${action('edit-task-field', 'เพิ่มรูปปก', 'plus', 'td-btn-plain td-cover-add', 'data-field="cover"')}</div>`
+      : '';
+    return taskFieldSlot('cover', `<a class="td-cover-link" href="${esc(cover)}" target="_blank" rel="noopener noreferrer" aria-label="เปิดรูปปกงาน">
+      <img class="td-cover" src="${esc(cover)}" alt="รูปปกงาน ${esc(task.title)}" decoding="async"></a>`);
   }
 
   function detailBody(state: AppState) {
     const compact = Boolean(task.parentId);
     subtaskMarkup = subtasks(state);
-    return `<div data-task-overview>${taskOverview(state)}</div>
-      ${descriptionSection(compact)}
-      <section class="td-section td-task-attachments" data-task-files-panel>${taskAttachmentsBody()}</section>
-      <section class="td-section" data-task-cover>${taskCover()}</section>
+    return `<article class="td-document" aria-labelledby="td-title">
+      <div class="td-document-cover" data-task-cover>${taskCover()}</div>
+      <div data-task-overview>${taskOverview(state)}</div>
       <p class="td-description-status" data-task-field-status role="status"></p>
+      ${descriptionSection(compact)}
+      <section class="td-section td-task-attachments" data-task-files-panel aria-labelledby="td-files-title">${taskAttachmentsBody()}</section>
       <div data-task-subtasks>${subtaskMarkup}</div>
       ${compact ? `<section class="td-section td-checklist" aria-labelledby="td-checklist-title">
         <div data-checklist-body>${checklistBody()}</div>
@@ -807,7 +813,8 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         <div class="td-attach-actions" data-checklist-draft-actions>${checklistDraftActions()}</div>
       </section>` : ''}
       ${compact && task.workAccessRootId ? '<section class="td-section" data-work-contributions aria-labelledby="work-contribution-title"></section>' : ''}
-      <section class="td-section td-activity"><div class="td-tabbar" aria-label="กิจกรรมของงาน">${['comments', 'history'].map(item => `<button type="button" data-act="tab" data-tab="${item}" aria-pressed="${tab === item}">${icon(item === 'comments' ? 'message-square' : 'history', 16)}${item === 'comments' ? 'ความคิดเห็น' : 'ประวัติ'}</button>`).join('')}</div><div class="td-activity-panel"></div></section>`;
+      <section class="td-section td-activity" aria-label="กิจกรรมของงาน"><div class="td-tabbar">${['comments', 'history'].map(item => `<button type="button" data-act="tab" data-tab="${item}" aria-pressed="${tab === item}">${icon(item === 'comments' ? 'message-square' : 'history', 16)}${item === 'comments' ? 'ความคิดเห็น' : 'ประวัติ'}</button>`).join('')}</div><div class="td-activity-panel"></div></section>
+    </article>`;
   }
 
   function renderWorkContributions() {

@@ -11,7 +11,7 @@ import { legacyProfileDetailIdPattern, mergeProfileDetailChanges, profileDetailC
   profileDetailRowsOf, profileDetailValue, profileDisplayFields, profileEditFields, profileEditValues, profileEditConflictCode,
   sameProfileValue, type ProfileDetail, type ProfileDetailChange, type ProfileDetailRow, type ProfileDisplay,
   type ProfileEditValues, type ProfileSnapshot } from '../shared/profile.ts';
-import { defaultTheme, normalizeThemeAccent, themeChoice, type Theme } from '../shared/theme.ts';
+import { defaultTheme, normalizeThemeAccent, normalizeThemeCustomization, themeChoice, type Theme } from '../shared/theme.ts';
 import { revokeAccountMcpConnections } from './mcp-project-tokens.ts';
 import { closeCollaborationGrants } from './collaboration-invitations.ts';
 import { invalidateProjectBoards } from './project-activity.ts';
@@ -135,6 +135,7 @@ export async function currentUser(store:Store, req:IncomingMessage) {
     throw new ApiError(409,'บัญชีที่เปิดอยู่ในแท็บนี้เปลี่ยนแล้ว กรุณาโหลดหน้าล่าสุด',expectedAccountConflictCode);
   }
   const appearance = user.theme;
+  const custom = normalizeThemeCustomization(appearance?.custom);
   const theme: Theme = {
     accent: normalizeThemeAccent(appearance?.accent) ?? normalizeThemeAccent(user.accent) ?? defaultTheme.accent,
     mode: themeChoice('mode', user.mode) ?? defaultTheme.mode,
@@ -142,6 +143,7 @@ export async function currentUser(store:Store, req:IncomingMessage) {
     font: themeChoice('font', appearance?.font) ?? defaultTheme.font,
     cards: themeChoice('cards', appearance?.cards) ?? defaultTheme.cards,
     fit: themeChoice('fit', appearance?.fit) ?? defaultTheme.fit,
+    ...(custom && Object.keys(custom).length ? { custom } : {}),
   };
   const profileDetailRows = profileDetailRowsOf(Array.isArray(user.profileDetails) ? user.profileDetails : []);
   return {id:user.id, name:user.name, email:user.email ?? '', demo:Boolean(user.demo), accent:user.accent, mode:user.mode,

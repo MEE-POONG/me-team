@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import test from 'node:test';
-import { defaultTheme } from '../shared/theme.ts';
+import { defaultTheme, themePresets } from '../shared/theme.ts';
 import { digest } from './accounts.ts';
 import type { ImageService } from './comment-files.ts';
 import { makeServer } from './main.ts';
@@ -66,11 +66,16 @@ test('a personal theme validates settings, saves its photo atomically, and survi
   assert.deepEqual((await settings()).theme, { ...defaultTheme, accent: 'green', mode: 'dark' });
   assert.equal((await send('', 'theme', defaultTheme)).status, 401);
   assert.equal((await send('owner', 'theme', { ...defaultTheme, accent: 'url(image)' })).status, 400);
-  const custom = { ...defaultTheme, accent: '#FF6339', font: 'serif', cards: 'square', backdrop: 'grid' };
+  assert.equal((await send('owner', 'theme', { ...defaultTheme, font: 'unknown' })).status, 400);
+  assert.equal((await send('owner', 'theme', { ...defaultTheme, custom: { background: 'url(image)' } })).status, 400);
+  assert.equal((await send('owner', 'theme', { ...defaultTheme, custom: { textScale: 126 } })).status, 400);
+  const appearance = { background: '#E9DFFB', surface: '#F5F0FF', navigation: '#E4DBEF', text: '#201734',
+    textScale: 115, radius: 0, density: 'compact', shadow: 'flat', photoPosition: 'bottom', photoVeil: 83 };
+  const custom = { ...defaultTheme, accent: '#FF6339', font: 'serif', cards: 'square', backdrop: 'grid', custom: appearance };
   const saved = await send('owner', 'theme', custom);
   assert.equal(saved.status, 200);
   const { version, theme } = await saved.json();
-  assert.deepEqual(theme, { ...custom, accent: '#ff6339' });
+  assert.deepEqual(theme, { ...custom, accent: '#ff6339', custom: { ...appearance, background: '#e9dffb', surface: '#f5f0ff', navigation: '#e4dbef' } });
   assert.deepEqual((await settings('second-session')).theme, theme);
   assert.equal((await settings('other-account')).theme.accent, 'green');
   assert.equal((await send('second-session', 'theme', defaultTheme)).status, 409);
@@ -103,9 +108,16 @@ test('a personal theme validates settings, saves its photo atomically, and survi
   assert.equal(latest.theme.mode, 'system');
   assert.equal(latest.theme.accent, 'green');
   assert.equal(latest.themeImageUrl, themeImageUrl);
-  const reset = await send('owner', 'theme', { ...defaultTheme, version: latest.themeVersion, removeImage: true });
+  assert.deepEqual(latest.theme.custom, theme.custom);
+  const reset = await send('owner', 'theme', { ...defaultTheme, custom: {}, version: latest.themeVersion, removeImage: true });
   assert.equal(reset.status, 200);
   assert.equal(images.size, 0);
   assert.equal((await send('owner', path)).status, 404);
   assert.deepEqual((await settings('second-session')).theme, defaultTheme);
+
+  const songkran = themePresets.find(preset => preset.id === 'songkran')!.theme;
+  const festival = await send('owner', 'theme', { ...songkran, version: (await reset.json()).version });
+  assert.equal(festival.status, 200);
+  assert.deepEqual((await settings('second-session')).theme, songkran);
+  assert.equal(songkran.font, 'kanit');
 });
