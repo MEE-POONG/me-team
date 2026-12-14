@@ -1648,7 +1648,7 @@ export async function taskDetails(s:Store, actorId:string, taskId:string, includ
   });
   const draftScope = includeDraftContext && taskDraftScope(task);
   return {comments,history,reviewFeedback,checklist:task.checklist ?? [],attachments:taskFiles,
-    taskKey:task.taskKey,description:task.description ?? '',descriptionHtml:task.descriptionHtml ?? null,version:task.version,
+    taskKey:task.taskKey,storyPoints:task.storyPoints,description:task.description ?? '',descriptionHtml:task.descriptionHtml ?? null,version:task.version,
     descriptionRevision:taskDescriptionRevision(task),
     ...(draftScope ? {accountId:actorId,draftScope} : {}),
     ...(task.workAccessRootId && task.parentId ? {workContributions:task.workContributions ?? []} : {})};

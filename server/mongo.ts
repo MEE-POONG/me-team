@@ -43,7 +43,7 @@ const indexes:Record<string,IndexDescription[]> = {
     {key:{creatorId:1,creationRequestId:1},unique:true,partialFilterExpression:{creationRequestId:{$type:'string'}}},
     {key:{projectId:1,deletedBatch:1,status:1}}],
   assignments:[{key:{taskId:1,userId:1},unique:true},{key:{userId:1}}],
-  board_move_receipts:[{key:{taskId:1}}],
+  board_move_receipts:[{key:{taskId:1}}], planning_poker:[],
   checklist_add_receipts:[{key:{taskId:1}},{key:{expiresAt:1},expireAfterSeconds:0}],
   task_creation_receipts:[{key:{expiresAt:1},expireAfterSeconds:0}],
   project_creation_receipts:[{key:{workspaceId:1}}],

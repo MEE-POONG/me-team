@@ -5076,6 +5076,59 @@ test('quick creation on a shared board uses an opaque parent scope and preserves
   assert.deepEqual(await guest.call('POST','tasks',request,201),saved);
 });
 
+test('Planning Poker hides other ballots, enforces facilitator permissions and saves the agreed estimate', async t => {
+  const client = await fixture(t);
+  const owner = client(), teammate = client(), outsider = client();
+  const { id: ownerId } = await owner.register('poker-owner@example.test');
+  const { id: teammateId } = await teammate.register('poker-teammate@example.test');
+  await outsider.register('poker-outsider@example.test');
+  const { id: workspaceId } = await owner.call('POST', 'workspaces', { type: 'group', name: 'ทีมประเมินงาน' }, 201);
+  const { token } = await owner.call('POST', `workspaces/${workspaceId}/invites`);
+  await teammate.call('POST', 'join', { token });
+  const { id: projectId } = await owner.call('POST', 'projects', { workspaceId, name: 'โปรเจกต์ประเมินงาน' }, 201);
+  const { id } = await owner.call('POST', 'tasks', { workspaceId, projectId, title: 'ประเมินงานบนบอร์ด' }, 201);
+  const path = `tasks/${id}/planning-poker`;
+
+  await outsider.call('GET', path, undefined, 404);
+  assert.deepEqual(await teammate.call('GET', path), { canManage: false, canVote: true, storyPoints: null, round: null });
+  await teammate.call('POST', path, { action: 'start', roundId: null }, 403);
+  const { round } = await owner.call('POST', path, { action: 'start', roundId: null });
+  const roundId = round.id;
+  await owner.call('POST', path, { action: 'reveal', roundId }, 409);
+  await owner.call('POST', path, { action: 'finalize', roundId, value: 3 }, 409);
+  await teammate.call('POST', path, { action: 'vote', roundId, value: '8' }, 400);
+  await Promise.all([
+    owner.call('POST', path, { action: 'vote', roundId, value: 3 }),
+    teammate.call('POST', path, { action: 'vote', roundId, value: 8 }),
+  ]);
+  const votesHidden = await teammate.call('GET', path);
+  assert.deepEqual(votesHidden.round, { id: roundId, status: 'voting', voteCount: 2, myVote: 8 });
+  await teammate.call('POST', path, { action: 'reveal', roundId }, 403);
+  await teammate.call('POST', path, { action: 'vote', roundId, value: '?' });
+  const opened = await owner.call('POST', path, { action: 'reveal', roundId });
+  assert.deepEqual(opened.round.results, [{ value: 3, count: 1 }, { value: '?', count: 1 }]);
+  assert.deepEqual((await teammate.call('GET', path)).round.results, opened.round.results);
+  await teammate.call('POST', path, { action: 'vote', roundId, value: 5 }, 409);
+  await owner.call('POST', path, { action: 'finalize', roundId, value: '?' }, 400);
+  await teammate.call('POST', path, { action: 'finalize', roundId, value: 0 }, 403);
+  const finalized = await owner.call('POST', path, { action: 'finalize', roundId, value: 0 });
+  assert.equal(finalized.storyPoints, 0);
+  assert.equal(finalized.round.status, 'finalized');
+  assert.equal((await teammate.call('GET', `tasks/${id}`)).storyPoints, 0);
+  const summary = await teammate.call('GET', `state?view=summary&projectId=${projectId}`);
+  assert.equal(summary.tasks.find(task => task.id === id).storyPoints, 0);
+  const next = await owner.call('POST', path, { action: 'start', roundId });
+  assert.notEqual(next.round.id, roundId);
+  assert.equal(next.storyPoints, 0);
+  assert.equal(next.round.voteCount, 0);
+  await teammate.call('POST', path, { action: 'vote', roundId, value: 13 }, 409);
+  const wrongAccount = await teammate.request('POST', path, { action: 'vote', roundId: next.round.id, value: 1 }, {[expectedAccountHeader]:ownerId});
+  assert.equal(wrongAccount.status, 409);
+  await owner.call('POST', `workspaces/${workspaceId}/remove-member`, { userId: teammateId });
+  await teammate.call('GET', path, undefined, 404);
+  await teammate.call('POST', path, { action: 'vote', roundId: next.round.id, value: 1 }, 404);
+});
+
 test('checklist retries and stale removals preserve the latest shared items', async t => {
   const client = await fixture(t);
   const owner = client(), peer = client();

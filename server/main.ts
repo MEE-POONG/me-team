@@ -21,6 +21,7 @@ import { createDemo } from './seed.ts';
 import { getReminders, updateReminders } from './reminders.ts';
 import { getNotifications, updateNotifications } from './notifications.ts';
 import { loadThemeImage, saveTheme } from './theme.ts';
+import { changePlanningPoker, readPlanningPoker } from './planning-poker.ts';
 import { checkOrigin, readJson } from './request.ts';
 import { addTaskAttachments, loadCommentImage, loadFileAttachment, postCommentWithAttachments, removeTaskAttachment, saveTaskWithAttachments, type ImageService } from './comment-files.ts';
 import { downloadFileHeader } from './attachments.ts';
@@ -60,6 +61,7 @@ const taskProjectMoveReviewPath = /^\/api\/tasks\/([\w-]+)\/project-move$/;
 const taskCreationReceiptPath = /^\/api\/tasks\/creation-receipts\/([^/]*)$/;
 const taskCommentSubmissionPath = /^\/api\/tasks\/([\w-]+)\/comment-submissions\/([^/]*)$/;
 const taskChecklistSubmissionPath = /^\/api\/tasks\/([\w-]+)\/checklist-submissions\/([^/]*)$/;
+const planningPokerPath = /^\/api\/tasks\/([\w-]+)\/planning-poker$/;
 const projectMcpPath = /^\/api\/projects\/([\w-]+)\/mcp-tokens(?:\/([\w-]+))?$/;
 const inviteRecipientPath = /^\/api\/(tasks|projects)\/([\w-]+)\/invite-recipients$/;
 const collaborationInvitationsPath = '/api/collaboration/invitations';
@@ -272,6 +274,9 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
   if (taskProjectMove) return reviewTaskProjectMove(store,user.id,taskProjectMove[1],url.searchParams.get('expectedWorkspaceId') ?? undefined);
   const taskCreationReceipt = method === 'GET' && taskCreationReceiptPath.exec(path);
   if (taskCreationReceipt) return readQuickTaskCreationReceipt(store,user.id,taskCreationReceipt[1]);
+  const poker = planningPokerPath.exec(path);
+  if (poker && method === 'GET') return readPlanningPoker(store, user.id, poker[1]);
+  if (poker && method === 'POST') return changePlanningPoker(store, user.id, poker[1], body);
   const task = /^\/api\/tasks\/([\w-]+)(?:\/(comments|restore|undo|board|board-status|board-move|folder|checklist|advisor-details|parent|work-access|contributors))?$/.exec(path);
   if (task) {
     const [, id, action] = task;
@@ -554,7 +559,7 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       const stateStarted = method === 'GET' && path === '/api/state' ? performance.now() : null;
       const snapshot = stateStarted !== null || method === 'GET' && (memberProfilePath.test(path) || recentProjectsPath.test(path) || projectDeleteReviewPath.test(path) || projectOperationReceiptPath.test(path)
         || taskDeleteReviewPath.test(path) || taskProjectMoveReviewPath.test(path) || taskCreationReceiptPath.test(path)
-        || taskCommentSubmissionPath.test(path) || taskChecklistSubmissionPath.test(path) || teamInviteRecipientsPath.test(path)
+        || taskCommentSubmissionPath.test(path) || taskChecklistSubmissionPath.test(path) || planningPokerPath.test(path) || teamInviteRecipientsPath.test(path)
         || /^\/api\/tasks\/[\w-]+\/board$/.test(path));
       const result = await (snapshot ? readSnapshot : atomic)(store, tx => route(tx, req, res, url, body, getShareMail));
       if (stateStarted !== null) res.setHeader('Server-Timing', `state;dur=${(performance.now() - stateStarted).toFixed(1)}`);

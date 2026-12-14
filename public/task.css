@@ -438,11 +438,51 @@
 .td-document .td-subtasks [data-act="open"] { min-block-size: 42px; }
 .td-document .td-activity-panel { padding-block-start: 13px; }
 .td-document .td-comment-editor { inline-size: 100%; min-inline-size: 0; }
+.td-story-points {
+  display: inline-flex; align-items: center; gap: 4px; min-height: 32px; padding: 3px 6px;
+  border: 0; border-radius: 6px; background: var(--accent-soft); color: var(--accent-strong) !important;
+  font-weight: 650 !important; text-align: start;
+}
+.td-story-points:hover { background: color-mix(in srgb, var(--accent) 18%, var(--surface)); }
+.poker-dialog { width: min(640px, calc(100vw - 32px)); }
+.poker-heading { display: flex; min-width: 0; align-items: center; gap: 12px; }
+.poker-heading > span {
+  display: grid; flex: none; place-items: center; width: 40px; height: 40px;
+  border-radius: 10px; color: var(--accent-strong); background: var(--accent-soft);
+}
+.poker-heading p { color: var(--muted); overflow-wrap: anywhere; }
+.poker-body { display: grid; gap: 16px; }
+.poker-estimate {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px;
+  padding: 10px 14px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-2);
+}
+.poker-estimate strong { color: var(--accent-strong); font-variant-numeric: tabular-nums; }
+.poker-round { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; color: var(--muted); margin-bottom: 9px; }
+.poker-phase { padding: 2px 8px; border-radius: 99px; background: var(--accent-soft); color: var(--accent-strong); font-weight: 650; }
+.poker-deck { display: grid; grid-template-columns: repeat(auto-fit, minmax(44px, 1fr)); gap: 7px; margin-block: 12px; }
+.poker-card {
+  min-height: 54px; padding: 4px 2px; border: 1px solid var(--line); border-radius: 9px;
+  background: var(--surface); font-size: 1.13em !important; font-weight: 700 !important; font-variant-numeric: tabular-nums;
+}
+.poker-card:is(:hover, [aria-pressed="true"]) { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-strong); }
+.poker-card[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--accent); }
+.poker-results { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; }
+.poker-results > div { min-width: 62px; padding: 6px 9px; border: 1px solid var(--line); border-radius: 9px; text-align: center; }
+.poker-results dt { font-weight: 700; color: var(--accent-strong); }
+.poker-results dd { margin: 0; color: var(--muted); font-size: .88em; }
+.poker-finalize { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+.poker-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+.poker-actions .td-btn { min-height: 42px; }
+.poker-empty { color: var(--muted); }
+.poker-results + .poker-empty { margin-top: 12px; }
+.poker-error { color: light-dark(#a23b3b, #ffaaa7); }
+.poker-error:empty { display: none; }
 @media (max-width: 670px) {
   [data-mode="detail"] .td-document .td-meta { grid-template-columns: minmax(0, 1fr); }
   .td-document .td-property { grid-template-columns: minmax(7.1em, 34%) minmax(0, 1fr); }
 }
 @media (max-width: 590px) {
+  .poker-dialog { width: 100%; }
   .td-document-cover { margin-block-end: 8px; }
   .td-document .td-property:has(.td-inline-form) { grid-template-columns: minmax(0, 1fr); }
   .td-document .td-property:has(.td-inline-form) dt { padding-block-start: 0; }
