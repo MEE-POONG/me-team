@@ -1521,7 +1521,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
 
   function cancel() {
     if (mode === 'cover-retry') void finishCover();
-    else if (mode === 'create' && task?.parentId) resetDetail(task.parentId);
+    else if (mode === 'create' && task?.parentId && taskId) resetDetail(task.parentId);
     else if (mode === 'create') dismiss();
     else { taskFileDraft = []; mode = 'detail'; render(); }
   }
@@ -1934,7 +1934,9 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         if (hasInvitedAssignees) ctx.onCollaborationChange?.();
         const savedMessage = parentId ? 'สร้างงานย่อยแล้ว' : 'สร้างงานแล้ว';
         ctx.notify(hasInvitedAssignees ? `${savedMessage} ผู้ร่วมรับผิดชอบที่เพิ่มใหม่รอตอบรับ` : savedMessage);
-        resetDetail(parentId ?? savedId);
+        // Only return to parent details if that dialog was open before creating the subtask.
+        if (parentId && !taskId) dialog.close();
+        else resetDetail(parentId ?? savedId);
       });
     } catch (error) {
       handleError(error);

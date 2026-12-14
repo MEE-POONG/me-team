@@ -228,6 +228,8 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
   const project = () => state.projects.find(p => p.id === ui.projectId);
   const sharedProject = () => ui.page === 'shared' ? state.sharedProjects?.find(p => p.id === ui.projectId) : undefined;
   const boardTask = () => taskBoardId ? state.tasks.find(task => task.id === taskBoardId) : undefined;
+  const canManageBoardStructure = (parent: Task) => parent.canEdit && parent.canManageStructure !== false;
+  const canCreateOnBoard = (parent: Task) => parent.canCreateSubtasks || canManageBoardStructure(parent);
   const title = () => ui.page === 'project' ? project()?.name || 'โปรเจกต์' : sharedProject()?.name ?? pageNames[ui.page];
   const workspaceTasks = () => state.tasks.filter(t => t.workspaceId === ui.workspaceId);
   const projectScope = () => projectScopeForRoute(ui,linkedWorkLocation);
@@ -632,6 +634,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
         <div class="task-board-progress"></div>
       </div></div>
       <div class="heading-actions">
+        ${canCreateOnBoard(parent) ? `<button type="button" class="primary" data-action="create" aria-haspopup="dialog">${icon('plus', 18)}เพิ่มงาน</button>` : ''}
         ${parent.canManageWorkAccess ? `<button type="button" class="secondary" data-action="work-access" aria-haspopup="dialog">${icon('users',16)}สมาชิกงาน</button>` : ''}
         ${parent.canInvite || parent.canShare ? `<button type="button" class="secondary" data-action="board-invite" aria-haspopup="dialog">${icon('user-round-plus', 16)}${parent.canInvite ? 'เชิญร่วมงาน' : parent.projectId ? 'แชร์โปรเจกต์' : 'เชิญเพื่อน'}</button>` : ''}
         <button type="button" class="secondary" data-action="task-board-details">${icon('clipboard-list', 15)}รายละเอียดงาน</button>
@@ -765,12 +768,12 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
       app.querySelector('.task-board-progress').innerHTML = taskCardId(parent.id,parent.taskKey) + progress;
       const ids = new Set(tasks.map(task => task.id));
       const grandchildren = state.tasks.filter(task => task.parentId && ids.has(task.parentId));
-      const canManageStructure = parent.canEdit && parent.canManageStructure !== false;
+      const canManageStructure = canManageBoardStructure(parent);
       const canMoveCards = parent.canManageBoardCards || (parent.canChangeStatus ?? parent.canEdit);
       renderTaskView({
         view: subtaskView, listMode: ui.listMode, tasks, allTasks: [...tasks, ...grandchildren], projects: state.projects,
         people: state.people, workspaces: state.workspaces, showProject: false, showWorkspace: false, defaultPlan: parent,
-        canCreate: parent.canCreateSubtasks || canManageStructure, taskBoard: board,
+        canCreate: canCreateOnBoard(parent), taskBoard: board,
         boardTools: app.querySelector<HTMLElement>('[data-board-tools]'),
         onRenameBoardColumn: canManageStructure ? id => showDialog('task-board-column-rename', id) : undefined,
         onDeleteBoardColumn: canManageStructure ? id => showDialog('task-board-column-delete', id) : undefined,
@@ -2432,7 +2435,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
       }
       if (d.action === 'create') {
         const parent = boardTask();
-        if (parent ? parent.canCreateSubtasks || parent.canEdit && parent.canManageStructure !== false : ui.page !== 'shared' && project()?.canCreateTask !== false) createTask();
+        if (parent ? canCreateOnBoard(parent) : ui.page !== 'shared' && project()?.canCreateTask !== false) createTask();
         return;
       }
       showDialog(d.action);
