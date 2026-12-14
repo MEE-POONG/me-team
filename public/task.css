@@ -473,6 +473,7 @@
 .poker-finalize { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
 .poker-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 16px; }
 .poker-actions .td-btn { min-height: 42px; }
+.poker-actions .td-btn-primary { background-color: var(--primary); }
 .poker-empty { color: var(--muted); }
 .poker-results + .poker-empty { margin-top: 12px; }
 .poker-error { color: light-dark(#a23b3b, #ffaaa7); }
