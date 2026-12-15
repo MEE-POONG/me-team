@@ -32,6 +32,7 @@ export interface Project extends Plan {
 export type SharedProject = Pick<Project, 'id' | 'name' | 'color' | 'imageUrl'> & { responsible?: boolean; advisor?: boolean; canEdit?: boolean };
 export interface Task extends Plan {
   id: string; workspaceId: string; projectId: string | null; parentId: string | null;
+  boardOnly?: true;
   creatorId?: string; taskKey?: string;
   title: string; description: string; descriptionHtml?: string | null; status: Status; blocked: boolean;
   priority: 'low' | 'normal' | 'high'; startDate: string; dueDate: string; version: number;
@@ -48,6 +49,7 @@ export interface Task extends Plan {
   boardPlacement?: import('../shared/task-board').BoardPlacement;
   boardPositionRevision?: string;
   checklistProgress?: {total:number;done:number};
+  hasUnfinishedSubtasks?: boolean;
 }
 export interface TrashedTask extends Task {expiresAt:string; deletedCount:number}
 export interface TaskFolder {id:string; name:string}

@@ -2,6 +2,7 @@ import { activityPreference, notificationPreferences, publicationResultLabel } f
 import { collaborationQuery, type CollaborationEntry } from '../shared/collaboration';
 import type { InboxNotification, NotificationFeed, NotificationPreference } from '../shared/notifications';
 import { workspaceRoutePath } from '../shared/routes';
+import { feedbackThreadPath } from '../shared/feedback';
 import { roleLabel } from './collaboration';
 import { dateLabel, esc, icon, statusLabel } from './ui';
 
@@ -20,12 +21,13 @@ export const notificationCategories = {
 } satisfies Record<NotificationPreference, { label: string; help: string }>;
 
 export type InboxFilters = {
-  unreadOnly: boolean; category: 'all' | NotificationPreference; limit: number;
+  unreadOnly: boolean; category: 'all' | 'feedback' | NotificationPreference; limit: number;
 };
 
 export const initialInboxFilters: InboxFilters = { unreadOnly: false, category: 'all', limit: batchSize };
 
 function categoryFor(item: InboxNotification) {
+  if (item.kind === 'feedback-replied') return 'feedback';
   if (item.kind === 'access-invited' || item.kind === 'access-approved' || item.kind === 'access-granted') return 'access';
   if ('projectId' in item) return 'publication';
   return 'createdAt' in item ? activityPreference[item.kind] : 'due';
@@ -41,6 +43,7 @@ function itemLabel(item: InboxNotification): [string, string] {
     case 'access-granted': return ['เพิ่มสิทธิ์ให้คุณแล้ว', 'user-round-plus'];
     case 'comment': return ['แสดงความคิดเห็น', 'message-square'];
     case 'reply': return ['ตอบกลับความคิดเห็นของคุณ', 'message-circle'];
+    case 'feedback-replied': return ['ทีมงานตอบกลับข้อเสนอแนะ', 'message-square'];
     case 'mention': return ['แท็กคุณในความคิดเห็น', 'at-sign'];
     case 'publication-request': return ['ส่งคำขอเผยแพร่', 'globe'];
     case 'publication-approved': return [publicationResultLabel[item.kind], 'circle-check'];
@@ -62,8 +65,12 @@ function row(item: InboxNotification) {
     item.kind === 'changed' && item.status ? `${statusLabel[item.status.from]} → ${statusLabel[item.status.to]}` : '',
     item.kind === 'changed' && item.deadline ? `${dateLabel(item.deadline.from)} → ${dateLabel(item.deadline.to)}` : '',
   ].filter(Boolean).map(esc).join(' · ');
+  const target = item.kind === 'feedback-replied'
+    ? `a class="inbox-open" href="${esc(feedbackThreadPath(item.threadId))}"`
+    : `button class="inbox-open" type="button" data-notification-open="${esc(item.id)}"`;
+  const closeTarget = item.kind === 'feedback-replied' ? 'a' : 'button';
   return `<li class="inbox-row" data-unread="${!item.alreadyRead}">
-    <button class="inbox-open" type="button" data-notification-open="${esc(item.id)}">
+    <${target}>
       <span class="utility-icon inbox-icon ${item.kind}">${icon(glyph, 19)}</span>
       <span class="inbox-description">
         <span class="inbox-event">${actor ? `<b>${esc(actor)}</b> ` : ''}${label}</span>
@@ -72,7 +79,7 @@ function row(item: InboxNotification) {
         ${'createdAt' in item ? `<time class="inbox-time" datetime="${esc(item.createdAt)}">${esc(timeFormat.format(new Date(item.createdAt)))}</time>` : ''}
       </span>
       ${item.alreadyRead ? '' : '<i class="unread-dot" aria-label="ยังไม่อ่าน"></i>'}
-    </button>
+    </${closeTarget}>
     <button type="button" class="icon-btn inbox-toggle" data-notification-toggle="${esc(item.id)}" title="${toggle}" aria-label="${toggle} · ${esc(item.title)}">
       ${icon(item.alreadyRead ? 'bell' : 'check', 18)}
     </button>
@@ -113,14 +120,16 @@ export function projectInvitationNotifications(invites: CollaborationEntry[]) {
   }).join('')}</ul></section>`;
 }
 
-export function notificationsPage(filters: InboxFilters, unread: number, items: string, invitations: string) {
+export function notificationsPage(filters: InboxFilters, unread: number, items: string, invitations: string, canSendFeedback:boolean) {
   const options = [
     '<option value="all">ทุกประเภท</option>',
     ...notificationPreferences.map(key => `<option value="${key}"${filters.category === key ? ' selected' : ''}>${notificationCategories[key].label}</option>`),
+    ...(canSendFeedback ? [`<option value="feedback"${filters.category === 'feedback' ? ' selected' : ''}>ข้อเสนอแนะ</option>`] : []),
   ];
   return `<div class="inbox-page">
-    <div class="heading basic inbox-heading"><div><h1>การแจ้งเตือน</h1><p>คำเชิญโปรเจกต์ กำหนดส่ง กิจกรรมของงาน และการเผยแพร่โปรเจกต์</p></div>
+    <div class="heading basic inbox-heading"><div><h1>การแจ้งเตือน</h1></div>
       <div class="heading-actions">
+        ${canSendFeedback ? `<a class="secondary" href="${feedbackThreadPath()}" data-page="feedback">${icon('message-square',17)}ข้อเสนอแนะของฉัน</a>` : ''}
         <button type="button" class="secondary" data-action="read-all"${unread ? '' : ' disabled'}>${icon('check-check', 17)}อ่านทั้งหมด</button>
         <button type="button" class="secondary" data-action="settings" aria-haspopup="dialog">${icon('settings', 17)}ตั้งค่า</button>
       </div>

@@ -34,7 +34,8 @@ try {
   await store.client.close();
   throw error;
 }
-const api = makeApiHandler(store);
+const shutdown = new AbortController();
+const api = makeApiHandler(store,undefined,undefined,undefined,shutdown.signal);
 const server = createServer((req,res) => {
   const path = req.url?.split('?',1)[0] ?? '';
   if (path.startsWith('/api/') || publicProjectPage.test(path) || isMcpPath(path)) return void api(req,res);
@@ -65,6 +66,10 @@ const mailTimer = setInterval(async () => {
   finally { processingMail = false; }
 },15000);
 mailTimer.unref();
-function stop() { clearInterval(mailTimer); server.close(async () => { await store.client.close(); await app.close(); }); }
+function stop() {
+  clearInterval(mailTimer);
+  shutdown.abort();
+  server.close(async () => { await store.client.close(); await app.close(); });
+}
 process.once('SIGTERM',stop);
 process.once('SIGINT',stop);

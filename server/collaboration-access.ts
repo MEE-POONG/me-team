@@ -17,10 +17,6 @@ const matchesTask = (grant: Grant, task: TaskScope) => sameProject(grant, task) 
   (grant.parentId ?? null) === (task.parentId ?? null);
 const grantAccess = (grant: Grant): CollaborationAccess => grant.role === 'member' || grant.role === 'advisor' ? 'view' : 'edit';
 
-export function canCreateProjectTask(project: Project, userId: string, role?: string) {
-  return Boolean(role && (isTeamLeader(role) || project.memberIds?.includes(userId) || project.assigneeIds?.includes(userId)));
-}
-
 export function taskCollaborationPermissions(task: TaskScope, userId: string, {
   workspaceType, memberRole, project, assigned, unassigned, grantRole, responsibleGrant,
 }: {
@@ -31,6 +27,7 @@ export function taskCollaborationPermissions(task: TaskScope, userId: string, {
   const team = workspaceType === 'group';
   const teamProject = team && Boolean(task.projectId);
   const projectManager = Boolean(project && projectManagementAccess(project, userId, memberRole).canManage);
+  const appointedManager = projectManager && project?.managerIds?.includes(userId) === true;
   const creator = task.creatorId === userId && !task.advisorCreated;
   const manages = member && (isTeamLeader(memberRole) || (team && (projectManager || creator || assigned === true)));
   const projectAssignee = member && project?.assigneeIds?.includes(userId) === true;
@@ -38,7 +35,7 @@ export function taskCollaborationPermissions(task: TaskScope, userId: string, {
   return {
     canEdit: memberCanEdit || grantRole === 'edit',
     canManageStructure: member && (!teamProject || manages),
-    canMoveProjectCards: teamProject && (projectAssignee || responsibleGrant === true),
+    canMoveProjectCards: teamProject && (appointedManager || projectAssignee || responsibleGrant === true),
     canApprove: isTeamLeader(memberRole) || (teamProject && member && projectManager),
     canDelete: isTeamLeader(memberRole) || (team && Boolean(task.parentId) && memberCanEdit && (assigned === true || unassigned === true)),
     canInvite: team && manages,

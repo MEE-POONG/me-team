@@ -17,7 +17,7 @@ import { atomic, nextSeq, rows, type Store } from './mongo.ts';
 import { recordAccessNotification, recordTaskActivity } from './notifications.ts';
 import { updateProjectActivity } from './project-activity.ts';
 import { recordProjectAudit } from './project-audit.ts';
-import { projectManagementAccess } from './project-permissions.ts';
+import { isProjectVisitor, projectManagementAccess } from './project-permissions.ts';
 import { requireJoinedProjectSlot } from './project-quota.ts';
 import { taskShareAccess } from './task-shares.ts';
 import type { TaskShareMail } from './task-invitations.ts';
@@ -162,6 +162,7 @@ async function assigned(store:Store, taskId:string, userId:string) {
 
 function canStartProjectInvitation(project:Project,userId:string,memberRole:string,role:CollaborationRole,targetIsMember:boolean) {
   if (teamLeader(memberRole)) return true;
+  if (isProjectVisitor(project,userId,memberRole)) return false;
   const managed = projectManagementAccess(project,userId,memberRole);
   if (role === 'manager') return managed.canManageManagers;
   if (role === 'member') return managed.canManage;

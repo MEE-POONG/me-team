@@ -64,7 +64,7 @@ export function clearInvitationDrafts(senderId: string) {
 
 const scopeLabel = { team: 'ทีม', project: 'โปรเจกต์', task: 'งานหรือการ์ด' } satisfies Record<Scope, string>;
 export const roleLabel = (role: Role, scope: Scope) => ({
-  member: `เข้าร่วม${scope === 'team' ? 'ทีม' : 'โปรเจกต์'}`, responsible: 'ร่วมรับผิดชอบ',
+  member: scope === 'team' ? 'เข้าร่วมทีม' : 'ผู้เยี่ยมชม', responsible: scope === 'project' ? 'ผู้ร่วมรับผิดชอบ' : 'ร่วมรับผิดชอบ',
   helper: scope === 'project' ? 'ผู้ช่วย' : 'ช่วยแก้ไข', manager: 'ผู้ช่วยจัดการโปรเจกต์', advisor: 'ที่ปรึกษา',
 })[role];
 const statusLabel: Record<Status, string> = {

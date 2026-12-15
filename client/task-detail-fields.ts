@@ -25,7 +25,7 @@ export function canEditTaskDetailField(field: TaskDetailField, task: Task): bool
   if (task.canEdit === false) return field === 'title' && task.canEditAsAdvisor === true;
   if (field === 'workflow') return !task.shared && !task.parentId && Boolean(task.canEditWorkflow);
   if (field === 'projectId') return !task.shared && !task.parentId && task.canManageStructure !== false;
-  if (field === 'parentId') return !task.shared && Boolean(task.parentId && task.projectId) && task.canManageStructure !== false;
+  if (field === 'parentId') return !task.shared && !task.boardOnly && Boolean(task.parentId && task.projectId) && task.canManageStructure !== false;
   if (field === 'assigneeIds') return !task.shared && task.canManageStructure !== false;
   return true;
 }

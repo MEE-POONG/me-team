@@ -34,7 +34,7 @@ const fieldLabels = {name:'ชื่อ',title:'ชื่องาน',status:'�
   restricted:'จำกัดสิทธิ์เฉพาะงาน',workMemberIds:'สมาชิกงาน',contributorIds:'ผู้ร่วมงาน'};
 const collaborationStates = {pending_review:'รอทบทวน',pending_approval:'รออนุมัติ',objected:'คัดค้าน',pending_acceptance:'รอตอบรับ',
   accepted:'ตอบรับแล้ว',declined:'ปฏิเสธ',cancelled:'ยกเลิก',revoked:'เพิกถอน',denied:'ไม่อนุมัติ'};
-const roles = {member:'สมาชิก',manager:'ผู้ช่วยจัดการ',responsible:'ผู้รับผิดชอบ',helper:'ผู้ช่วย',advisor:'ที่ปรึกษา'};
+const roles = {member:'ผู้เยี่ยมชม',manager:'ผู้ช่วยจัดการโปรเจกต์',responsible:'ผู้ร่วมรับผิดชอบ',helper:'ผู้ช่วย',advisor:'ที่ปรึกษา'};
 const timeFormat = new Intl.DateTimeFormat('th-TH',{dateStyle:'medium',timeStyle:'short',timeZone:'Asia/Bangkok'});
 
 type Context = {

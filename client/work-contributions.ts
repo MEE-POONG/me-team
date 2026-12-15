@@ -1,11 +1,13 @@
 import { workContributionRevision, type WorkContribution } from '../shared/work-access';
 import type { Person } from './types';
 import { bindPersonPicker, personPicker } from './person-picker';
-import { type api, esc, setButtonLoading } from './ui';
+import { type api, avatar, esc, icon, setButtonLoading } from './ui';
 
 type Context = {
   request:typeof api;
   people:Person[];
+  participants:Person[];
+  editable:boolean;
   changed:(items:WorkContribution[],version:number)=>Promise<void>;
   refresh:()=>Promise<WorkContribution[]|undefined>;
   redraw:()=>void;
@@ -17,26 +19,32 @@ export type WorkContributionEditor = {draft?:Draft;busy?:boolean;review?:boolean
 
 export function drawWorkContributions(host:HTMLElement, taskId:string, items:WorkContribution[], editor:WorkContributionEditor, context:Context) {
   const people = new Map(context.people.map(person=>[person.id,person.name]));
-  const visible = items.filter(item=>people.has(item.userId));
-  const existing = new Set(visible.map(item=>item.userId));
+  const roster = new Map(context.participants.map(person=>[person.id,person]));
+  for (const person of context.people) if (items.some(item=>item.userId === person.id)) roster.set(person.id,person);
+  const visible = new Map(items.filter(item=>roster.has(item.userId)).map(item=>[item.userId,item]));
+  const existing = new Set(visible.keys());
   const available = context.people.filter(person=>!existing.has(person.id));
-  host.innerHTML = `<div class="td-section-head"><h3 id="work-contribution-title">ผู้ร่วมงาน</h3></div>
-    ${visible.length ? `<ul class="work-contribution-list">${visible.map(item=>`<li><div><strong>${esc(people.get(item.userId))}</strong>
-      ${item.responsibility ? `<p>${esc(item.responsibility)}</p>` : ''}</div>
-      <button type="button" class="secondary" data-contributor-edit="${esc(item.userId)}" aria-label="แก้ไขหน้าที่ ${esc(people.get(item.userId))}">แก้ไข</button></li>`).join('')}</ul>` :
+  host.innerHTML = `<div class="td-section-head"><h3 id="work-contribution-title">${icon('users',18)}ผู้ร่วมงาน</h3>
+      ${context.editable ? `<button type="button" class="td-btn td-btn-plain" data-contributor-add aria-controls="work-contribution-form" aria-expanded="${Boolean(editor.draft)}"${available.length ? '' : ' disabled'}>${icon('plus',16)} เพิ่มผู้ร่วมงาน</button>` : ''}</div>
+    ${roster.size ? `<ul class="work-contribution-list">${[...roster.values()].map(person=>`<li><div class="work-contribution-person">${avatar(person)}<div><strong>${esc(person.name)}</strong>
+      ${visible.get(person.id)?.responsibility ? `<p>${esc(visible.get(person.id).responsibility)}</p>` : ''}</div></div>
+      ${context.editable && people.has(person.id) ? `<button type="button" class="secondary" data-contributor-edit="${esc(person.id)}" aria-label="${visible.has(person.id) ? 'แก้ไข' : 'ระบุ'}หน้าที่ ${esc(person.name)}">${visible.has(person.id) ? 'แก้ไข' : 'ระบุหน้าที่'}</button>` : ''}</li>`).join('')}</ul>` :
       '<p class="form-help">ยังไม่มีผู้ร่วมงาน</p>'}
-    <div data-contributor-form></div><p class="form-help" role="status"></p><p class="collaboration-error" role="alert"></p>
+    <div id="work-contribution-form" data-contributor-form></div><p class="form-help" role="status"></p><p class="collaboration-error" role="alert"></p>
     <button type="button" class="secondary" data-contributor-refresh hidden>โหลดข้อมูลล่าสุด</button>`;
   const formHost = host.querySelector<HTMLElement>('[data-contributor-form]');
   const error = host.querySelector('[role="alert"]');
   const status = host.querySelector('[role="status"]');
   const reload = host.querySelector<HTMLButtonElement>('[data-contributor-refresh]');
+  const add = host.querySelector<HTMLButtonElement>('[data-contributor-add]');
+  if (!context.editable) editor.draft = undefined;
 
   function showState() {
     error.textContent = editor.error ?? '';
     status.textContent = editor.status ?? '';
     reload.hidden = !editor.review;
     reload.disabled = Boolean(editor.busy);
+    if (add) add.disabled = Boolean(editor.busy || !available.length);
     for (const field of formHost.querySelectorAll<HTMLInputElement|HTMLButtonElement|HTMLTextAreaElement>('input,textarea,button')) {
       field.disabled = Boolean(editor.busy || (field instanceof HTMLButtonElement && field.type === 'submit' && editor.review));
     }
@@ -49,18 +57,20 @@ export function drawWorkContributions(host:HTMLElement, taskId:string, items:Wor
       editor.error = 'สมาชิกที่เลือกไม่มีสิทธิ์ในงานแล้ว กรุณาเลือกคนใหม่';
     }
     const editing = Boolean(draft?.editing);
-    const latest = draft?.reviewed ? visible.find(item=>item.userId === draft.userId) : undefined;
+    const saved = draft && visible.get(draft.userId);
+    const latest = draft?.reviewed ? saved : undefined;
     // Keep the selected person available if another editor added them since this form opened.
     const candidates = context.people.filter(person=>person.id === draft?.userId || !existing.has(person.id));
-    formHost.innerHTML = draft || available.length ? `<form class="work-contribution-form">
+    add?.setAttribute('aria-expanded',String(Boolean(draft)));
+    formHost.innerHTML = draft ? `<form class="work-contribution-form">
       ${editing ? `<p><strong>${esc(people.get(draft.userId))}</strong></p><input type="hidden" name="userId" value="${esc(draft.userId)}">`
         : personPicker('ค้นหาสมาชิกงาน')}
       ${latest ? `<p class="form-help">หน้าที่ล่าสุด · ${esc(latest.responsibility || 'ยังไม่ได้ระบุ')}</p>` : ''}
       <label class="td-field">หน้าที่<textarea name="responsibility" maxlength="500" rows="2">${esc(draft?.responsibility)}</textarea></label>
       <div class="form-footer">${draft ? '<button type="button" class="secondary" data-contributor-cancel>ยกเลิก</button>' : ''}
         <button type="submit" class="primary" value="set">${editing ? 'บันทึกหน้าที่' : 'เพิ่มผู้ร่วมงาน'}</button>
-        ${editing ? '<button type="submit" class="text-btn danger" value="remove">นำผู้ร่วมออก</button>' : ''}</div></form>` : '';
-    if (!editing && (draft || candidates.length)) {
+        ${editing && saved ? '<button type="submit" class="text-btn danger" value="remove">นำผู้ร่วมออก</button>' : ''}</div></form>` : '';
+    if (draft && !editing) {
       const picker = formHost.querySelector<HTMLElement>('[data-person-picker]');
       bindPersonPicker(picker,candidates);
       if (draft) {
@@ -113,15 +123,16 @@ export function drawWorkContributions(host:HTMLElement, taskId:string, items:Wor
   };
   host.onclick = event=>{
     const button = (event.target as Element).closest<HTMLButtonElement>('button');
-    if (!button || editor.busy) return;
-    const item = visible.find(person=>person.userId === button.dataset.contributorEdit);
-    if (item || button.hasAttribute('data-contributor-cancel')) {
-      editor.draft = item ? {userId:item.userId,query:people.get(item.userId),responsibility:item.responsibility,
-        expected:workContributionRevision(item),editing:true} : undefined;
+    if (!button || editor.busy || !context.editable) return;
+    const id = button.dataset.contributorEdit;
+    const item = visible.get(id);
+    if (button === add || id && people.has(id) || button.hasAttribute('data-contributor-cancel')) {
+      editor.draft = button === add ? {userId:'',query:'',responsibility:'',expected:null,editing:false}
+        : id ? {userId:id,query:people.get(id),responsibility:item?.responsibility ?? '',expected:workContributionRevision(item),editing:true} : undefined;
       editor.error = editor.status = '';
       editor.review = false;
       showForm();
-      if (item) formHost.querySelector('textarea').focus({preventScroll:true});
+      (formHost.querySelector<HTMLElement>(id ? 'textarea' : '[data-person-search]') ?? add)?.focus({preventScroll:true});
     }
     if (button === reload) void reviewLatest();
   };
@@ -129,7 +140,7 @@ export function drawWorkContributions(host:HTMLElement, taskId:string, items:Wor
     event.stopPropagation();
     event.preventDefault();
     const button = (event as SubmitEvent).submitter as HTMLButtonElement | null;
-    if (!button || editor.busy || editor.review) return;
+    if (!button || editor.busy || editor.review || !context.editable) return;
     const draft = readDraft();
     if (!draft.userId) return formHost.querySelector<HTMLInputElement>('[data-person-search]')?.focus();
     editor.busy = true;

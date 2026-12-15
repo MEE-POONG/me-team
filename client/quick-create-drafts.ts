@@ -13,6 +13,7 @@ export type QuickCreatePayload = {
   projectId: string | null;
   parentId: string | null;
   boardColumn: string | null;
+  boardOnly?: true;
   requestId: string;
   quickCreateAt: number;
   quickCreateParentScope?: string;
@@ -27,7 +28,7 @@ const quickCreateDraftLifetime = 2 * quickCreateRequestLifetime;
 const version = 1;
 const scopeFields = ['workspaceId','projectId','parentId','folderId','page','columnId'] as const;
 const payloadFields = ['title','workspaceId','projectId','parentId','boardColumn','requestId','quickCreateAt',
-  'quickCreateParentScope','assigneeIds','folderId'];
+  'quickCreateParentScope','assigneeIds','folderId','boardOnly'];
 const pages = ['overview','tasks','mine','shared','inbox','trash','profile','project'];
 
 const accountPrefix = (accountId:string) => `meteam-quick-create-draft:${JSON.stringify(accountId)}:`;
@@ -70,7 +71,8 @@ function validPending(value:unknown, draft:QuickCreateDraft, accountId:string, n
   const boardColumn = scope.parentId ? scope.columnId ?? 'todo' : null;
   if (!record(value) || !onlyFields(value,payloadFields) || value.title !== title.trim() || !value.title
     || typeof value.requestId !== 'string' || !/^[a-f0-9]{32}$/.test(value.requestId)
-    || !recentTimestamp(value.quickCreateAt,now) || value.parentId !== scope.parentId || value.boardColumn !== boardColumn) return false;
+    || !recentTimestamp(value.quickCreateAt,now) || value.parentId !== scope.parentId || value.boardColumn !== boardColumn
+    || value.boardOnly !== undefined && (value.boardOnly !== true || !scope.parentId)) return false;
 
   const external = value.quickCreateParentScope !== undefined;
   if (external) {

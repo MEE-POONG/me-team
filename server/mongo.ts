@@ -11,6 +11,8 @@ export function nextSeq() {
   return previousSeq;
 }
 
+const feedbackReplyIndexName = 'accountId_1_lastSupportReplyAt_-1';
+
 const indexes:Record<string,IndexDescription[]> = {
   users:[{key:{email:1},unique:true,partialFilterExpression:{email:{$type:'string'}},collation:{locale:'en',strength:2}},
     {key:{username:1},unique:true,partialFilterExpression:{username:{$type:'string'}}},
@@ -70,7 +72,11 @@ const indexes:Record<string,IndexDescription[]> = {
   mcp_project_grants:[{key:{issuer:1,subject:1,projectId:1},unique:true}],
   mcp_project_tokens:[{key:{digest:1},unique:true},{key:{userId:1,projectId:1,workspaceId:1,resource:1,createdAt:-1,_id:1}},
     {key:{expiresAt:1},expireAfterSeconds:0}],
-  feedback:[{key:{createdAt:-1,_id:-1}},{key:{accountId:1,submissionId:1},unique:true,
+  feedback:[{key:{createdAt:-1,_id:-1}},{key:{accountId:1,createdAt:-1,_id:-1}},
+    {key:{accountId:1,lastSupportReplyAt:-1},name:feedbackReplyIndexName,
+      partialFilterExpression:{lastSupportReplyAt:{$type:'string'}}},
+    {key:{supportUnread:1,createdAt:-1,_id:-1},partialFilterExpression:{supportUnread:true}},
+    {key:{accountId:1,submissionId:1},unique:true,
     partialFilterExpression:{submissionId:{$type:'string'}}}]
 };
 
@@ -108,7 +114,13 @@ export async function openMongo(uri:string) {
         try { await db.createCollection(name); }
         catch (error) { if (error.code !== 48) throw error; }
       }
-      if (definitions.length) await db.collection(name).createIndexes(definitions);
+      if (!definitions.length) return;
+      const collection = db.collection(name);
+      // The older sparse index uses the same name that MongoDB generates for the partial index.
+      const hasLegacyFeedbackIndex = name === 'feedback' && (await collection.indexes()).some(index=>
+        index.name === feedbackReplyIndexName && index.sparse === true);
+      await collection.createIndexes(hasLegacyFeedbackIndex ? definitions.map(index=>
+        index.name === feedbackReplyIndexName ? {...index,name:feedbackReplyIndexName+'_partial'} : index) : definitions);
     }));
     // Older root tasks may still carry the status previously derived from their children.
     await db.collection('tasks').updateMany({

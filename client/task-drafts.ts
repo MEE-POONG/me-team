@@ -1,5 +1,6 @@
 import { inlineTaskFields, isInlineTaskField, type InlineTaskField, type TaskFieldExpectation } from '../shared/task-inline-edit.ts';
 import { workflowNames, type Workflow } from '../shared/workflow.ts';
+import { checklistDescriptionLimit, checklistTitleLimit, type ChecklistContent } from '../shared/task-checklist.ts';
 
 export type PendingTaskComment = {
   requestId: string;
@@ -17,8 +18,8 @@ export type TaskCommentDraft = {
   pending?: PendingTaskComment;
 };
 
-export type PendingChecklistAdd = {title:string; requestId:string; startedAt:number};
-type ChecklistDraft = {text:string; pending?:PendingChecklistAdd};
+export type PendingChecklistAdd = ChecklistContent & {requestId:string; startedAt:number};
+type ChecklistDraft = {text:string; description?:string; linkedTaskId?:string; pending?:PendingChecklistAdd};
 
 export type TaskInlineDraft = {
   field: InlineTaskField;
@@ -94,10 +95,14 @@ function validComment(value:unknown): value is TaskCommentDraft {
 }
 
 function validChecklist(value:unknown): value is ChecklistDraft {
-  if (!record(value) || !approvedKeys(value,['text','pending']) || !textWithin(value.text,maxTitle)) return false;
+  if (!record(value) || !approvedKeys(value,['text','description','linkedTaskId','pending'])
+    || !textWithin(value.text,checklistTitleLimit)
+    || (value.description !== undefined && !textWithin(value.description,checklistDescriptionLimit))
+    || (value.linkedTaskId !== undefined && !validId(value.linkedTaskId))) return false;
   const pending = value.pending;
-  return pending === undefined || record(pending) && approvedKeys(pending,['title','requestId','startedAt'])
+  return pending === undefined || record(pending) && approvedKeys(pending,['title','description','linkedTaskId','requestId','startedAt'])
     && typeof pending.title === 'string' && pending.title === value.text && pending.title.trim() === pending.title && pending.title.length > 0
+    && pending.description === value.description && pending.linkedTaskId === value.linkedTaskId
     && typeof pending.requestId === 'string' && /^[a-f0-9]{32}$/.test(pending.requestId)
     && typeof pending.startedAt === 'number' && Number.isSafeInteger(pending.startedAt) && pending.startedAt >= 0;
 }

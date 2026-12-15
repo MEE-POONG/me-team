@@ -1,4 +1,5 @@
 import type { WorkspacePage } from './routes.ts';
+import { workspaceRoutePath } from './routes.ts';
 
 export const feedbackCategories = {
   bug:'บั๊ก', feature:'ฟีเจอร์', question:'คำถาม', duplicate:'รายการซ้ำ',
@@ -7,8 +8,28 @@ export type FeedbackCategory = keyof typeof feedbackCategories;
 
 export const feedbackPages: Record<WorkspacePage,string> = {
   overview:'ภาพรวมงาน', tasks:'รายการงาน', mine:'งานของฉัน', shared:'งานที่แชร์กับฉัน',
-  inbox:'การแจ้งเตือน', trash:'ถังขยะ', profile:'แก้ไขโปรไฟล์', project:'โปรเจกต์', projects:'โปรเจกต์ทั้งหมด', guide:'คู่มือการใช้งาน',
+  inbox:'การแจ้งเตือน', feedback:'ข้อเสนอแนะ', trash:'ถังขยะ', profile:'แก้ไขโปรไฟล์', project:'โปรเจกต์', projects:'โปรเจกต์ทั้งหมด', guide:'คู่มือการใช้งาน',
 };
+
+export const feedbackReplyLimit = 4000;
+export const feedbackThreadIdPattern = /^[\w-]{1,128}$/;
+export const feedbackStatusLabels = {
+  new:'รอรับเรื่อง', received:'รับเรื่องแล้ว', reviewing:'กำลังตรวจสอบ', 'needs-info':'รอข้อมูลเพิ่มเติม',
+  'in-progress':'กำลังดำเนินการ', completed:'ดำเนินการแล้ว', declined:'ไม่สามารถดำเนินการได้',
+} as const;
+export type FeedbackStatus = keyof typeof feedbackStatusLabels;
+export type FeedbackReply = {id:string; author:'owner' | 'support'; message:string; createdAt:string; status?:FeedbackStatus};
+export type FeedbackSummary = {
+  id:string; subject:string; category?:FeedbackCategory; status:FeedbackStatus; createdAt:string; lastActivityAt:string; unread:boolean;
+};
+export type FeedbackThread = FeedbackSummary & {
+  message:string; context?:FeedbackContext; replies:FeedbackReply[]; lastSupportReplyId?:string;
+};
+export type FeedbackList = {items:FeedbackSummary[]; next?:string};
+
+export function feedbackThreadPath(id?:string) {
+  return workspaceRoutePath('feedback') + (id ? '?' + new URLSearchParams({thread:id}) : '');
+}
 
 export const feedbackContextFields = {
   steps:'ขั้นตอนที่ทำ', observed:'ผลที่เห็น', expected:'ผลที่คาด',

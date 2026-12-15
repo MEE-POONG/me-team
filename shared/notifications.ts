@@ -44,7 +44,10 @@ export type AccessNotification = NotificationTarget & {
   kind: 'access-invited' | 'access-approved' | 'access-granted';
   invitationId?: string; accessProjectId?: string; createdAt: string;
 };
-export type InboxNotification = DueNotification | ActivityNotification | PublicationNotification | AccessNotification;
+export type FeedbackNotification = NotificationTarget & {
+  kind:'feedback-replied'; threadId:string; replyId:string; createdAt:string;
+};
+export type InboxNotification = DueNotification | ActivityNotification | PublicationNotification | AccessNotification | FeedbackNotification;
 
 export interface NotificationFeed {
   preferences: NotificationPreferences;

@@ -1,7 +1,8 @@
-import { feedbackCategories, feedbackContextFields, feedbackContextLimit, feedbackPages, sanitizeFeedbackContextText,
+import { feedbackCategories, feedbackContextFields, feedbackContextLimit, feedbackPages, feedbackThreadPath, sanitizeFeedbackContextText,
   type FeedbackCategory, type FeedbackContext } from '../shared/feedback';
 import type { WorkspacePage } from '../shared/routes';
-import { api, ApiError, createRequestId, esc, icon } from './ui';
+import { apiForAccount, ApiError, createRequestId, esc, icon } from './ui';
+import { expectedAccountHeader } from '../shared/request-account';
 
 type Draft = {page:WorkspacePage; category:FeedbackCategory | ''; subject:string; message:string; context?:FeedbackContext};
 type Saved = {draft?:Draft; submissionId?:string; reference?:string};
@@ -54,7 +55,13 @@ export function clearFeedbackDraft(accountId:string) {
   feedbackCache(accountId).write({});
 }
 
+export function clearFeedbackReceipt(accountId:string) {
+  const cache = feedbackCache(accountId);
+  if (cache.read().reference) cache.write({});
+}
+
 export function mountFeedbackDialog(dialog:HTMLDialogElement, context:Context) {
+  const api = apiForAccount(context.accountId);
   const cache = feedbackCache(context.accountId);
   let saved = cache.read();
   let draft = saved.draft ?? emptyDraft(context.page);
@@ -78,7 +85,8 @@ export function mountFeedbackDialog(dialog:HTMLDialogElement, context:Context) {
       layout('ส่งข้อเสนอแนะแล้ว',`<label class="field">เลขอ้างอิง<input value="${esc(saved.reference)}" readonly data-feedback-reference></label>
         <p class="form-help" role="status"></p>
         <div class="form-footer"><button type="button" class="secondary" data-feedback-copy>คัดลอกเลขอ้างอิง</button>
-          <button type="button" class="primary" data-feedback-clear>เขียนข้อเสนอแนะใหม่</button></div>`);
+          <button type="button" class="secondary" data-feedback-clear>เขียนข้อเสนอแนะใหม่</button>
+          <a class="primary" href="${esc(feedbackThreadPath(saved.reference))}">เปิดบทสนทนา</a></div>`);
       return;
     }
     layout('ส่งข้อเสนอแนะ',`<form data-form="feedback">
@@ -174,7 +182,9 @@ export function mountFeedbackDialog(dialog:HTMLDialogElement, context:Context) {
     message('alert','');
     message('status','กำลังตรวจผลการส่ง…');
     try {
-      const response = await fetch(`/api/feedback/submissions/${encodeURIComponent(saved.submissionId)}`,{signal:signal.signal});
+      const response = await fetch(`/api/feedback/submissions/${encodeURIComponent(saved.submissionId)}`,{
+        signal:signal.signal,headers:{[expectedAccountHeader]:context.accountId},
+      });
       const data = await response.json();
       if (!response.ok) throw new ApiError(data.error,response.status);
       if (!dialog.open) return;

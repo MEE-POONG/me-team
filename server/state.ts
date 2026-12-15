@@ -5,9 +5,9 @@ import { shareWorkspaceTypes, taskShareRoles } from './task-shares.ts';
 import { listAccountTaskInvites } from './task-invitations.ts';
 import { listAccountProjectInvites } from './project-invitations.ts';
 import { projectShareScopes } from './project-share-access.ts';
-import { projectManagementAccess } from './project-permissions.ts';
+import { canWorkInProject, isProjectVisitor, projectManagementAccess } from './project-permissions.ts';
 import { protectedWorkspaceId, workspaceOrder } from './workspace-deletion.ts';
-import { canCreateProjectTask, collaborationGrantScopes, taskCollaborationPermissions, type CollaborationAccess, type ProjectCollaborationGrant } from './collaboration-access.ts';
+import { collaborationGrantScopes, taskCollaborationPermissions, type CollaborationAccess, type ProjectCollaborationGrant } from './collaboration-access.ts';
 
 import { noAccess } from './task-validation.ts';
 import type { TaskDependency } from '../shared/project-sequence.ts';
@@ -42,8 +42,12 @@ async function readCards(store:Store, userId:string, taskScope:Document, summary
       _id: 0, id: 1, taskKey: 1, workspaceId: 1, projectId: 1, parentId: 1, creatorId: 1, title: 1, advisorCreated:1,
       description: 1, ...(!summary && {descriptionHtml: 1}), status: 1, blocked: 1, priority: 1, startDate: 1, dueDate: 1, version: 1,
       expiresAt: 1, deletedRoot: 1, deletedBatch: 1, workflow: 1, requiresTest: 1, imageUrl:imageUrlFor('tasks'),
-      board: 1, boardPlacement: 1, boardPositionRevision: 1, dependencyIds:1, workAccessRootId:1,
+      board: 1, boardOnly:1, boardPlacement: 1, boardPositionRevision: 1, dependencyIds:1, workAccessRootId:1,
       contributorIds:'$workContributions.userId',
+      checklistLinks:{$map:{
+        input:{$filter:{input:{$ifNull:['$checklist',[]]},as:'item',cond:{$ne:[{$ifNull:['$$item.linkedTaskId',null]},null]}}},
+        as:'item',in:{linkedTaskId:'$$item.linkedTaskId',done:'$$item.done'},
+      }},
       checklistProgress: {$let:{
         vars:{items:{$ifNull:['$checklist',[]]}},
         in:{total:{$size:'$$items'},done:{$size:{$filter:{input:'$$items',as:'item',cond:{$eq:['$$item.done',true]}}}}},
@@ -216,10 +220,10 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     const guestAssigneeIds = collaborationPeople('responsible','project',row.id,row.workspaceId,row.id,null);
     return { ...row, requiresTest:Boolean(row.requiresTest), memberIds, assigneeIds, managerIds:memberIds.filter(id=>managers.has(id)),
       ...projectManagementAccess(row,user.id,role),
-      canInvite:!user.demo && group,
+      canInvite:!user.demo && group && !isProjectVisitor(row,user.id,role),
       ...(!user.demo && group && publication?.status ? {publicationStatus:publication.status} : {}),
       ...(!user.demo && group && publication?.revisionRequest?.status === 'pending' ? {publicationRevisionPending:true} : {}),
-      canCreateTask:!group || canCreateProjectTask(row,user.id,role),
+      canCreateTask:!group || canWorkInProject(row,user.id,role),
       canCreateAsAdvisor:Boolean(projectGrants.get(row.id)?.advisor),
       canWithdrawResponsibility:creator ? !row.creatorResponsibilityWithdrawn :
         role !== 'owner' && (assigneeIds.includes(user.id) || guestAssigneeIds.includes(user.id)),
@@ -238,6 +242,13 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     return false;
   });
   const activeCards = new Map(data.filter(task=>!task.deletedBatch).map(task=>[task.id,task]));
+  const childStates = new Map<string,Map<string,string>>();
+  for (const task of activeCards.values()) {
+    if (task.boardOnly || !task.parentId || !activeCards.has(task.parentId)) continue;
+    const children = childStates.get(task.parentId) ?? new Map();
+    children.set(task.id,task.status);
+    childStates.set(task.parentId,children);
+  }
   const blockers = new Map<string,TaskDependency[]>();
   for (const task of activeCards.values()) {
     if (task.parentId || !task.dependencyIds?.length || projectsById.get(task.projectId)?.executionMode !== 'sequential') continue;
@@ -285,10 +296,16 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   const folderEntries: [string,string][] = [];
   const editableSharedProjects = new Set<string>();
   for (const { deletedRoot, deletedBatch, expiresAt, folderId, assigneeIds, creatorId, advisorCreated, dependencyIds,
-    contributorIds, activityActorIds, ...row } of data) {
+    contributorIds, activityActorIds, checklistLinks, checklistProgress, ...row } of data) {
+    const children = childStates.get(row.id);
+    const linked = checklistLinks.filter(item=>children?.has(item.linkedTaskId));
+    const doneChildren = children ? [...children.values()].filter(status=>status === 'done').length : 0;
     const item = {
       ...row, blocked: Boolean(row.blocked),
       requiresTest: Boolean(row.requiresTest),
+      checklistProgress:{total:checklistProgress.total + (children?.size ?? 0) - linked.length,
+        done:checklistProgress.done + doneChildren - linked.filter(item=>item.done).length},
+      ...(children && doneChildren < children.size ? {hasUnfinishedSubtasks:true} : {}),
     };
     const share = shareRoles.get(row.id);
     const projectShare = externalProjectWorkspaces.has(row.projectId) && externalProjectWorkspaces.get(row.projectId) === row.workspaceId;
@@ -323,7 +340,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     helpers.forEach(id => guestIds.add(id));
     const memberIds = memberIdsByWorkspace.get(row.workspaceId);
     const workParticipantIds = [...new Set([
-      ...(restricted && row.parentId ? contributorIds ?? [] : []),
+      ...(contributorIds ?? []).filter((id:string)=>memberIds?.has(id)),
       ...helpers,
       ...activityActorIds.filter((id:string) => memberIds?.has(id) || !restricted &&
         (responsible.includes(id) || project?.guestAssigneeIds?.includes(id))),
@@ -335,7 +352,6 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
       assigned:assigneeIds.includes(user.id),unassigned:!assigneeIds.length && !responsible.length,grantRole:collaborationEdit ? 'edit' : null,responsibleGrant,
     });
     if (deletedBatch && (!permissions.canDelete || row.id !== deletedRoot)) continue;
-    const canClaim = !restricted && workspaceType === 'group' && project?.memberIds.includes(user.id) === true && !collaborationEdit;
     const approvalRestricted = workspaceType === 'group' && project && row.status === 'approval' && !permissions.canApprove;
     const boardMoveBlockedByMembership = !canMoveProjectCards && !assigneeIds.includes(user.id)
       && boardMoveNeedsProjectMembership(project,user.id,restricted);
@@ -344,7 +360,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     const memberTask = {
       ...item, creatorId, ...permissions, canEditAsAdvisor:!restricted && canEditAsAdvisor, canInvite:!deletedBatch && !user.demo && permissions.canInvite,
       ...(visibleDependencies?.length ? {dependencyIds:visibleDependencies} : {}), ...(pending?.length ? {waitingFor:pending} : {}),
-      canChangeStatus: !approvalRestricted && (permissions.canManageStructure || canClaim || canMoveProjectCards),
+      canChangeStatus: !approvalRestricted && (permissions.canManageStructure || canMoveProjectCards),
       ...(boardMoveBlockedByMembership ? {boardMoveBlockedByMembership:true} : {}),
       canEditWorkflow: !row.parentId && row.status === 'todo' && !startedParents.has(row.id) && (role === 'owner' || !restricted && creatorId === user.id && !advisorCreated),
       canShare: !restricted && !deletedBatch && !user.demo && (role === 'owner' || role === 'manager') && shareWorkspaces.has(row.workspaceId),

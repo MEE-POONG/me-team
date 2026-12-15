@@ -9,6 +9,7 @@ import { projectShareScopes } from './project-share-access.ts';
 import { ApiError } from './task-validation.ts';
 import { collaborationGrantScopes } from './collaboration-access.ts';
 import { visiblePublicationNotifications } from './publication-notifications.ts';
+import { setOwnFeedbackRead, visibleFeedbackNotifications } from './feedback.ts';
 
 type AccessEvent = Pick<AccessNotification,'kind' | 'invitationId' | 'accessProjectId'>;
 type StoredAccess = AccessEvent & {_id:string; userId:string; createdAt:Date; alreadyRead:boolean};
@@ -123,13 +124,14 @@ async function notificationSnapshot(store: Store, userId: string) {
   const activity = await visibleActivity(store, userId, kinds);
   const publication = preferences.publication ? await visiblePublicationNotifications(store,userId) : [];
   const access = preferences.access ? await visibleAccessNotifications(store,userId) : [];
+  const feedback = await visibleFeedbackNotifications(store,userId);
   const dueItems = due.items.map(item => ({
     id: dueNotificationId(item), taskId: item.taskId, title: item.title, workspaceName: item.workspaceName,
     kind: item.kind, dueDate: item.dueDate, alreadyRead: item.alreadyRead,
   }));
-  const recent = [...activity,...publication,...access].sort((a,b)=>b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+  const recent = [...activity,...publication,...access,...feedback].sort((a,b)=>b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
   const feed: NotificationFeed = { preferences, items: [...dueItems, ...recent] };
-  return { feed, dueItems: due.items, activity, publication, access };
+  return { feed, dueItems: due.items, activity, publication, access, feedback };
 }
 
 export async function getNotifications(store: Store, userId: string) {
@@ -150,7 +152,7 @@ export async function updateNotifications(store: Store, userId: string, body: Re
     throw new ApiError(400, 'ข้อมูลการแจ้งเตือนไม่ถูกต้อง');
   }
   const alreadyRead = readAll === true || read === true;
-  const { feed, dueItems, activity, publication, access } = await notificationSnapshot(store, userId);
+  const { feed, dueItems, activity, publication, access, feedback } = await notificationSnapshot(store, userId);
   const selected = (item: { id: string; alreadyRead: boolean }) => (readAll === true || item.id === id) && item.alreadyRead !== alreadyRead;
   const markingDue = dueItems.filter(item => selected({ id: dueNotificationId(item), alreadyRead: item.alreadyRead }));
   await setReminderReads(store, userId, markingDue, alreadyRead);
@@ -165,6 +167,9 @@ export async function updateNotifications(store: Store, userId: string, body: Re
   const accessIds = access.filter(selected).map(item=>item.id);
   if (accessIds.length) {
     await rows(store,'access_notifications').updateMany({userId,_id:{$in:accessIds}},{$set:{alreadyRead}},options);
+  }
+  for (const item of feedback.filter(selected)) {
+    await setOwnFeedbackRead(store,userId,item.threadId,item.replyId,alreadyRead);
   }
   for (const item of feed.items.filter(selected)) item.alreadyRead = alreadyRead;
   return feed;

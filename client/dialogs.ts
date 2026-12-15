@@ -1,4 +1,4 @@
-import { ApiError, api, apiForAccount, apiJson, assigneeChoices, avatar, canMoveAcrossBoardColumns, contentSkeleton, createRequestId, creationDestination, esc, icon, loadingPopup, priorityLabel, projectColor, setLoadingNotice, statusLabel, updateAssigneeCount } from './ui';
+import { ApiError, api, apiForAccount, apiJson, assigneeChoices, avatar, canMoveAcrossBoardColumns, canMoveCardsOnBoard, contentSkeleton, createRequestId, creationDestination, esc, icon, loadingPopup, priorityLabel, projectColor, setLoadingNotice, statusLabel, updateAssigneeCount } from './ui';
 import { expectedAccountConflictCode } from '../shared/request-account';
 import { workspaceRoutePath } from '../shared/routes';
 import { BoardMoveUnconfirmed, createBoardMove, sendBoardMove, type BoardMoveRequest } from './board-move';
@@ -27,6 +27,7 @@ import { themeName } from './theme-editor';
 import { openCollaborationInvite } from './collaboration';
 import { requiresCompletedPredecessors } from '../shared/project-sequence';
 import { statusOrder } from '../shared/workflow';
+import { unfinishedSubtasksMessage } from '../shared/task-checklist';
 
 let context;
 let modal: HTMLDialogElement | null;
@@ -629,7 +630,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
   if (type === 'task-folder-manage' && !folder) return;
   const moveBoardCards = type === 'task-board-column-move' && boardParent?.canManageBoardCards;
   if (columnAction && (!columnName || !moveBoardCards && (!boardParent?.canEdit || boardParent.canManageStructure === false))) return;
-  if (type === 'task-board-card-move' && (!boardParent || !(boardParent.canManageBoardCards || (boardParent.canChangeStatus ?? boardParent.canEdit)) || !task || task.parentId !== boardParent.id || !canMoveAcrossBoardColumns(task))) return;
+  if (type === 'task-board-card-move' && (!boardParent || !canMoveCardsOnBoard(boardParent,context.state()) || !task || task.parentId !== boardParent.id || !canMoveAcrossBoardColumns(task))) return;
   const accountId = context.state().user.id;
   const recoveryEntries = type === 'project-operation-recovery' ? pendingProjectOperations(accountId) : [];
   if (type === 'project-operation-recovery' && (!recoveryEntries.length || context.state().user.demo)) return;
@@ -904,7 +905,8 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
       restoreFocus:()=>{
         if (modal !== el) return;
         modal = null;
-        if (document.activeElement === document.body) document.querySelector<HTMLElement>('[data-action="feedback"]')?.focus({preventScroll:true});
+        if (document.activeElement === document.body)
+          (document.querySelector<HTMLElement>('[data-new-feedback]') ?? document.querySelector<HTMLElement>('[data-action="feedback"]'))?.focus({preventScroll:true});
       },
     });
     return;
@@ -919,14 +921,16 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
       const selected = new Set(new FormData(form).getAll('taskId'));
       const active = form.dataset.form === 'task-board-card-move' ? cards : cards.filter(card=>selected.has(card.id));
       const names = new Set<string>();
+      const hasUnfinished = active.some(card=>card.hasUnfinishedSubtasks) && [...select.options].some(option=>option.value === 'done');
       for (const option of select.options) {
         if (!option.value || option.value === sourceId) continue;
         const blockers = boardMoveBlockers(active,option.value);
-        option.disabled = blockers.length > 0;
+        option.disabled = blockers.length > 0 || option.value === 'done' && hasUnfinished;
         for (const name of blockers) names.add(name);
       }
       if (select.selectedOptions[0]?.disabled) select.value = '';
-      explanation.textContent = names.size ? `บางสถานะยังย้ายไม่ได้ · รอให้ ${[...names].join(', ')} เสร็จก่อน` : '';
+      explanation.textContent = [hasUnfinished ? unfinishedSubtasksMessage : '',
+        names.size ? `บางสถานะยังย้ายไม่ได้ · รอให้ ${[...names].join(', ')} เสร็จก่อน` : ''].filter(Boolean).join(' · ');
       form.querySelector<HTMLButtonElement>('[type="submit"]').disabled = !active.length || ![...select.options].some(option=>option.value && !option.disabled);
     }
     form.addEventListener('change',event=>{ if ((event.target as HTMLInputElement).name === 'taskId') update(); });
@@ -1365,6 +1369,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
               if (!taskIds.length) throw new Error('กรุณาเลือกงานที่ต้องการย้ายอย่างน้อย 1 งาน');
               const cards = taskIds.map(id=>context.state().tasks.find((item: Task)=>item.id === id)).filter(Boolean);
               if (cards.length !== taskIds.length) throw new Error('ไม่พบงานบางรายการแล้ว กรุณาลองอีกครั้ง');
+              if (destination === 'done' && cards.some(card=>card.hasUnfinishedSubtasks)) throw new Error(unfinishedSubtasksMessage);
               const waiting = boardMoveBlockers(cards,destination);
               if (waiting.length) throw new Error(`รอให้งานก่อนหน้าเสร็จก่อน · ${waiting.join(', ')}`);
               const confirmed = await context.confirmBoardMove(cards);

@@ -129,7 +129,7 @@ function memberPanel(panel: HTMLElement, project: Project, workspace: Workspace,
   }
   panel.innerHTML = `${project.canManage && !project.canInvite && available.length ? `<form class="project-member-picker" data-people-mutation="members">
     ${personPicker(team ? 'ค้นหาและเลือกสมาชิกทีม' : 'ค้นหาและเลือกสมาชิกพื้นที่ทำงาน')}
-    <label class="field">บทบาท<select name="action"><option value="add">สมาชิกโปรเจกต์</option>
+    <label class="field">บทบาท<select name="action"><option value="add">${roleLabel('member','project')}</option>
       ${project.canManageManagers ? '<option value="appoint-manager">ผู้ช่วยจัดการโปรเจกต์</option>' : ''}</select></label>
     <button class="primary" type="submit">${team ? 'ส่งคำเชิญ' : 'เพิ่มสมาชิก'}</button></form>` : ''}
     <div class="picker-list">${rows.join('') || '<p class="form-help">ยังไม่มีสมาชิกโปรเจกต์</p>'}</div>`;
@@ -211,6 +211,7 @@ export function openProjectPeople(project: Project, workspace: Workspace, contex
   const status = dialog.querySelector('[data-people-status]');
   const error = dialog.querySelector('[data-people-error]');
   const team = workspace.type === 'group';
+  const showsRoster = team && !user.demo;
   const path = '/api/projects/' + encodeURIComponent(project.id);
   const invitationForms = new Map<string, ReturnType<typeof mountCollaborationForm>>();
   let applyingDeparture = false;
@@ -335,7 +336,7 @@ export function openProjectPeople(project: Project, workspace: Workspace, contex
       if (active && id === 'pending') void renderPending(panel);
       else if (active && id === 'members') {
         if (!panel.hasChildNodes()) renderMembers(panel);
-        if (project.canInvite && dialog.open && !dialog.dataset.saving) void loadRoster(panel);
+        if (showsRoster && dialog.open && !dialog.dataset.saving) void loadRoster(panel);
       }
       else if (active && !panel.hasChildNodes()) renderTab(id, panel);
       else if (active) {
@@ -432,7 +433,7 @@ export function openProjectPeople(project: Project, workspace: Workspace, contex
       for (const id of ['members', 'responsible']) {
         const view = getPanel(id);
         if (!view || !view.hasChildNodes()) continue;
-        if (id === 'members' && project.canInvite && !view.hidden) await loadRoster(view,true);
+        if (id === 'members' && showsRoster && !view.hidden) await loadRoster(view,true);
         else renderTab(id, view);
       }
       void invitationForms.get(shownTab)?.reloadCandidates();
@@ -524,8 +525,8 @@ export function openProjectPeople(project: Project, workspace: Workspace, contex
     fallback.innerHTML = avatar({name:photo.dataset.invitationPhoto});
     photo.replaceWith(fallback.content);
   },true);
-  if (project.canInvite && members && !members.hidden) void loadRoster(members);
-  const peoplePoll = project.canInvite ? setInterval(() => {
+  if (showsRoster && members && !members.hidden) void loadRoster(members);
+  const peoplePoll = showsRoster ? setInterval(() => {
     if (!dialog.open || document.hidden || dialog.dataset.saving) return;
     if (pending && !pending.hidden) void renderPending(pending);
     if (members && !members.hidden && !members.hasAttribute('aria-busy')) void loadRoster(members);

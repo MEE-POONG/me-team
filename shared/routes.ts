@@ -3,7 +3,7 @@ export const googleTaskLinkKey = 'meteam-google-task-link';
 export const googleTaskBoardLinkKey = 'meteam-google-task-board-link';
 export const taskBoardQuery = 'board';
 
-export type WorkspacePage = 'overview' | 'tasks' | 'mine' | 'shared' | 'inbox' | 'trash' | 'profile' | 'project' | 'projects' | 'guide';
+export type WorkspacePage = 'overview' | 'tasks' | 'mine' | 'shared' | 'inbox' | 'feedback' | 'trash' | 'profile' | 'project' | 'projects' | 'guide';
 export type WorkspaceRoute = { page: WorkspacePage; projectId: string | null };
 
 const pagePaths: Record<Exclude<WorkspacePage, 'project'>, string> = {
@@ -12,6 +12,7 @@ const pagePaths: Record<Exclude<WorkspacePage, 'project'>, string> = {
   mine: `${workspacePath}/mine`,
   shared: `${workspacePath}/shared`,
   inbox: `${workspacePath}/inbox`,
+  feedback: `${workspacePath}/feedback`,
   trash: `${workspacePath}/trash`,
   profile: `${workspacePath}/profile`,
   projects: `${workspacePath}/projects`,
@@ -30,7 +31,7 @@ export function taskLinkPath(id: string): string {
 
 function readTaskLocationId(url: URL, key: string): string | null {
   const route = parseWorkspaceRoute(url.pathname);
-  if (!route || route.page === 'guide' || route.page === 'projects') return null;
+  if (!route || route.page === 'guide' || route.page === 'projects' || route.page === 'feedback') return null;
   const id = url.searchParams.get(key) ?? '';
   return /^[\w-]{1,128}$/.test(id) ? id : null;
 }
@@ -62,6 +63,7 @@ export function parseWorkspaceRoute(pathname: string): WorkspaceRoute | null {
   const sharedProject = /^\/workspace\/shared\/projects\/([\w-]+)$/.exec(trimmed);
   if (sharedProject) return { page: 'shared', projectId: sharedProject[1] };
   if (trimmed === pagePaths.inbox) return { page: 'inbox', projectId: null };
+  if (trimmed === pagePaths.feedback) return { page: 'feedback', projectId: null };
   if (trimmed === pagePaths.trash) return { page: 'trash', projectId: null };
   if (trimmed === pagePaths.profile) return { page: 'profile', projectId: null };
   if (trimmed === pagePaths.guide) return { page: 'guide', projectId: null };

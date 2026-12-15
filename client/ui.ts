@@ -1,6 +1,6 @@
 import { expectedAccountHeader } from '../shared/request-account';
 import { paths } from './icons';
-import type { Person, Task } from './types';
+import type { AppState, Person, Task } from './types';
 
 export { statusLabel } from '../shared/workflow';
 export const priorityLabel = { low: 'ต่ำ', normal: 'ปกติ', high: 'สูง' };
@@ -62,6 +62,12 @@ export function waitingNotice(task: Pick<Task,'waitingFor'>) {
 
 export function canMoveAcrossBoardColumns(task: Task) {
   return Boolean((task.canChangeStatus ?? task.canEdit) && !task.boardMoveBlockedByMembership);
+}
+
+export function canMoveCardsOnBoard(parent: Task, state: AppState) {
+  return parent.canManageBoardCards || (parent.canChangeStatus ?? parent.canEdit) || !parent.shared && state.projects.some(
+    project => project.id === parent.projectId && project.memberIds.includes(state.user.id),
+  );
 }
 
 export function canReorderBoardCard(task: Task) {

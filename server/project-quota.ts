@@ -57,7 +57,7 @@ async function countProjects(store:Store, filter:Document, excludesCompleted:boo
   for (let offset = 0; offset < list.length; offset += 100) {
     const projectIds = list.slice(offset,offset+100).map(project => project._id);
     const complete = await rows(store,'tasks').aggregate([
-      {$match:{projectId:{$in:projectIds},deletedBatch:null}},
+      {$match:{projectId:{$in:projectIds},deletedBatch:null,boardOnly:{$ne:true}}},
       {$group:{_id:'$projectId',unfinished:{$max:{$cond:[{$eq:['$status','done']},0,1]}}}},
       {$match:{unfinished:0}},
     ],options).toArray();

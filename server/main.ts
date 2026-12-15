@@ -3,7 +3,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { atomic, readSnapshot, rows, type Store } from './mongo.ts';
 import { currentUser, startSession, signOut, authenticate, createAccount, registrationCredentials, checkRegistrationAvailability, invite, joinGroup, removeMember, leaveTeam, editProfile, changePassword } from './accounts.ts';
 import { editProjectSequence } from './project-sequence.ts';
-import { readFeedbackReceipt, submitFeedback } from './feedback.ts';
+import { listOwnFeedback, readFeedbackReceipt, readOwnFeedback, replyToOwnFeedback, setOwnFeedbackRead, submitFeedback } from './feedback.ts';
+import { feedbackEvents } from './feedback-events.ts';
 import { commitProjectImport, previewProjectImport } from './project-import.ts';
 import { projectImportCommitPath, projectImportPreviewPath } from '../shared/project-import.ts';
 import { applyTrackedBoardMove, readBoardMoveReceipt } from './board-move-receipts.ts';
@@ -327,8 +328,10 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
   throw new ApiError(404, 'ไม่พบ API ที่เรียกใช้');
 }
 
-export function makeApiHandler(store: Store, service: ImageService = resource, getShareMail = taskShareMail, getBilling = billingConfig) {
+export function makeApiHandler(store: Store, service: ImageService = resource, getShareMail = taskShareMail, getBilling = billingConfig,
+  shutdown?:AbortSignal) {
   const throttle = rateLimiter();
+  const streamFeedback = feedbackEvents(store.db,shutdown);
   return async (req: IncomingMessage, res: ServerResponse) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'same-origin');
@@ -376,14 +379,43 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       const themeImage = /^\/api\/theme\/image\/([\da-f-]{36})$/.exec(path);
       if (method === 'GET' && themeImage) return await loadThemeImage(store, req, res, themeImage[1], service);
       const feedbackReceipt = method === 'GET' && /^\/api\/feedback\/submissions\/([\w-]+)$/.exec(path);
-      if (feedbackReceipt || (method === 'POST' && path === '/api/feedback')) {
+      const feedbackThread = /^\/api\/feedback\/threads\/([\w-]{1,128})(\/replies)?$/.exec(path);
+      const feedbackStream = method === 'GET' && path === '/api/feedback/events';
+      if (feedbackReceipt || feedbackThread || feedbackStream || path === '/api/feedback') {
         const user = await currentUser(store, req);
         if (!user) throw new ApiError(401, 'กรุณาเข้าสู่ระบบ');
         if (user.demo) throw new ApiError(403, 'กรุณาเข้าสู่ระบบด้วยบัญชีจริงเพื่อส่งข้อเสนอแนะ');
         if (feedbackReceipt) return json(res,200,await readFeedbackReceipt(store,user.id,feedbackReceipt[1]));
-        const body = await readJson(req);
-        const {id,created} = await submitFeedback(store,user.id,body,()=>throttle(req,`${path}/${user.id}`,10));
-        return json(res,created ? 201 : 200,{id});
+        if (feedbackStream) {
+          checkOrigin(req);
+          if (url.searchParams.has('account') && url.searchParams.get('account') !== user.id)
+            throw new ApiError(409,'บัญชีที่เปิดอยู่ในแท็บนี้เปลี่ยนแล้ว กรุณาโหลดหน้าล่าสุด');
+          throttle(req,`${path}/${user.id}`,90);
+          return streamFeedback(res,async ()=>{
+            const viewer = await currentUser(store,req);
+            return Boolean(viewer && !viewer.demo && viewer.id === user.id);
+          },user.id);
+        }
+        if (feedbackThread) {
+          const [,id,replies] = feedbackThread;
+          if (method === 'GET' && !replies) return json(res,200,await readOwnFeedback(store,user.id,id));
+          if (method === 'POST' && replies) {
+            throttle(req,`/api/feedback/replies/${user.id}`,45);
+            return json(res,200,await replyToOwnFeedback(store,user.id,id,await readJson(req)));
+          }
+          if (method === 'PATCH' && !replies) {
+            const {through} = await readJson(req);
+            await setOwnFeedbackRead(store,user.id,id,through);
+            return json(res,200,{ok:true});
+          }
+        } else if (method === 'GET') {
+          return json(res,200,await listOwnFeedback(store,user.id,url.searchParams.get('after')));
+        } else if (method === 'POST') {
+          const body = await readJson(req);
+          const {id,created} = await submitFeedback(store,user.id,body,()=>throttle(req,`${path}/${user.id}`,10));
+          return json(res,created ? 201 : 200,{id});
+        }
+        throw new ApiError(405,'วิธีเรียกใช้ไม่ถูกต้อง');
       }
       if (method === 'POST' && (path === projectImportPreviewPath || path === projectImportCommitPath)) {
         const user = await currentUser(store,req);
