@@ -15,6 +15,7 @@ import { defaultTheme, normalizeThemeAccent, normalizeThemeCustomization, themeC
 import { revokeAccountMcpConnections } from './mcp-project-tokens.ts';
 import { closeCollaborationGrants } from './collaboration-invitations.ts';
 import { invalidateProjectBoards } from './project-activity.ts';
+import { recordProjectAudit } from './project-audit.ts';
 import type { WorkAccessFields } from './work-visibility.ts';
 
 const deriveKey = promisify(scrypt) as (password:string, salt:string, size:number) => Promise<Buffer>;
@@ -359,9 +360,22 @@ export async function detachMember(store:Store,workspaceId:string,userId:string,
   const removed = await rows(store,'members').deleteOne({_id:JSON.stringify([workspaceId,userId]), role:{$in:['member','manager']}}, options);
   if (!removed.deletedCount) throw new ApiError(404,'ไม่พบสมาชิกในกลุ่มนี้');
   await closeCollaborationGrants(store,{workspaceId,recipientId:userId,excludeId:excludeCollaborationId},actorId);
-  await store.db.collection<{workspaceId:string;memberIds:string[];managerIds?:string[];assigneeIds?:string[]}>('projects')
-    .updateMany({workspaceId,$or:[{memberIds:userId},{managerIds:userId},{assigneeIds:userId}]},
-      {$pull:{memberIds:userId,managerIds:userId,assigneeIds:userId}},options);
+  const projects = store.db.collection<{_id:string;name:string;workspaceId:string;memberIds?:string[];managerIds?:string[];assigneeIds?:string[]}>('projects');
+  const affectedProjects = await projects.find(
+    {workspaceId,$or:[{memberIds:userId},{managerIds:userId},{assigneeIds:userId}]},
+    {...options,projection:{name:1,memberIds:1,managerIds:1,assigneeIds:1}},
+  ).toArray();
+  await projects.updateMany({workspaceId,$or:[{memberIds:userId},{managerIds:userId},{assigneeIds:userId}]},
+    {$pull:{memberIds:userId,managerIds:userId,assigneeIds:userId}},options);
+  for (const project of affectedProjects) {
+    const previousRole = project.managerIds?.includes(userId) ? 'manager'
+      : project.assigneeIds?.includes(userId) ? 'responsible'
+      : project.memberIds?.includes(userId) ? 'member' : null;
+    if (previousRole) {
+      await recordProjectAudit(store,{projectId:project._id,workspaceId,actorId,entity:'membership',entityId:userId,
+        action:'role',title:project.name,before:{role:previousRole},after:{role:null}});
+    }
+  }
   const assignments = rows(store,'assignments');
   const assigned = await assignments.find({userId}, {...options, projection:{taskId:1}}).toArray();
   const tasks = rows(store,'tasks');

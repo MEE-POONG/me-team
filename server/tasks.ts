@@ -299,9 +299,16 @@ export async function editProjectAssignees(s:Store, actorId:string, projectId:st
     }
     assigneeIds = selected.filter(userId=>userId === actorId || current.has(userId));
   }
+  const previousAssignees = [...(project.assigneeIds ?? [])].sort();
   const memberIds = await projectMembersWithAssignees(s,project,assigneeIds);
   const change = await projects.updateOne({_id:projectId},{$set:{assigneeIds,memberIds}},opt(s));
-  if (change.modifiedCount) await updateProjectActivity(s,projectId);
+  if (change.modifiedCount) {
+    if (JSON.stringify(previousAssignees) !== JSON.stringify(assigneeIds)) {
+      await recordProjectAudit(s,{projectId,workspaceId:project.workspaceId,actorId,entity:'membership',entityId:projectId,
+        action:'role',title:project.name,before:{assigneeIds:previousAssignees},after:{assigneeIds}});
+    }
+    await updateProjectActivity(s,projectId);
+  }
   return {ok:true};
 }
 
@@ -1747,7 +1754,7 @@ export async function taskDetails(s:Store, actorId:string, taskId:string, includ
   const draftScope = includeDraftContext && taskDraftScope(task);
   return {comments,history,reviewFeedback,checklist:await visibleChecklist(s,actorId,task,task.checklist ?? []),
     canToggleChecklist:task.canToggleChecklist,attachments:taskFiles,
-    taskKey:task.taskKey,description:task.description ?? '',descriptionHtml:task.descriptionHtml ?? null,version:task.version,
+    taskKey:task.taskKey,storyPoints:task.storyPoints,description:task.description ?? '',descriptionHtml:task.descriptionHtml ?? null,version:task.version,
     descriptionRevision:taskDescriptionRevision(task),
     ...(draftScope ? {accountId:actorId,draftScope} : {}),
     ...(!task.shared ? {workContributions:task.workContributions ?? []} : {})};

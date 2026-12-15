@@ -48,6 +48,7 @@ export interface Task extends Plan {
   board?: import('../shared/task-board').TaskBoard;
   boardPlacement?: import('../shared/task-board').BoardPlacement;
   boardPositionRevision?: string;
+  storyPoints?: import('../shared/planning-poker').StoryPoints;
   checklistProgress?: {total:number;done:number};
   hasUnfinishedSubtasks?: boolean;
 }

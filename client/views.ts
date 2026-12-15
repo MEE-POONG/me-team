@@ -191,10 +191,13 @@ function parentTaskRef(task: Task, env: ViewEnv) {
     ? `<span>งานย่อยของ</span><button type="button" data-action="open-parent" data-id="${esc(parent.id)}" aria-label="${actionLabel} ${esc(parent.title)}" title="${esc(parent.title)}">${esc(parent.title)}</button>`
     : '<span>งานย่อย</span>'}</small>`;
 }
+function storyPointBadge(task: Task) {
+  return task.storyPoints === undefined ? '' : `<span class="mt-story-points" title="${task.storyPoints} Story Points" aria-label="${task.storyPoints} Story Points">${icon('layers', 12)} ${task.storyPoints}</span>`;
+}
 function taskName(task: Task, env: ViewEnv, showKey = true) {
   const id = esc(task.id), title = esc(task.title);
   const projectLabel = env.showProject ? projectTag(task, env) : '';
-  return `<div class="mt-name-stack">${showKey ? taskCardId(task.id,task.taskKey) : ''}<div class="mt-title-line"><button type="button" class="mt-title-button" data-action="open" data-id="${id}" title="${title}"><span>${title}</span></button>${task.blocked ? '<span class="mt-blocked" title="ติดปัญหา" aria-label="ติดปัญหา">!</span>' : ''}${task.commentCount > 0 ? `<span class="mt-comment-count">${icon('message-square', 12)} ${Number(task.commentCount)}</span>` : ''}</div>${parentTaskRef(task,env)}${workspaceRef(task, env)}${projectLabel ? `<span class="mt-mobile-meta">${projectLabel}</span>` : ''}${waitingNotice(task)}</div>`;
+  return `<div class="mt-name-stack">${showKey ? taskCardId(task.id,task.taskKey) : ''}<div class="mt-title-line"><button type="button" class="mt-title-button" data-action="open" data-id="${id}" title="${title}"><span>${title}</span></button>${task.blocked ? '<span class="mt-blocked" title="ติดปัญหา" aria-label="ติดปัญหา">!</span>' : ''}${storyPointBadge(task)}${task.commentCount > 0 ? `<span class="mt-comment-count">${icon('message-square', 12)} ${Number(task.commentCount)}</span>` : ''}</div>${parentTaskRef(task,env)}${workspaceRef(task, env)}${projectLabel ? `<span class="mt-mobile-meta">${projectLabel}</span>` : ''}${waitingNotice(task)}</div>`;
 }
 function listRow(task: Task, env: ViewEnv) {
   const id = esc(task.id);
@@ -416,7 +419,7 @@ function boardCard(task: Task, env: ViewEnv) {
     </button>
     ${waitingNotice(task)}
     ${membershipNotice ? `<p class="form-help task-dependency" id="mt-move-membership-${id}">${icon('lock-keyhole',14)} ${boardMoveMembershipMessage}</p>` : ''}
-    <div class="mt-board-reference">${taskCardId(task.id,task.taskKey)}
+    <div class="mt-board-reference">${taskCardId(task.id,task.taskKey)}${storyPointBadge(task)}
       <span class="mt-board-actions">${copyTaskLinkButton(task.id)}
         ${canMoveAcross && env.taskBoard && env.onMoveBoardCard && env.visibleBoardIds.length > 1 ? `<button type="button" class="mt-icon-button mt-board-move" data-action="move-board-card" data-id="${id}" aria-label="ย้ายงานไปคอลัมน์อื่น · ${title}" title="ย้ายไปคอลัมน์อื่น">${icon('arrow-left-right', 15)}</button>` : ''}
         ${env.taskBoard ? deleteTaskButton(task, env) : ''}

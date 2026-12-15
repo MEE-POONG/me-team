@@ -23,6 +23,7 @@ import { checklistChangedCode, checklistDescriptionLimit, checklistStateLabel, c
 import { canRetryChecklistAdd, isTaskStructureField, taskDraftStore, taskStructureFields, type PendingChecklistAdd, type PendingTaskComment, type TaskInlineDraft,
   type TaskStructureDraft } from './task-drafts';
 import { expectedAccountConflictCode } from '../shared/request-account';
+import type { StoryPoints } from '../shared/planning-poker';
 
 type TaskDefaults = Partial<Pick<Task, 'workspaceId' | 'projectId' | 'parentId' | 'boardOnly' | 'title' | 'priority' | 'assigneeIds' | 'startDate' | 'dueDate'>> & {
   folderId?:string; activity?: { tab:'comments' | 'history'; id:string };
@@ -34,7 +35,7 @@ type TaskComment = { id: string, authorId?: string, authorName: string, body: st
 type FieldChange = {field: string, before: string | boolean, after: string | boolean, beforeHtml?: string, afterHtml?: string, canUndo: boolean};
 type HistoryEvent = {id: string, authorName: string, body: string, createdAt: string, changes?: FieldChange[], reviewFeedback?: Feedback,
   contribution?: WorkContributionAudit, checklistChange?: ChecklistHistoryChange};
-type TaskDetail = {comments: TaskComment[], history: HistoryEvent[], reviewFeedback?: Feedback, checklist?: ChecklistItem[], canToggleChecklist?: boolean, attachments?: ListedAttachment[], description?: string, descriptionHtml?: string | null, descriptionRevision?: string, version?: number; workContributions?:WorkContribution[]; accountId?:string; draftScope?:string};
+type TaskDetail = {comments: TaskComment[], history: HistoryEvent[], reviewFeedback?: Feedback, checklist?: ChecklistItem[], canToggleChecklist?: boolean, attachments?: ListedAttachment[], description?: string, descriptionHtml?: string | null, descriptionRevision?: string, version?: number; workContributions?:WorkContribution[]; accountId?:string; draftScope?:string; storyPoints?:StoryPoints};
 type ChecklistChange = ({action:'add'} & ChecklistContent) | {action:'toggle';itemId:string;done:boolean}
   | {action:'remove';itemId:string;expectedDone:boolean};
 
@@ -241,6 +242,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   let authorizedId = null;
   let closeShares: (() => void) | undefined;
   let closePreview: (() => void) | undefined;
+  let closePoker: (() => void) | undefined;
   let rosterKey = '';
   let contributionEditor:WorkContributionEditor = {};
   const previewCache: AttachmentPreviewCache = {};
@@ -255,6 +257,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   function closeForAccessChange(message = 'งานหรือพื้นที่นี้ไม่อยู่ในรายการที่คุณเข้าถึงได้แล้ว') {
     closeShares?.();
     closePreview?.();
+    closePoker?.();
     previewCache.current = undefined;
     destroyDescriptionEditor();
     destroyCommentEditor();
@@ -294,6 +297,8 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     }
     if (mode === 'create') updateSaveDestination(state);
     if (mode === 'detail') {
+      if (moved) closePoker?.();
+      if (entry && entry.version >= (details?.version ?? 0)) paintStoryPoints(entry.storyPoints);
       renderSubtasks(state);
       if (checklistChildrenKey !== checklistChildKey(state)) renderChecklist();
     }
@@ -397,6 +402,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   }
 
   function resetDetail(nextId: string, nextTab = 'comments') {
+    closePoker?.();
     if (taskId !== nextId) {
       previewCache.current = undefined;
       resetChecklistDraft();
@@ -465,6 +471,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     }
     if (opening) render();
     else if (mode === 'detail') {
+      paintStoryPoints(details?.storyPoints ?? task.storyPoints);
       hydrateCommentDraft();
       hydrateChecklistDraft();
       refreshInlineDraftControls();
@@ -945,6 +952,41 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       ${field === 'title' ? `<h2 id="td-title" tabindex="-1" data-task-field-value>${value}</h2>` : `<div data-task-field-value>${value}</div>`}${trigger}</div>`;
   }
 
+  function storyPointLabel(points?: StoryPoints) {
+    return points === undefined ? 'Planning Poker' : `${points} คะแนน`;
+  }
+
+  function paintStoryPoints(points?: StoryPoints) {
+    const label = $('[data-story-point-label]');
+    if (!label) return;
+    label.textContent = storyPointLabel(points);
+  }
+
+  async function showPlanningPoker() {
+    const target = taskId;
+    if (closePoker || mode !== 'detail') return;
+    try {
+      const { openPlanningPoker } = await import('./planning-poker');
+      if (!current() || taskId !== target || mode !== 'detail' || closePoker) return;
+      closePoker = openPlanningPoker({
+        taskId: target, accountId, title: task.title, storyPoints: details?.storyPoints ?? task.storyPoints,
+        onEstimate(points) {
+          if (!current() || taskId !== target) return;
+          if (details) details.storyPoints = points;
+          paintStoryPoints(points);
+          void loadDetail(false);
+          void ctx.refresh().catch(() => {});
+        },
+        onAccessError(error) {
+          if (!current() || taskId !== target) return;
+          if (error.code === expectedAccountConflictCode) closeForAccessChange(error.message);
+          else handleError(error);
+        },
+        onClose() { closePoker = undefined; },
+      });
+    } catch (error) { handleError(error); }
+  }
+
   function taskOverview(state: AppState) {
     const project = state.projects.find(item => item.id === task.projectId);
     const parent = state.tasks.find(item => item.id === task.parentId);
@@ -962,6 +1004,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       editable || !compact || task.startDate ? property('วันที่เริ่ม', 'calendar', taskFieldSlot('startDate', dueDate(task.startDate))) : '',
       editable || !compact || task.dueDate ? property('กำหนดส่ง', 'calendar-check', taskFieldSlot('dueDate', dueDate(task.dueDate))) : '',
       editable || !compact || task.priority !== 'normal' ? property('ความสำคัญ', 'activity', taskFieldSlot('priority', esc(priorityLabel[task.priority]))) : '',
+      property('Story Points', 'layers', `<button type="button" class="td-story-points" data-act="planning-poker" title="เปิด Planning Poker"><span data-story-point-label>${storyPointLabel(details?.storyPoints ?? task.storyPoints)}</span>${icon('chevron-right', 14)}</button>`),
       editable || !compact || task.blocked ? property('ป้ายติดปัญหา', 'flag', taskFieldSlot('blocked', task.blocked ? `<span class="td-blocked">${icon('flag', 13)}ติดปัญหา</span>` : 'ไม่มีป้าย')) : '',
       (!task.shared && (editable || !compact || assignees.length)) || (task.shared && task.assigneeIds.includes(state.user.id))
         ? property('ผู้รับผิดชอบ', 'users', taskFieldSlot('assigneeIds', task.shared ? 'คุณ' : assignees.length
@@ -1764,6 +1807,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   dialog.addEventListener('close', () => {
     closeShares?.();
     closePreview?.();
+    closePoker?.();
     previewCache.current = undefined;
     destroyDescriptionEditor();
     destroyCommentEditor();
@@ -1899,6 +1943,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         break;
       }
       case 'fullscreen': toggleFullscreen(); break;
+      case 'planning-poker': await showPlanningPoker(); break;
       case 'copy-task-link': await copyTaskLink(button.dataset.id, ctx.notify); break;
       case 'remove-checklist':
         await saveChecklist({action:'remove',itemId:button.dataset.id,expectedDone:button.dataset.expectedDone === 'true'});
