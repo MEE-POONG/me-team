@@ -1,4 +1,4 @@
-import { auditActions, auditCursorUnavailable, auditEntities, type AuditOptions, type AuditValues, type ProjectAudit } from '../shared/project-audit';
+import { auditActions, auditCursorUnavailable, auditEntities, auditIncompleteRecordNote, legacyTaskHistoryNotice, type AuditOptions, type AuditValues, type ProjectAudit } from '../shared/project-audit';
 import { publicationStatusLabel } from '../shared/project-publication';
 import { workResponsibilityLabel } from '../shared/work-access';
 import { checklistStateLabel } from '../shared/task-checklist';
@@ -27,7 +27,7 @@ const actions = {create:'สร้าง',update:'แก้ไข',move:'ย้�
   'publish-revision-request':'ส่งฉบับแก้', 'publish-revision-approve':'อนุมัติฉบับแก้', 'publish-revision-reject':'ปฏิเสธฉบับแก้'};
 const fieldLabels = {name:'ชื่อ',title:'ชื่องาน',status:'สถานะ',priority:'ความสำคัญ',blocked:'ติดปัญหา',startDate:'วันที่เริ่ม',dueDate:'กำหนดส่ง',
   workflow:'กระบวนการ',requiresTest:'ขั้นทดสอบ',color:'สี',projectId:'โปรเจกต์',assigneeIds:'ผู้รับผิดชอบ',detailsEdited:'แก้ไขรายละเอียด',
-  description:'คำอธิบายโปรเจกต์',repositoryUrls:'ลิงก์ GitHub',
+  description:'คำอธิบายโปรเจกต์',repositoryUrls:'ลิงก์ GitHub',workspace:'พื้นที่ทำงาน',
   parent:'งานหลัก',column:'คอลัมน์',deleted:'ถูกลบ',affectedCount:'จำนวนที่ได้รับผล',role:'บทบาท',projectResponsibility:'รับผิดชอบโปรเจกต์',executionMode:'รูปแบบการทำงาน',dependencyIds:'งานที่ต้องรอ',
   publicationStatus:'การเผยแพร่',publicationRevisionStatus:'ฉบับแก้',selectedCount:'จำนวนงานที่เลือก',reason:'เหตุผล',
   donateEnabled:'เปิด Donate',donateDestination:'ปลายทาง Donate',donateDestinationChanged:'ยืนยันปลายทางใหม่',
@@ -124,10 +124,14 @@ export function openProjectAudit(project:Project, ctx:Context) {
   }
 
   function rows(result:ProjectAudit) {
-    if (!result.events.length) return '<p class="form-help" role="status">ยังไม่มีประวัติที่ตรงกับตัวกรอง</p>';
-    return `<ol class="project-audit-events">${result.events.map(event=>{
+    const legacyBanner = result.hasLegacyTaskHistory
+      ? `<p class="form-help" data-legacy-task-history role="status">${esc(legacyTaskHistoryNotice(result.events.length > 0))}</p>`
+      : '';
+    if (!result.events.length) return legacyBanner || '<p class="form-help" role="status">ยังไม่มีประวัติที่ตรงกับตัวกรอง</p>';
+    return `${legacyBanner}<ol class="project-audit-events">${result.events.map(event=>{
       const fields = new Set([...Object.keys(event.before),...Object.keys(event.after)]);
-      const legacyContribution = fields.delete('contributionEdited') && !event.contribution;
+      fields.delete('contributionEdited');
+      const incompleteNote = auditIncompleteRecordNote(event);
       const contribution = event.contribution;
       const checklist = event.checklistChange;
       const change = contribution ? {label:'หน้าที่ของ',name:contribution.personName,
@@ -145,7 +149,7 @@ export function openProjectAudit(project:Project, ctx:Context) {
           const value = field in event.after ? format(field,event.after[field]) : '—';
           return `<dt>${esc(fieldLabels[field] ?? field)}</dt><dd>${previous ? `${esc(previous)} → ` : ''}${esc(value)}</dd>`;
         }).join('')}</dl>` : ''}
-        ${legacyContribution ? '<p class="form-help">ประวัตินี้บันทึกเฉพาะรายชื่อผู้ร่วมงาน</p>' : ''}</li>`;
+        ${incompleteNote ? `<p class="form-help">${esc(incompleteNote)}</p>` : ''}</li>`;
     }).join('')}</ol>`;
   }
 

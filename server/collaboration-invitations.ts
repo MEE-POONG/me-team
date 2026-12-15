@@ -780,10 +780,10 @@ export function checkProjectRoleExpectation(expected:unknown, current:Collaborat
   }
 }
 
-function recordCollaborationDecision(store:Store, invite:CollaborationInvitation, actorId:string, status:CollaborationStatus) {
+function recordCollaborationDecision(store:Store, invite:CollaborationInvitation, actorId:string, status:CollaborationStatus, reason?:string) {
   return recordProjectAudit(store,{projectId:invite.projectId ?? invite.sourceProjectId,
     workspaceId:invite.workspaceId,actorId,entity:'sharing',entityId:invite.scopeId,action:'decision',title:invite.title,
-    before:{status:invite.status},after:{status,role:invite.role}});
+    before:{status:invite.status},after:{status,role:invite.role,...(reason ? {reason} : {})}});
 }
 
 async function cancelPendingProjectAssists(store:Store,scope:Scope,invite:CollaborationInvitation,actorId:string) {
@@ -974,7 +974,7 @@ async function changeInvitation(store:Store, actor:Actor, id:string, input:Invit
     ...(!openStatuses.includes(status) && status !== 'accepted' ? {$unset:{activeKey:''}} : {}),
   },opt(store));
   if (result.modifiedCount) {
-    await recordCollaborationDecision(store,invite,actor.id,status);
+    await recordCollaborationDecision(store,invite,actor.id,status,reason || undefined);
     if (action === 'approve' || action === 'override') {
       await recordAccessNotification(store,invite.recipientId,actor.id,{kind:'access-approved',invitationId:id});
     }

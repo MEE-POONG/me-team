@@ -30,7 +30,31 @@ export type AuditOptions = {
   actors:{id:string;name:string}[];
   items:{id:string;title:string;entity:typeof auditWorkEntities[number]}[];
 };
-export type ProjectAudit = { events: AuditEvent[]; next: string | null; options?: AuditOptions };
+export type ProjectAudit = {
+  events: AuditEvent[];
+  next: string | null;
+  options?: AuditOptions;
+  hasLegacyTaskHistory?: boolean;
+};
+
+export function legacyTaskHistoryNotice(hasEvents: boolean) {
+  return hasEvents
+    ? 'บางงานเดิมในโปรเจกต์นี้มีเฉพาะประวัติระดับงานก่อนเริ่มเก็บประวัติโปรเจกต์ เปิดดูเพิ่มเติมได้ในการ์ดแต่ละใบ'
+    : 'โปรเจกต์นี้มีเฉพาะประวัติระดับงานเดิมก่อนเริ่มเก็บประวัติโปรเจกต์ สามารถเปิดดูประวัติเดิมได้ในการ์ดแต่ละใบ';
+}
+
+export function auditIncompleteRecordNote(event: Pick<AuditEvent, 'before' | 'after' | 'contribution' | 'checklistChange'>): string | null {
+  if ('contributionEdited' in event.after && !event.contribution) {
+    return 'ประวัตินี้บันทึกเฉพาะรายชื่อผู้ร่วมงาน';
+  }
+  if (event.contribution || event.checklistChange) return null;
+  const fields = new Set([...Object.keys(event.before ?? {}), ...Object.keys(event.after ?? {})]);
+  fields.delete('contributionEdited');
+  if (!fields.size) {
+    return 'รายการเก่าหรือข้อมูลจำกัดสิทธิ์นี้บันทึกเฉพาะเหตุการณ์หลัก ไม่มีรายละเอียดค่าเดิมและค่าใหม่';
+  }
+  return null;
+}
 
 export function canReadProjectAudit(workspaceRole:string | undefined, memberIds:string[] | undefined, userId:string) {
   return Boolean(workspaceRole && (workspaceRole === 'owner' || memberIds?.includes(userId)));

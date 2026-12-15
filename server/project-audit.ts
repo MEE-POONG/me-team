@@ -59,10 +59,10 @@ async function projectAuditScope(store:Store, actorId:string, projectId:string) 
   if (!canReadProjectAudit(membership?.role,project?.memberIds,actorId)) throw noAccess();
   const filter:Record<string,unknown> = {projectId,workspaceId};
   const hiddenWork = new Set<string>();
+  const readable = membership.role === 'owner' ? [] : await rows(store,'tasks').distinct<string>('_id',{
+    workspaceId,projectId,parentId:null,'workAccess.revision':{$exists:true},'workAccess.memberIds':actorId,
+  },options(store));
   if (membership.role !== 'owner') {
-    const readable = await rows(store,'tasks').distinct('_id',{
-      workspaceId,projectId,parentId:null,'workAccess.revision':{$exists:true},'workAccess.memberIds':actorId,
-    },options(store));
     // Some older events were recorded in a previous project before the work became restricted.
     const recordedTasks = await collection.distinct<string>('entityId',{
       projectId,workspaceId,entity:{$in:[...auditWorkEntities,'membership','sharing']},
@@ -75,7 +75,36 @@ async function projectAuditScope(store:Store, actorId:string, projectId:string) 
     filter.$and = [{$or:[{workRootId:{$in:readable}},
       {workRootId:{$exists:false},entityId:{$nin:[...hiddenWork]}}]}];
   }
-  return {filter,hiddenWork,role:membership.role};
+  return {filter,hiddenWork,readable,workspaceId,hasProject:Boolean(project),role:membership.role};
+}
+
+async function hasVisibleLegacyTaskHistory(store:Store, projectId:string, workspaceId:string,
+  role:string, readable:string[], hiddenWork:Set<string>, itemId?:string) {
+  const taskFilter:Record<string,unknown> = {workspaceId,projectId};
+  if (itemId) taskFilter._id = itemId;
+  if (role !== 'owner') {
+    const scopeClauses:Record<string,unknown>[] = [{$or:[{workAccessRootId:{$exists:false}},{workAccessRootId:{$in:readable}}]}];
+    if (hiddenWork.size) scopeClauses.push({_id:{$nin:[...hiddenWork]}});
+    taskFilter.$and = scopeClauses;
+  }
+  const visibleTaskIds = await rows(store,'tasks').distinct<string>('_id',taskFilter,options(store));
+  if (!visibleTaskIds.length) return false;
+  const audited = await rows(store,'project_audit').aggregate<{_id:string; hasOrigin:number}>([
+    {$match:{projectId,workspaceId,entity:{$in:auditWorkEntities},entityId:{$in:visibleTaskIds}}},
+    {$group:{_id:'$entityId',hasOrigin:{$max:{$cond:[{$or:[
+      {$eq:['$action','create']},
+      {$and:[{$eq:['$action','move']},{$eq:['$after.projectId',projectId]}]},
+    ]},1,0]}}}},
+  ],options(store)).toArray();
+  const auditedIds = new Map(audited.map(row=>[row._id,row.hasOrigin === 1]));
+  const unrecorded = visibleTaskIds.filter(id=>!auditedIds.has(id));
+  const partial = visibleTaskIds.filter(id=>auditedIds.get(id) === false);
+  const historyScope = role === 'owner' ? {} : {$or:[{'workScope.workAccessRootId':{$exists:false}},{'workScope.workAccessRootId':{$in:readable}}]};
+  if (unrecorded.length && await rows(store,'history').findOne({taskId:{$in:unrecorded},...historyScope},
+    {...options(store),projection:{_id:1}})) return true;
+  if (partial.length && await rows(store,'history').findOne({taskId:{$in:partial},body:'สร้างงาน',...historyScope},
+    {...options(store),projection:{_id:1}})) return true;
+  return false;
 }
 
 const thaiCalendarHourOffset = 7 * 60 * 60 * 1000;
@@ -104,7 +133,7 @@ async function auditOptions(store:Store, scope:Record<string,unknown>, actorIds:
 
 export async function readProjectAudit(store:Store, actorId:string, projectId:string, search:URLSearchParams):Promise<ProjectAudit> {
   const collection = rows(store,'project_audit');
-  const {filter:scope,hiddenWork,role} = await projectAuditScope(store,actorId,projectId);
+  const {filter:scope,hiddenWork,readable,workspaceId,hasProject,role} = await projectAuditScope(store,actorId,projectId);
   const filter = {...scope};
   const visibleValues = (values:AuditValues)=>Array.isArray(values.dependencyIds) && hiddenWork.size ?
     {...values,dependencyIds:values.dependencyIds.filter(id=>!hiddenWork.has(id))} : values;
@@ -148,6 +177,9 @@ export async function readProjectAudit(store:Store, actorId:string, projectId:st
     const {reason,...visible} = after;
     return visible;
   }
+  const legacyTaskHistory = hasProject && !cursor && !search.get('entity') && !search.get('action') && !byActor
+    ? await hasVisibleLegacyTaskHistory(store,projectId,workspaceId,role,readable,hiddenWork,byItem ? idField(byItem) : undefined)
+    : false;
   return {
     events:page.map(row=>({id:row._id,entity:row.entity,entityId:row.entityId,action:row.action,title:row.title,
       createdAt:row.createdAt,actorName:row.actorId ? names.get(row.actorId) ?? 'บัญชีที่ไม่พร้อมใช้งาน' : 'ระบบ',
@@ -157,5 +189,6 @@ export async function readProjectAudit(store:Store, actorId:string, projectId:st
     })),
     next:hasNext ? page.at(-1)._id : null,
     ...(includeOptions ? {options:await auditOptions(store,scope,actorIds,names)} : {}),
+    ...(legacyTaskHistory ? {hasLegacyTaskHistory:true} : {}),
   };
 }

@@ -22,7 +22,7 @@ import { accessibleMcpProject } from './mcp-tools.ts';
 import { backfillTaskKeys } from './task-keys.ts';
 import { checklistChangedCode } from '../shared/task-checklist.ts';
 import { workContributionChangedCode, workContributionRevision } from '../shared/work-access.ts';
-import { auditCursorUnavailable } from '../shared/project-audit.ts';
+import { auditCursorUnavailable, auditIncompleteRecordNote, legacyTaskHistoryNotice } from '../shared/project-audit.ts';
 import { expectedAccountConflictCode, expectedAccountHeader } from '../shared/request-account.ts';
 import { taskProjectMoveScopeChangedCode, taskProjectMoveSourceChangedCode } from '../shared/task-project-move.ts';
 
@@ -1105,6 +1105,8 @@ test('public projects publish only the reviewed snapshot and require the team ow
   const audit = await owner.call('GET',`projects/${projectId}/audit?entity=sharing`);
   assert.deepEqual(audit.events.map(event=>event.action),['publish-revoke','publish-approve','publish-request','publish-reject','publish-request']);
   assert.equal(audit.events[0].after.reason,'หยุดเผยแพร่ตามคำขอ');
+  assert.equal(audit.events[1].actorName,'สมาชิก');
+  assert.ok(Number.isFinite(Date.parse(audit.events[1].createdAt)));
   assert.doesNotMatch(JSON.stringify(audit),new RegExp(`${activeKey}|${firstKey}|PRIVATE-`));
 });
 
@@ -1500,6 +1502,146 @@ test('project history keeps transactional before/after events, excludes private 
   await member.call('GET',path,undefined,404);
   await owner.call('DELETE',`workspaces/${workspaceId}`);
   await owner.call('GET',path,undefined,404);
+});
+
+test('audit completeness verifies sequence, public approval metadata, concurrent card edits, assignments/revocations, project moves and legacy task-only history',async t=>{
+  const client = await fixture(t);
+  const owner = client(), member = client(), peer = client(), guest = client(), outsider = client();
+  const {id:ownerId} = await owner.register('audit-053-owner@example.test');
+  const {id:memberId} = await member.register('audit-053-member@example.test');
+  const {id:peerId} = await peer.register('audit-053-peer@example.test');
+  const guestEmail = 'audit-053-guest@example.test';
+  await guest.register(guestEmail);
+  await outsider.register('audit-053-outsider@example.test');
+  await rows(owner.store,'users').updateOne({_id:ownerId},{$set:{name:'หัวหน้าอนุมัติ'}});
+  await rows(owner.store,'users').updateOne({_id:memberId},{$set:{name:'สมาชิกผู้ขอ'}});
+  await rows(owner.store,'users').updateOne({_id:peerId},{$set:{name:'ผู้ร่วมทดสอบ'}});
+
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมตรวจครบ 05.3'},201);
+  const {id:orgId} = await owner.call('POST','workspaces',{type:'organization',name:'องค์กรปลายทาง 05.3'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  await member.call('POST','join',{token});
+  await peer.call('POST','join',{token});
+
+  const {id:projectId} = await member.call('POST','projects',{workspaceId,name:'โปรเจกต์ 05.3'},201);
+  const auditPath = `projects/${projectId}/audit`;
+  await owner.call('PATCH',`projects/${projectId}/members`,{action:'add',userId:peerId});
+  await peer.acceptCollaboration(projectId,'member');
+
+  // 1. Sequence edits & cycle rejection: event count matches actual successful writes only.
+  const {id:workA} = await owner.call('POST','tasks',{workspaceId,projectId,title:'งานลำดับ A'},201);
+  const {id:workB} = await owner.call('POST','tasks',{workspaceId,projectId,title:'งานลำดับ B'},201);
+  await owner.call('PATCH',`projects/${projectId}/sequence`,{executionMode:'sequential',taskId:workB,dependencyIds:[workA]});
+  await owner.call('PATCH',`projects/${projectId}/sequence`,{executionMode:'sequential',taskId:workA,dependencyIds:[workB]},409);
+  const sequenceEvents = (await owner.call('GET',`${auditPath}?action=sequence`)).events;
+  assert.equal(sequenceEvents.length,2);
+  assert.deepEqual(sequenceEvents.map(event=>event.entity).sort(),['project','work']);
+
+  // 2. Concurrent card field edits + conflict (409): exactly 2 committed updates, 0 bogus events.
+  const {id:cardId} = await owner.call('POST','tasks',{workspaceId,projectId,parentId:workA,title:'การ์ดเดิม',priority:'normal'},201);
+  const initialCard = await owner.call('GET',`tasks/${cardId}`);
+  await Promise.all([
+    owner.call('PATCH',`tasks/${cardId}`,{version:initialCard.version,title:'การ์ดแก้พร้อมกัน',expectedField:{field:'title',value:'การ์ดเดิม'}}),
+    member.call('PATCH',`tasks/${cardId}`,{version:initialCard.version,priority:'high',expectedField:{field:'priority',value:'normal'}}),
+  ]);
+  await member.call('PATCH',`tasks/${cardId}`,{version:initialCard.version,title:'การ์ดชนกัน',expectedField:{field:'title',value:'การ์ดเดิม'}},409);
+  const cardUpdates = (await owner.call('GET',`${auditPath}?item=${cardId}&action=update`)).events;
+  assert.equal(cardUpdates.length,2);
+  assert.ok(cardUpdates.some(event=>event.before.title==='การ์ดเดิม' && event.after.title==='การ์ดแก้พร้อมกัน' && event.actorName==='หัวหน้าอนุมัติ'));
+  assert.ok(cardUpdates.some(event=>event.before.priority==='normal' && event.after.priority==='high' && event.actorName==='สมาชิกผู้ขอ'));
+
+  // 3. Public approval: approver name, timestamp, reason, and zero internal history in public HTML & JSON responses.
+  const pubPath = `projects/${projectId}/publication`;
+  const draft = {title:'หน้าโครงการสาธารณะ 05.3',summary:'สรุปสำหรับภายนอก',includeStatus:true,taskIds:[workA]};
+  const preview = await member.call('POST',`${pubPath}/preview`,draft);
+  const pending = (await member.call('POST',pubPath,{...draft,previewRevision:preview.revision})).publication;
+  const beforeApprove = Date.now() - 1000;
+  const approved = (await owner.call('PATCH',pubPath,{action:'approve',revision:pending.revision,reason:'เหตุผลอนุมัติภายใน-SECRET'})).publication;
+  const afterApprove = Date.now() + 1000;
+  const pubKey = (await rows(owner.store,'projects').findOne({_id:projectId})).publication.key;
+  const publicJson = await outsider.call('GET',`public/projects/${pubKey}`);
+  const publicHtml = await (await fetch(`${owner.origin}${approved.path}`)).text();
+  for (const body of [JSON.stringify(publicJson),publicHtml]) {
+    assert.doesNotMatch(body,/หัวหน้าอนุมัติ|สมาชิกผู้ขอ|เหตุผลอนุมัติภายใน-SECRET|การ์ดแก้พร้อมกัน|project_audit|audit/);
+  }
+  const pubEvents = (await owner.call('GET',`${auditPath}?entity=sharing`)).events;
+  const approveEvent = pubEvents.find(event=>event.action==='publish-approve');
+  assert.ok(approveEvent);
+  assert.equal(approveEvent.actorName,'หัวหน้าอนุมัติ');
+  assert.equal(approveEvent.after.reason,'เหตุผลอนุมัติภายใน-SECRET');
+  const approveTime = Date.parse(approveEvent.createdAt);
+  assert.ok(Number.isFinite(approveTime) && approveTime >= beforeApprove && approveTime <= afterApprove);
+  // Another project member who is neither owner nor requester cannot see private publication reason.
+  const peerPubEvent = (await peer.call('GET',`${auditPath}?entity=sharing`)).events.find(event=>event.action==='publish-approve');
+  assert.equal(peerPubEvent.after.reason,undefined);
+
+  // 4. Collaboration decision reason, direct assignee removal, team member removal, and project move.
+  const collab = await member.call('POST','collaboration/invitations',{scopeType:'task',scopeId:cardId,role:'helper',identifier:guestEmail});
+  await member.call('PATCH',`collaboration/invitations/${collab.id}`,{action:'object',reason:'ขอตรวจขอบเขตก่อน'});
+  await owner.call('PATCH',`collaboration/invitations/${collab.id}`,{action:'override',reason:'อนุมัติให้ช่วยเฉพาะกิจ'});
+  const collabAudit = (await owner.call('GET',`${auditPath}?entity=sharing&action=decision`)).events;
+  assert.ok(collabAudit.some(event=>event.after.status==='objected' && event.after.reason==='ขอตรวจขอบเขตก่อน'));
+  assert.ok(collabAudit.some(event=>event.after.status==='pending_acceptance' && event.after.reason==='อนุมัติให้ช่วยเฉพาะกิจ'));
+
+  await owner.call('PATCH',`projects/${projectId}/assignees`,{assigneeIds:[peerId]});
+  await peer.acceptCollaboration(projectId,'responsible');
+  await owner.call('PATCH',`projects/${projectId}/assignees`,{assigneeIds:[]});
+  const assigneeAudit = (await owner.call('GET',`${auditPath}?entity=membership&action=role`)).events;
+  assert.ok(assigneeAudit.some(event=>event.entityId===projectId && event.before.assigneeIds.includes(peerId) && event.after.assigneeIds.length===0));
+
+  await owner.call('POST',`workspaces/${workspaceId}/remove-member`,{userId:peerId});
+  await peer.call('GET',auditPath,undefined,404);
+  const removalEvents = (await owner.call('GET',`${auditPath}?entity=membership&action=role`)).events;
+  assert.ok(removalEvents.some(event=>event.entityId===peerId && event.before.role==='member' && event.after.role===null));
+
+  // 5. Legacy task-only history & incomplete legacy audit records with access scope enforcement.
+  const {id:legacyProjectId} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์ข้อมูลเดิม'},201);
+  await owner.call('PATCH',`projects/${legacyProjectId}/members`,{action:'add',userId:memberId});
+  await member.acceptCollaboration(legacyProjectId,'member');
+  const {id:legacyOpen} = await owner.call('POST','tasks',{workspaceId,projectId:legacyProjectId,title:'งานเก่าทั่วไป'},201);
+  const {id:legacySecret} = await owner.call('POST','tasks',{workspaceId,projectId:legacyProjectId,title:'งานเก่าจำกัดสิทธิ์'},201);
+  const secretAccess = `tasks/${legacySecret}/work-access`;
+  await owner.call('PATCH',secretAccess,{revision:(await owner.call('GET',secretAccess)).revision,memberIds:[]});
+  // Simulate pre-audit legacy state: remove all project_audit rows while leaving task-level history rows intact.
+  await rows(owner.store,'project_audit').deleteMany({projectId:legacyProjectId});
+  const ownerLegacy = await owner.call('GET',`projects/${legacyProjectId}/audit?options=1`);
+  const memberLegacy = await member.call('GET',`projects/${legacyProjectId}/audit?options=1`);
+  assert.equal(ownerLegacy.events.length,0);
+  assert.equal(ownerLegacy.hasLegacyTaskHistory,true);
+  assert.equal(memberLegacy.hasLegacyTaskHistory,true);
+  assert.match(legacyTaskHistoryNotice(false),/ประวัติระดับงาน/);
+  assert.match(legacyTaskHistoryNotice(true),/ประวัติระดับงาน/);
+  // When only restricted work has legacy task history, non-members must not learn about it.
+  await rows(owner.store,'history').deleteMany({taskId:legacyOpen});
+  assert.equal((await owner.call('GET',`projects/${legacyProjectId}/audit`)).hasLegacyTaskHistory,true);
+  assert.equal((await member.call('GET',`projects/${legacyProjectId}/audit`)).hasLegacyTaskHistory,undefined);
+
+  // Incomplete legacy audit rows (deleted actor, empty before/after, legacy contributionEdited without contribution).
+  await rows(owner.store,'history').insertOne({_id:randomUUID(),id:randomUUID(),taskId:legacyOpen,authorId:ownerId,body:'สร้างงาน',createdAt:'2026-01-09T03:00:00.000Z',seq:1});
+  await rows(owner.store,'project_audit').insertMany([
+    {_id:'legacy-empty',seq:1,createdAt:'2026-01-10T03:00:00.000Z',projectId:legacyProjectId,workspaceId,
+      actorId:'deleted-user-id',entity:'card',entityId:legacyOpen,action:'move',title:'งานเก่าทั่วไป',before:{},after:{}},
+    {_id:'legacy-contrib',seq:2,createdAt:'2026-01-10T04:00:00.000Z',projectId:legacyProjectId,workspaceId,
+      actorId:ownerId,entity:'card',entityId:legacyOpen,action:'role',title:'งานเก่าทั่วไป',
+      before:{contributorIds:[]},after:{contributorIds:[ownerId],contributionEdited:true}},
+  ]);
+  const legacyPage = await owner.call('GET',`projects/${legacyProjectId}/audit`);
+  assert.equal(legacyPage.hasLegacyTaskHistory,true);
+  assert.equal((await member.call('GET',`projects/${legacyProjectId}/audit`)).hasLegacyTaskHistory,true);
+  const emptyRow = legacyPage.events.find(event=>event.id==='legacy-empty');
+  const contribRow = legacyPage.events.find(event=>event.id==='legacy-contrib');
+  assert.equal(emptyRow.actorName,'บัญชีที่ไม่พร้อมใช้งาน');
+  assert.match(auditIncompleteRecordNote(emptyRow) ?? '',/ไม่มีรายละเอียดค่าเดิมและค่าใหม่/);
+  assert.equal(auditIncompleteRecordNote(contribRow),'ประวัตินี้บันทึกเฉพาะรายชื่อผู้ร่วมงาน');
+  assert.equal(auditIncompleteRecordNote(approveEvent),null);
+
+  // 6. Moving project across workspaces records a project move event in the destination audit.
+  const moveReview = await owner.call('POST',`projects/${legacyProjectId}/move`,{destinationId:orgId,expectedWorkspaceId:workspaceId});
+  await owner.call('POST',`projects/${legacyProjectId}/move`,{destinationId:orgId,expectedWorkspaceId:workspaceId,review:moveReview.review});
+  const movedAudit = (await owner.call('GET',`projects/${legacyProjectId}/audit?entity=project&action=move`)).events;
+  assert.equal(movedAudit.length,1);
+  assert.deepEqual(movedAudit[0].before,{workspace:'ทีมตรวจครบ 05.3'});
+  assert.deepEqual(movedAudit[0].after,{workspace:'องค์กรปลายทาง 05.3'});
 });
 
 test('team consent, independent collaboration responsibilities, and scope are enforced through normal API routes', async t => {

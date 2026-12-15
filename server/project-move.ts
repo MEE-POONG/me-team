@@ -121,6 +121,8 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
   await tasks.updateMany(source,{$set:{workspaceId:destinationId},$inc:{version:1}},options);
   await projects.updateOne({_id:projectId,workspaceId:sourceId},{$set:{workspaceId:destinationId,memberIds,managerIds:[],assigneeIds,creatorId,boardRevision:randomUUID()},
     $unset:{publication:'',donation:''},$max:{lastActivityAt:new Date().toISOString()}},options);
+  await recordProjectAudit(store,{projectId,workspaceId:destinationId,actorId,entity:'project',entityId:projectId,action:'move',
+    title:project.name,before:{workspace:sourceName},after:{workspace:destinationName}});
   await saveProjectOperation(store,receipt);
   return {ok:true};
 }

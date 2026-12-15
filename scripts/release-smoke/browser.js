@@ -755,6 +755,77 @@ async (sessionPage, staging) => {
     assert(!await member.getByRole('main').getByText(work.title,{exact:true}).count(),'The board exceeded the current work scope');
   }
 
+  async function verifyProjectWithdrawalRecovery(projectId, projectName) {
+    const headers = {Origin:main};
+    const invitations = `${main}/api/collaboration/invitations`;
+    const assignees = `${main}/api/projects/${projectId}/assignees`;
+    const memberId = (await (await member.request.get(`${main}/api/state?view=summary`)).json()).user.id;
+    async function grantResponsible() {
+      const sent = await page.request.post(invitations,{headers,data:{scopeType:'project',scopeId:projectId,role:'responsible',recipientId:memberId}});
+      assert(sent.ok(),'Could not invite member as project responsible');
+      const {id} = await sent.json();
+      assert(id,'Expected a project responsible invitation id');
+      const accepted = await member.request.patch(`${invitations}/${id}`,{headers,data:{action:'accept'}});
+      assert(accepted.ok(),'Member could not accept responsible invitation');
+      return id;
+    }
+    const firstGrant = await grantResponsible();
+    await member.goto(`${main}/workspace/projects/${projectId}`);
+    await member.getByRole('button',{name:'จัดการคน',exact:true}).click();
+    const people = member.getByRole('dialog',{name:`จัดการคน · ${projectName}`,exact:true});
+    await people.getByRole('tab',{name:'ผู้รับผิดชอบ',exact:true}).click();
+    const responsibleTab = people.getByRole('tabpanel',{name:'ผู้รับผิดชอบ',exact:true});
+    const withdrawButton = responsibleTab.getByRole('button',{name:'ถอนตัวจากผู้รับผิดชอบ',exact:true});
+    await withdrawButton.click();
+    const confirm = member.getByRole('dialog',{name:'ถอนตัวจากผู้รับผิดชอบ?',exact:true});
+    await confirm.waitFor();
+
+    // Change the invitation while the withdrawal review confirmation is open.
+    assert((await page.request.patch(`${invitations}/${firstGrant}`,{headers,data:{action:'revoke'}})).ok(),'Could not revoke first responsible grant');
+    await grantResponsible();
+    const [staleResponse] = await Promise.all([
+      member.waitForResponse(response=>response.url()===assignees && response.request().method()==='PATCH'),
+      confirm.getByRole('button',{name:'ถอนตัว',exact:true}).click(),
+    ]);
+    assert(staleResponse.status() === 409 && (await staleResponse.json()).code === 'project_role_changed',
+      'Stale withdrawal confirmation should fail with project_role_changed');
+    await people.getByRole('alert').getByText(/ผู้รับผิดชอบโปรเจกต์เปลี่ยนแล้ว/).waitFor();
+    const stillResponsible = (await (await member.request.get(`${main}/api/state?view=summary&projectId=${projectId}`)).json())
+      .projects.find(project=>project.id === projectId);
+    assert(stillResponsible?.assigneeIds?.includes(memberId),'Stale withdrawal revoked the replacement grant');
+
+    // Simulate losing the response after the server commits the fresh withdrawal.
+    await withdrawButton.click();
+    await confirm.waitFor();
+    const reviews = [];
+    let replayedBody;
+    const dropFirstReply = async route => {
+      if (route.request().method() !== 'PATCH') return route.continue();
+      reviews.push(route.request().postDataJSON().review);
+      if (reviews.length === 1) {
+        const committed = await route.fetch({maxRedirects:0});
+        assert(committed.ok(),'Expected initial withdrawal commit to succeed before connection drop');
+        await route.abort('connectionreset');
+        return;
+      }
+      const recovered = await route.fetch({maxRedirects:0});
+      replayedBody = await recovered.json();
+      await route.fulfill({response:recovered,body:JSON.stringify(replayedBody)});
+    };
+    await member.route(assignees,dropFirstReply);
+    try {
+      await confirm.getByRole('button',{name:'ถอนตัว',exact:true}).click();
+      await member.getByText('ระบบบันทึกการถอนตัวครั้งนี้ไว้แล้ว',{exact:true}).waitFor();
+    } finally { await member.unroute(assignees,dropFirstReply); }
+    assert(reviews.length === 2 && reviews[0] && reviews[0] === reviews[1] && replayedBody?.replayed === true,
+      'Expected withdrawal retry after connection drop to replay with the same review');
+    const history = await page.request.get(`${main}/api/projects/${projectId}/audit?entity=membership&action=role`,{maxRedirects:0});
+    assert(history.ok(),'Could not read membership audit after withdrawal');
+    const withdrawals = (await history.json()).events.filter(event=>event.entityId === memberId && event.after.projectResponsibility === false);
+    assert(withdrawals.length === 1,'Expected exactly one project withdrawal audit event after retry');
+    if (await people.isVisible()) await people.getByRole('button',{name:'ปิด',exact:true}).click();
+  }
+
   async function verifySharedOverviewTasks(team,projectId,recipient) {
     const shared = `${main}/workspace/shared`;
     const headers = {Origin:main};
@@ -1155,6 +1226,7 @@ async (sessionPage, staging) => {
     await verifyPublicationRecovery(projectId,parentId,committed,childTitle);
     const {work,card,visibleWork} = await verifySequenceReview(team,projectId);
     await verifyMovedWorkAudit(team,projectId,work,card,visibleWork.title);
+    await verifyProjectWithdrawalRecovery(projectId,projectName);
 
     const openFeedback = () => member.getByRole('button',{name:'ส่งข้อเสนอแนะ',exact:true}).click();
     const reloadFeedback = async () => { await member.reload(); await openFeedback(); };
@@ -1241,7 +1313,7 @@ async (sessionPage, staging) => {
       staleGuestRemovalRejected:true,guestRevokedAfterReview:true,
       invitationRecoveredAfterReload:true,duplicateEmailPrevented:true,
       publicationRecoveredAfterReload:true,publicRevisionKeptLink:true,publicationRevoked:true,
-      sequenceReviewPreservedDraft:true,movedWorkAuditRespectedAccess:true,
+      sequenceReviewPreservedDraft:true,movedWorkAuditRespectedAccess:true,staleWithdrawalRejected:true,withdrawalRecoveredAfterDisconnect:true,
       feedbackRecoveredAfterReload:true,projectImportRecoveredAfterSignIn:true,officeMatchedReceipt:true,officeReferenceLookup:true,memberDenied:401,
       skeletonHeight,rowHeight,emptyAndErrorDistinct:true,retainedDuringRefresh:true,viewports:[1366,340],pageErrors:errors.length};
   } finally {
