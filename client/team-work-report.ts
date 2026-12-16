@@ -2,7 +2,7 @@ import { taskLinkPath, workspaceRoutePath } from '../shared/routes';
 import { emptyWorkCounts, reportAssignmentLimit, reportDate, reportDays, reportDayStart, reportRecentLimit, workCountTotal,
   type ReportActivity, type ReportTask, type TeamWorkReport, type WorkCounts } from '../shared/team-work-report';
 import { expectedAccountConflictCode, expectedAccountHeader } from '../shared/request-account';
-import { apiJson, ApiError, esc, icon, statusLabel } from './ui';
+import { apiJson, ApiError, avatar, esc, icon, statusLabel } from './ui';
 
 const title = 'รายงานการทำงานของทีม';
 const dateFormat = new Intl.DateTimeFormat('th-TH',{day:'numeric',month:'short',timeZone:'Asia/Bangkok'});
@@ -28,7 +28,10 @@ function reportSkeletonBody() {
       <div>${[36,61,46,74,31,50,66].map(size=>`<span class="skeleton" style="height:${size}%"></span>`).join('')}</div>
     </div>
     <div class="summary-panel team-report-skeleton-rows"><header><span class="skeleton skeleton-medium"></span></header>
-      ${Array.from({length:3},()=>'<div><span class="skeleton skeleton-medium"></span><span class="skeleton skeleton-short"></span></div>').join('')}
+      ${Array.from({length:3},()=>`<div class="team-report-person">
+        <span class="team-report-person-identity"><span class="skeleton skeleton-avatar"></span><span class="skeleton skeleton-medium"></span></span>
+        <span class="skeleton skeleton-medium"></span><span class="skeleton team-report-skeleton-count"></span><span class="skeleton team-report-skeleton-arrow"></span>
+      </div>`).join('')}
     </div></div>`;
 }
 
@@ -48,7 +51,7 @@ export function teamReportUnavailable() {
 
 type ProjectActivity = ReportActivity & { project:string; person:string };
 type AssignedTask = ReportTask & { project:string };
-type PersonReport = {name:string; assigned:WorkCounts; activity:number; member:boolean};
+type PersonReport = TeamWorkReport['people'][number] & {assigned:WorkCounts; activity:number};
 
 function addCounts(target:WorkCounts, counts:WorkCounts) {
   for (const [key] of categories) target[key] += counts[key];
@@ -85,7 +88,8 @@ function personChart(people:Map<string,PersonReport>, selected:string) {
       `<li><span data-report-status="${key}"></span>${label}</li>`).join('')}</ul>
       <ul class="team-report-person-list">${[...people].map(([id,person])=>`<li>
         <button type="button" class="team-report-person" data-report-person="${esc(id)}" aria-pressed="${selected === id}">
-          <span class="team-report-person-name"><strong>${esc(person.name)}</strong>${person.member ? '' : '<small>นอกทีม</small>'}</span>
+          <span class="team-report-person-identity"><span aria-hidden="true">${avatar(person)}</span>
+            <span class="team-report-person-name"><strong>${esc(person.name)}</strong>${person.member ? '' : '<small>นอกทีม</small>'}</span></span>
           <span><span class="team-report-person-track" aria-hidden="true">${categories.map(([key])=>
             `<span data-report-status="${key}" style="width:${person.assigned[key] / peak * 100}%"></span>`).join('')}</span>
           <span class="team-report-person-counts">${categories.filter(([key])=>person.assigned[key]).map(([key,label])=>
@@ -102,7 +106,7 @@ function renderReport(report:TeamWorkReport, projectId:string, personId:string, 
   const since = new Date(reportDayStart(firstDay)).toISOString();
   const work = emptyWorkCounts();
   const people = new Map<string,PersonReport>(report.people.map(person=>
-    [person.id,{name:person.name,member:person.member,assigned:emptyWorkCounts(),activity:0}]));
+    [person.id,{...person,assigned:emptyWorkCounts(),activity:0}]));
   const daily = new Map<string,number>();
   const recent:ProjectActivity[] = [];
   const selectedTasks:AssignedTask[] = [];

@@ -88,6 +88,7 @@ test('team work report saves reusable project summaries and checks work visibili
   const {id:ownerId} = await owner.register('report-owner@example.test');
   const {id:memberId} = await member.register('report-member@example.test');
   await outsider.register('report-outsider@example.test');
+  await rows(owner.store,'users').updateOne({_id:memberId},{$set:{image:{resourceId:'report-profile-photo'},imageRevision:'photo-1'}});
   const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมรายงาน'},201);
   const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
   await member.call('POST','join',{token});
@@ -117,7 +118,10 @@ test('team work report saves reusable project summaries and checks work visibili
   assert.equal(fullProject.members.find(person=>person.id === memberId).assigned.done,1);
   assert.ok(fullProject.members.find(person=>person.id === ownerId).recent.some(event=>event.taskId === taskId && event.status === 'done'));
   assert.ok(!JSON.stringify(full).includes('old-event'));
+  const memberPhoto = (report:typeof full) => report.people.find(person=>person.id === memberId).imageUrl;
   assert.ok(full.people.some(person=>person.id === memberId && person.member));
+  assert.equal(memberPhoto(full),`/api/users/${memberId}/image?v=photo-1`);
+  assert.ok(!JSON.stringify(full).includes('report-profile-photo'));
   const snapshots = rows(owner.store,'team_work_report_snapshots');
   const ownerCache = ()=>snapshots.find().sort({_id:1}).toArray();
   const before = await ownerCache();
@@ -125,8 +129,14 @@ test('team work report saves reusable project summaries and checks work visibili
   assert.equal((await owner.request('GET',path,undefined,{'If-None-Match':response.headers.get('etag')!})).status,304);
   assert.deepEqual(await ownerCache(),before);
 
+  await member.call('PATCH','profile',{profileDisplay:{showPhoto:false}});
+  const hidden = await owner.request('GET',path,undefined,{'If-None-Match':response.headers.get('etag')!});
+  assert.equal(hidden.status,200);
+  assert.equal(memberPhoto(await hidden.json()),undefined);
+  assert.deepEqual(await ownerCache(),before);
+
   await member.call('POST',`tasks/${taskId}/comments`,{body:'ข้อความที่ไม่ส่งมากับรายงาน'},201);
-  const updated = await owner.request('GET',path,undefined,{'If-None-Match':response.headers.get('etag')!});
+  const updated = await owner.request('GET',path,undefined,{'If-None-Match':hidden.headers.get('etag')!});
   assert.equal(updated.status,200);
   const after = await ownerCache();
   const cacheFor = (data:typeof before,id:string)=>data.find(document=>JSON.parse(document._id)[2] === id);

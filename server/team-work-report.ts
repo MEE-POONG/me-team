@@ -4,6 +4,7 @@ import { emptyWorkCounts, reportAssignmentLimit, reportDate, reportDays, reportD
   workCountCategory, type ReportActivity, type ReportMember, type ReportProject, type ReportTask,
   type TeamWorkReport } from '../shared/team-work-report.ts';
 import type { Status } from '../shared/workflow.ts';
+import { memberProfileProjection, type MemberProfile } from './member-profiles.ts';
 import { rows, type Store } from './mongo.ts';
 import { idField, noAccess } from './task-validation.ts';
 
@@ -159,10 +160,15 @@ export async function readTeamWorkReport(store:Store, accountId:string, workspac
     });
     report.push({id,name,work:snapshot.work,unassigned:snapshot.unassigned,members});
   }
-  const users = peopleIds.size ? await rows(store,'users').find<{_id:string; name:string}>({_id:{$in:[...peopleIds]}},
-    {...options,projection:{name:1}}).toArray() : [];
-  const names = new Map(users.map(user=>[user._id,user.name]));
-  const people = [...peopleIds].map(id=>({id,name:names.get(id) ?? 'บัญชีที่ไม่พร้อมใช้งาน',member:currentMembers.has(id)}))
+  const users = peopleIds.size ? await rows(store,'users').find<MemberProfile & {_id:string}>({_id:{$in:[...peopleIds]}},
+    {...options,projection:{...memberProfileProjection(true),_id:1}}).toArray() : [];
+  const profiles = new Map(users.map(user=>[user._id,user]));
+  const people = [...peopleIds].map(id=>{
+    const profile = profiles.get(id);
+    const member = currentMembers.has(id);
+    const imageUrl = member && profile?.profileDisplay?.showPhoto !== false ? profile?.imageUrl : undefined;
+    return {id,name:profile?.name ?? 'บัญชีที่ไม่พร้อมใช้งาน',member,...(imageUrl && {imageUrl})};
+  })
     .sort((left,right)=>left.name.localeCompare(right.name,'th') || left.id.localeCompare(right.id));
   return {accountId,workspaceId,today,projects:report,people};
 }

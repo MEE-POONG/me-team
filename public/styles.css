@@ -341,6 +341,7 @@ h1,h2,h3,h4,p{margin:0}
   grid-template-columns:minmax(105px,1fr) minmax(100px,2.3fr) auto auto;border:0;border-top:1px solid var(--line);color:var(--text);background:transparent;text-align:left}
 .team-report-person[aria-pressed="true"],.team-report-person:hover,.team-report-items a:hover{background:color-mix(in srgb,var(--accent) 8%,var(--surface))}
 .team-report-person:focus-visible,.team-report-items a:focus-visible{outline-offset:-3px}
+.team-report-person-identity{display:flex;align-items:center;gap:8px;min-width:0}
 .team-report-person-name,.team-report-items a>span:first-child{display:grid;gap:2px;min-width:0;overflow-wrap:anywhere}
 .team-report-person-track{display:flex;height:8px;margin-bottom:4px;border-radius:4px;overflow:hidden;background:color-mix(in srgb,var(--muted) 12%,var(--surface))}
 .team-report-person-counts,.team-report-activity-count,.team-report-items small,.team-report-items time,.team-report-person-name small{font-size:12px;color:var(--muted)}
@@ -350,7 +351,9 @@ h1,h2,h3,h4,p{margin:0}
 .team-report-items li:first-child a{border-top:0}
 .team-report-skeleton-chart>div{height:196px;display:grid;grid-template-columns:repeat(7,minmax(0,1fr));align-items:end;justify-items:center;gap:8px;padding:22px 24px 34px}
 .team-report-skeleton-chart>div>span{width:100%;max-width:46px}
-.team-report-skeleton-rows>div{display:flex;justify-content:space-between;align-items:center;height:45px;padding:10px 17px;border-top:1px solid var(--line)}
+.team-report-skeleton-rows .skeleton-avatar{width:29px;height:29px}
+.team-report-skeleton-count{width:60px}
+.team-report-skeleton-arrow{width:15px}
 @container (max-width:680px){
   .team-report-filters{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;padding:12px}
   .team-report-updated{grid-column:1/-1}

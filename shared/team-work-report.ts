@@ -42,5 +42,5 @@ export type TeamWorkReport = {
   workspaceId:string;
   today:string;
   projects:ReportProject[];
-  people:{id:string; name:string; member:boolean}[];
+  people:{id:string; name:string; member:boolean; imageUrl?:string}[];
 };
