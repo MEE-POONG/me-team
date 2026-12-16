@@ -35,6 +35,7 @@ export function taskCollaborationPermissions(task: TaskScope, userId: string, {
   return {
     canEdit: memberCanEdit || grantRole === 'edit',
     canManageStructure: member && (!teamProject || manages),
+    ...(teamProject && projectAssignee ? {canCreateSubtasks:true} : {}),
     canMoveProjectCards: teamProject && (appointedManager || projectAssignee || responsibleGrant === true),
     canApprove: isTeamLeader(memberRole) || (teamProject && member && projectManager),
     canDelete: isTeamLeader(memberRole) || (team && Boolean(task.parentId) && memberCanEdit && (assigned === true || unassigned === true)),

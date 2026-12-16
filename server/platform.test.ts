@@ -5178,6 +5178,54 @@ test('accepted project responsibility permits board moves without changing task 
   await guest.call('PATCH',board,{...batch,sourceColumnId:'done',columnId:'doing'},404);
 });
 
+test('accepted project responsibility permits creating tasks, subtasks and board cards in that project', async t => {
+  const client = await fixture(t);
+  const owner = client(), responsible = client();
+  await owner.register('project-create-owner@example.test');
+  const {id:userId} = await responsible.register('project-create-responsible@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมทดสอบการเพิ่มงาน'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  await responsible.call('POST','join',{token});
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์เพิ่มงาน',assigneeIds:[userId]},201);
+  const {id:otherProjectId} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์อื่น'},201);
+  const root = {workspaceId,projectId,title:'งานใหม่ของผู้ร่วมรับผิดชอบ'};
+  const {id:parentId} = await owner.call('POST','tasks',{...root,title:'งานหลักของเจ้าของทีม'},201);
+  const {id:otherParentId} = await owner.call('POST','tasks',{...root,projectId:otherProjectId},201);
+  const child = {workspaceId,projectId,parentId,title:'งานย่อยใหม่'};
+  const board = `tasks/${parentId}/board`;
+  const readBoard = (account:typeof owner) => account.call('GET',`state?projectId=${projectId}&view=summary`);
+
+  await responsible.call('POST','tasks',root,403);
+  await responsible.call('POST','tasks',child,403);
+
+  await responsible.acceptCollaboration(projectId,'responsible');
+  const accepted = await readBoard(responsible);
+  assert.equal(accepted.projects.find(project=>project.id===projectId).canCreateTask,true);
+  await responsible.call('POST','tasks',root,201);
+  const {id:childId} = await responsible.call('POST','tasks',child,201);
+  const parent = accepted.tasks.find(task=>task.id===parentId);
+  assert.equal(parent.canManageStructure,false);
+  assert.equal(parent.canCreateSubtasks,true);
+  await responsible.call('PATCH',board,{action:'add',title:'คอลัมน์ใหม่'},403);
+  await responsible.call('POST','tasks',{...child,projectId:otherProjectId,parentId:otherParentId},403);
+  const quick = {...child,title:'การ์ดเพิ่มด่วน',boardOnly:true,boardColumn:'todo',requestId:'ad'.repeat(16),quickCreateAt:Date.now()};
+  const card = await responsible.call('POST','tasks',quick,201);
+  assert.deepEqual(await responsible.call('POST','tasks',quick,201),card);
+  const tasks = (await readBoard(owner)).tasks;
+  const saved = tasks.filter(task=>task.parentId===parentId);
+  assert.deepEqual(saved.map(task=>task.id).sort(),[childId,card.id].sort());
+  assert.equal(saved.find(task=>task.id===card.id).boardOnly,true);
+  assert.deepEqual(tasks.find(task=>task.id===parentId).checklistProgress,{total:1,done:0});
+
+  await owner.call('PATCH',`projects/${projectId}/members`,{action:'set-role',userId,role:'member',expectedRole:'responsible'});
+  const visitor = await readBoard(responsible);
+  assert.equal(visitor.projects.find(project=>project.id===projectId).canCreateTask,false);
+  assert.equal(Boolean(visitor.tasks.find(task=>task.id===parentId).canCreateSubtasks),false);
+  await responsible.call('POST','tasks',root,403);
+  await responsible.call('POST','tasks',child,403);
+  await responsible.call('POST','tasks',{...quick,requestId:'ae'.repeat(16)},403);
+});
+
 test('board move receipts recover the original command without duplicating writes or attributing another member’s move', async t => {
   const newClient = await fixture(t);
   const owner = newClient(), member = newClient(), outsider = newClient();

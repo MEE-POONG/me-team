@@ -638,7 +638,7 @@ type AuthorizedTask = Record<string,any> & {
   id:string; workspaceId:string; projectId:string | null; parentId:string | null; title:string; boardOnly?:true;
   version:number; description?:string; descriptionHtml?:string | null;
   status:Status; workflow:Plan['workflow']; requiresTest:number; shared:boolean; canEdit:boolean; canToggleChecklist:boolean;
-  canManageStructure:boolean; canMoveProjectCards?:boolean; canApprove:boolean; canDelete:boolean; team:boolean;
+  canManageStructure:boolean; canCreateSubtasks?:boolean; canMoveProjectCards?:boolean; canApprove:boolean; canDelete:boolean; team:boolean;
   workAccessRootId?:string; workPolicy?:WorkPolicy;
 };
 
@@ -826,7 +826,7 @@ export async function createTask(s:Store, actorId:string, input:Input,
     throw new ApiError(400,'การ์ดบนบอร์ดต้องมีงานหลัก');
   }
   if (quick) checkQuickCreateScope(quick,parent);
-  if (parent && !parent.workAccessRootId) requireTaskStructure(parent);
+  if (parent && !parent.workAccessRootId && !parent.canCreateSubtasks) requireTaskStructure(parent);
   if (parent?.shared) checkGuestFields(input);
   const workspaceId = parent?.shared ? parent.workspaceId : idField(input.workspaceId ?? parent?.workspaceId);
   const role = advisor ? undefined : parent?.role ?? await workspaceRole(s,actorId,workspaceId,true);
