@@ -137,7 +137,7 @@ function dueWeekChart(tasks:Task[], people:Map<string,AppState['people'][number]
   </section>`;
 }
 
-export function renderOverview(tasks:Task[], people:AppState['people'], workspace:Workspace, selectedDate:string, recentProjects = '') {
+export function renderOverview(tasks:Task[], people:AppState['people'], workspace:Workspace, selectedDate:string, recentProjects = '', showTeamReport = false) {
   const today = todayKey();
   const cutoff = shiftDate(today,3);
   const roots = tasks.filter(task=>!task.parentId);
@@ -154,7 +154,8 @@ export function renderOverview(tasks:Task[], people:AppState['people'], workspac
   const attention = tasks.filter(task=>task.dueDate && task.dueDate<=cutoff && !terminal.has(task.status)).sort(byDueDate);
   return `<div class="workspace-summary">
     <header class="heading"><div><h1 id="task-page-title" tabindex="-1">ภาพรวมงาน</h1><p>${esc(workspace.name)}</p></div>
-      <div class="heading-actions"><button class="secondary" data-page="tasks">${icon('list',16)}รายการงาน</button><button class="primary" data-action="create">${icon('plus',18)}สร้างงาน</button></div></header>
+      <div class="heading-actions">${showTeamReport ? `<a class="secondary" href="${workspaceRoutePath('team-report')}" data-page="team-report">${icon('chart-column-increasing',16)}รายงานการทำงานของทีม</a>` : ''}
+      <button class="secondary" data-page="tasks">${icon('list',16)}รายการงาน</button><button class="primary" data-action="create">${icon('plus',18)}สร้างงาน</button></div></header>
     <div class="stats summary-stats" aria-label="สรุปสถานะงาน">${overviewMetrics.map(metric=>
       `<button class="stat stat-${metric.key}" data-metric="${metric.key}">
         <span class="stat-icon">${icon(metric.glyph,19)}</span><span class="summary-stat-copy"><span>${metric.name}</span><strong>${tasks.filter(task=>matchesOverviewMetric(task,metric.key,today)).length}</strong></span>${icon('chevron-right',15)}

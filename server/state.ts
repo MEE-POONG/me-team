@@ -100,8 +100,8 @@ async function readCards(store:Store, userId:string, taskScope:Document, summary
 }
 
 export async function getState(store: Store, user: { id: string, demo?: boolean }, summary = false,
-  {projectId,sharedProjectId,sharedOverview,deferInvites,deferProfiles}: {
-    projectId?:string;sharedProjectId?:string;sharedOverview?:boolean;deferInvites?:boolean;deferProfiles?:boolean;
+  {projectId,sharedProjectId,sharedOverview,teamReport,deferInvites,deferProfiles}: {
+    projectId?:string;sharedProjectId?:string;sharedOverview?:boolean;teamReport?:boolean;deferInvites?:boolean;deferProfiles?:boolean;
   } = {}) {
   const options = { session: store.session };
   const byCreation = workspaceOrder;
@@ -232,7 +232,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     };
   });
   const projectsById = new Map(projects.map(project => [project.id,project]));
-  const loaded = await readCards(store,user.id,taskScope,summary,board);
+  const loaded = teamReport ? [] : await readCards(store,user.id,taskScope,summary,board);
   const scopedRows = loaded.flatMap(row=>row.workAccessRootId ? [{workspaceId:row.workspaceId,workAccessRootId:row.workAccessRootId}] : []);
   const policies = await workPolicies(store,scopedRows);
   const hidden = new Map<string,Document>();

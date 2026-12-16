@@ -82,6 +82,76 @@ async function fixture(t, getShareMail?:()=>TaskShareMail | null) {
   };
 }
 
+test('team work report saves reusable project summaries and checks work visibility on each read', async t => {
+  const client = await fixture(t);
+  const owner = client(), member = client(), outsider = client();
+  const {id:ownerId} = await owner.register('report-owner@example.test');
+  const {id:memberId} = await member.register('report-member@example.test');
+  await outsider.register('report-outsider@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมรายงาน'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  await member.call('POST','join',{token});
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'งานทดสอบ'},201);
+  const {id:emptyProjectId} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์ว่าง'},201);
+  const {id:taskId} = await owner.call('POST','tasks',{workspaceId,projectId,workflow:'easy',title:'งานของทีม',assigneeIds:[ownerId,memberId]},201);
+  await member.acceptCollaboration(taskId,'responsible');
+  const {id:restrictedId} = await owner.call('POST','tasks',{workspaceId,projectId,title:'งานลับของทีม'},201);
+  const workAccess = `tasks/${restrictedId}/work-access`;
+  const {revision} = await owner.call('GET',workAccess);
+  await owner.call('PATCH',workAccess,{revision,memberIds:[]});
+  await owner.advance(taskId,'done');
+  await rows(owner.store,'history').insertOne({_id:'old-event',taskId,authorId:ownerId,body:'แก้ไข',createdAt:'2000-01-01T00:00:00.000Z'});
+
+  const path = `workspaces/${workspaceId}/work-report`;
+  await client().call('GET',path,undefined,401);
+  await outsider.call('GET',path,undefined,404);
+  const wrongAccount = await member.request('GET',path,undefined,{[expectedAccountHeader]:ownerId});
+  assert.equal(wrongAccount.status,409);
+  const concurrent = await Promise.all([owner.request('GET',path),owner.request('GET',path)]);
+  assert.deepEqual(concurrent.map(response=>response.status),[200,200]);
+  const response = concurrent[0];
+  const full = await response.json();
+  assert.equal(full.accountId,ownerId);
+  const fullProject = full.projects.find(project=>project.id === projectId);
+  assert.deepEqual(fullProject.work,{waiting:1,active:0,done:1,stopped:0});
+  assert.equal(fullProject.members.find(person=>person.id === memberId).assigned.done,1);
+  assert.ok(fullProject.members.find(person=>person.id === ownerId).recent.some(event=>event.taskId === taskId && event.status === 'done'));
+  assert.ok(!JSON.stringify(full).includes('old-event'));
+  assert.ok(full.people.some(person=>person.id === memberId && person.member));
+  const snapshots = rows(owner.store,'team_work_report_snapshots');
+  const ownerCache = ()=>snapshots.find().sort({_id:1}).toArray();
+  const before = await ownerCache();
+  assert.equal(before.length,2);
+  assert.equal((await owner.request('GET',path,undefined,{'If-None-Match':response.headers.get('etag')!})).status,304);
+  assert.deepEqual(await ownerCache(),before);
+
+  await member.call('POST',`tasks/${taskId}/comments`,{body:'ข้อความที่ไม่ส่งมากับรายงาน'},201);
+  const updated = await owner.request('GET',path,undefined,{'If-None-Match':response.headers.get('etag')!});
+  assert.equal(updated.status,200);
+  const after = await ownerCache();
+  const cacheFor = (data:typeof before,id:string)=>data.find(document=>JSON.parse(document._id)[2] === id);
+  assert.deepEqual(cacheFor(after,emptyProjectId),cacheFor(before,emptyProjectId));
+  assert.notEqual(cacheFor(after,projectId)?.revision,cacheFor(before,projectId)?.revision);
+  const updatedData = await updated.json();
+  assert.ok(updatedData.projects.find(project=>project.id === projectId).members
+    .find(person=>person.id === memberId).recent.some(event=>event.kind === 'comment'));
+  assert.ok(!JSON.stringify(updatedData).includes('ข้อความที่ไม่ส่งมากับรายงาน'));
+
+  const limited = await member.call('GET',path);
+  assert.equal(limited.projects.find(project=>project.id === projectId).work.waiting,0);
+  assert.ok(!JSON.stringify(limited).includes(restrictedId));
+  const restricted = await owner.call('GET',workAccess);
+  await owner.call('PATCH',workAccess,{revision:restricted.revision,memberIds:[memberId]});
+  assert.ok(JSON.stringify(await member.call('GET',path)).includes(restrictedId));
+  const granted = await owner.call('GET',workAccess);
+  await owner.call('PATCH',workAccess,{revision:granted.revision,memberIds:[]});
+  assert.ok(!JSON.stringify(await member.call('GET',path)).includes(restrictedId));
+  assert.equal((await member.call('GET','state?view=summary&teamReport=1')).tasks.length,0);
+  assert.ok((await member.state()).tasks.some(task=>task.id === taskId));
+  await rows(owner.store,'members').deleteOne({workspaceId,userId:memberId});
+  await member.call('GET',path,undefined,404);
+});
+
 test('recent projects uses visible activity only and limits the active team or organization', async t => {
   const client = await fixture(t);
   const owner = client(), member = client(), collaborator = client(), outsider = client();

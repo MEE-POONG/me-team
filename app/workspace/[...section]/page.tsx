@@ -28,7 +28,7 @@ export default async function WorkspaceSectionPage({
   const snapshotPath = requestHeaders.get(workspaceSnapshotHeader);
   return <>
     <WorkspaceBoot policy={requestHeaders.get('content-security-policy')} snapshotPath={snapshotPath} />
-    <Workspace profile={route.page === 'profile'} projectIndex={route.page === 'projects'}
+    <Workspace profile={route.page === 'profile'} projectIndex={route.page === 'projects'} teamReport={route.page === 'team-report'}
       project={projectSkeletonKind(route, Boolean(readTaskBoardLink(url)))} />
   </>;
 }

@@ -18,6 +18,7 @@ import { idField } from './task-validation.ts';
 import { getState } from './state.ts';
 import { readMemberProfile } from './member-profiles.ts';
 import { readRecentProjects } from './recent-projects.ts';
+import { readTeamWorkReport } from './team-work-report.ts';
 import { createDemo } from './seed.ts';
 import { getReminders, updateReminders } from './reminders.ts';
 import { getNotifications, updateNotifications } from './notifications.ts';
@@ -69,6 +70,7 @@ const collaborationInvitationsPath = '/api/collaboration/invitations';
 const collaborationInvitationPath = /^\/api\/collaboration\/invitations\/([\w-]+)$/;
 const memberProfilePath = /^\/api\/workspaces\/([\w-]+)\/members\/([\w-]+)\/profile$/;
 const recentProjectsPath = /^\/api\/workspaces\/([\w-]+)\/recent-projects$/;
+const teamWorkReportPath = /^\/api\/workspaces\/([\w-]+)\/work-report$/;
 
 function json(res: ServerResponse, status: number, data: unknown) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -119,11 +121,13 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
     const projectId = summary && url.searchParams.get('projectId');
     const sharedProjectId = summary && url.searchParams.get('sharedProjectId');
     const sharedOverview = summary && url.searchParams.get('sharedOverview') === '1';
-    if ([projectId,sharedProjectId,sharedOverview].filter(Boolean).length > 1) throw new ApiError(400,'ระบุขอบเขตงานได้ทีละรายการ');
+    const teamReport = summary && url.searchParams.get('teamReport') === '1';
+    if ([projectId,sharedProjectId,sharedOverview,teamReport].filter(Boolean).length > 1) throw new ApiError(400,'ระบุขอบเขตงานได้ทีละรายการ');
     return getState(store,user,summary,{
       projectId:projectId ? idField(projectId) : undefined,
       sharedProjectId:sharedProjectId ? idField(sharedProjectId) : undefined,
       sharedOverview,
+      teamReport,
       deferInvites:url.searchParams.get('deferInvites') === '1',
       deferProfiles:summary && url.searchParams.get('deferProfiles') === '1',
     });
@@ -157,6 +161,11 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
   }
   const recentProjects = method === 'GET' && recentProjectsPath.exec(path);
   if (recentProjects) return readRecentProjects(store,user.id,recentProjects[1]);
+  const teamWorkReport = method === 'GET' && teamWorkReportPath.exec(path);
+  if (teamWorkReport) {
+    if (user.demo) throw new ApiError(403,'กรุณาเข้าสู่ระบบด้วยบัญชีจริง');
+    return readTeamWorkReport(store,user.id,teamWorkReport[1]);
+  }
   const team = /^\/api\/workspaces\/([\w-]+)$/.exec(path);
   if (method === 'PATCH' && team) {
     if (user.demo) throw new ApiError(403, 'กรุณาเข้าสู่ระบบด้วยบัญชีจริง');
@@ -595,8 +604,9 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
         || /^\/api\/tasks\/[\w-]+\/board$/.test(path));
       const result = await (snapshot ? readSnapshot : atomic)(store, tx => route(tx, req, res, url, body, getShareMail));
       if (stateStarted !== null) res.setHeader('Server-Timing', `state;dur=${(performance.now() - stateStarted).toFixed(1)}`);
-      if (method === 'GET' && (path === '/api/state' || path === '/api/notifications' || /^\/api\/tasks\/[\w-]+$/.test(path))) {
-        return await readJsonResponse(req, res, result, path === '/api/state');
+      const workReport = method === 'GET' && teamWorkReportPath.test(path);
+      if (method === 'GET' && (path === '/api/state' || path === '/api/notifications' || workReport || /^\/api\/tasks\/[\w-]+$/.test(path))) {
+        return await readJsonResponse(req, res, result, path === '/api/state' || workReport);
       }
       const created = method === 'POST' && (comments || /^\/api\/projects\/[\w-]+\/advisor-tasks$/.test(path)
         || ['/api/workspaces', '/api/projects', '/api/tasks'].includes(path));

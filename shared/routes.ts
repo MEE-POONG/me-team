@@ -3,11 +3,12 @@ export const googleTaskLinkKey = 'meteam-google-task-link';
 export const googleTaskBoardLinkKey = 'meteam-google-task-board-link';
 export const taskBoardQuery = 'board';
 
-export type WorkspacePage = 'overview' | 'tasks' | 'mine' | 'shared' | 'inbox' | 'feedback' | 'trash' | 'profile' | 'project' | 'projects' | 'guide';
+export type WorkspacePage = 'overview' | 'team-report' | 'tasks' | 'mine' | 'shared' | 'inbox' | 'feedback' | 'trash' | 'profile' | 'project' | 'projects' | 'guide';
 export type WorkspaceRoute = { page: WorkspacePage; projectId: string | null };
 
 const pagePaths: Record<Exclude<WorkspacePage, 'project'>, string> = {
   overview: `${workspacePath}/overview`,
+  'team-report': `${workspacePath}/overview/team-report`,
   tasks: `${workspacePath}/tasks`,
   mine: `${workspacePath}/mine`,
   shared: `${workspacePath}/shared`,
@@ -31,7 +32,7 @@ export function taskLinkPath(id: string): string {
 
 function readTaskLocationId(url: URL, key: string): string | null {
   const route = parseWorkspaceRoute(url.pathname);
-  if (!route || route.page === 'guide' || route.page === 'projects' || route.page === 'feedback') return null;
+  if (!route || route.page === 'guide' || route.page === 'projects' || route.page === 'feedback' || route.page === 'team-report') return null;
   const id = url.searchParams.get(key) ?? '';
   return /^[\w-]{1,128}$/.test(id) ? id : null;
 }
@@ -57,6 +58,7 @@ export function taskBoardLinkPath(url: URL): string | null {
 export function parseWorkspaceRoute(pathname: string): WorkspaceRoute | null {
   const trimmed = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
   if (trimmed === workspacePath || trimmed === pagePaths.overview) return { page: 'overview', projectId: null };
+  if (trimmed === pagePaths['team-report']) return { page: 'team-report', projectId: null };
   if (trimmed === pagePaths.tasks) return { page: 'tasks', projectId: null };
   if (trimmed === pagePaths.mine) return { page: 'mine', projectId: null };
   if (trimmed === pagePaths.shared) return { page: 'shared', projectId: null };

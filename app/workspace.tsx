@@ -10,6 +10,7 @@ import { contentSkeleton } from '../client/ui';
 import { mountWorkspace } from '../client/workspace';
 import { readWorkspaceData } from '../client/workspace-state';
 import { workspaceProjectsSkeleton } from '../client/workspace-summary';
+import { teamReportSkeleton } from '../client/team-work-report';
 import { initialWorkspaceScope } from '../shared/workspace-state';
 
 const guideSkeleton = {__html:contentSkeleton('กำลังโหลดคู่มือ…','detail')};
@@ -17,9 +18,9 @@ const WorkspaceGuide = dynamic(() => import('./guide/workspace-guide'), {
   loading: () => <div dangerouslySetInnerHTML={guideSkeleton} />,
 });
 
-function WorkspaceSkeleton({ profile, project, projectIndex }: { profile:boolean; project?:ProjectSkeletonKind; projectIndex:boolean }) {
+function WorkspaceSkeleton({ profile, project, projectIndex, teamReport }: { profile:boolean; project?:ProjectSkeletonKind; projectIndex:boolean; teamReport:boolean }) {
   return <main className="workspace-skeleton" role="status">
-    <span className="skeleton-status">{projectIndex ? 'กำลังโหลดโปรเจกต์ทั้งหมด…' : profile ? 'กำลังโหลดโปรไฟล์…' : 'กำลังโหลดพื้นที่ทำงาน…'}</span>
+    <span className="skeleton-status">{teamReport ? 'กำลังโหลดรายงานทีม…' : projectIndex ? 'กำลังโหลดโปรเจกต์ทั้งหมด…' : profile ? 'กำลังโหลดโปรไฟล์…' : 'กำลังโหลดพื้นที่ทำงาน…'}</span>
     <div className="shell" aria-hidden="true" inert>
       <aside className="sidebar">
         <div className="brand"><span className="skeleton skeleton-avatar"/><span className="skeleton" style={{width: 90}}/></div>
@@ -30,7 +31,8 @@ function WorkspaceSkeleton({ profile, project, projectIndex }: { profile:boolean
       </aside>
       <div className="workspace">
         <div className="topbar"><span className="skeleton skeleton-short"/><span className="skeleton skeleton-control skeleton-top-action"/></div>
-        {projectIndex ? <div id="main" dangerouslySetInnerHTML={{__html:workspaceProjectsSkeleton(8)}}/>
+        {teamReport ? <div id="main" dangerouslySetInnerHTML={{__html:teamReportSkeleton()}}/>
+          : projectIndex ? <div id="main" dangerouslySetInnerHTML={{__html:workspaceProjectsSkeleton(8)}}/>
           : project ? <div id="main" className="project-skeleton" dangerouslySetInnerHTML={{ __html: projectSkeleton(project) }}/> : <div id="main" className="skeleton-stack">
           <div className="heading">
             <div className="skeleton-stack skeleton-page-title"><span className="skeleton skeleton-heading"/><span className="skeleton skeleton-medium"/></div>
@@ -64,14 +66,14 @@ function WorkspaceSkeleton({ profile, project, projectIndex }: { profile:boolean
   </main>;
 }
 
-export default function Workspace({ profile = false, project, projectIndex = false }: {
-  profile?:boolean; project?:ProjectSkeletonKind; projectIndex?:boolean;
+export default function Workspace({ profile = false, project, projectIndex = false, teamReport = false }: {
+  profile?:boolean; project?:ProjectSkeletonKind; projectIndex?:boolean; teamReport?:boolean;
 }) {
   const root = useRef<HTMLDivElement>(null);
   const [pageTitle, setPageTitle] = useState('พื้นที่ทำงาน');
   const [guideHost, setGuideHost] = useState<HTMLElement | null>(null);
   // The mounted workspace replaces this placeholder and manages the contents of the host.
-  const skeleton = useMemo(() => <WorkspaceSkeleton profile={profile} project={project} projectIndex={projectIndex}/>, [profile, project, projectIndex]);
+  const skeleton = useMemo(() => <WorkspaceSkeleton profile={profile} project={project} projectIndex={projectIndex} teamReport={teamReport}/>, [profile, project, projectIndex, teamReport]);
   useEffect(() => {
     restoreCachedTheme(document.documentElement);
     const host = root.current;

@@ -57,6 +57,7 @@ const indexes:Record<string,IndexDescription[]> = {
   comments:[{key:{taskId:1,seq:1}},{key:{taskId:1,createdAt:-1}},{key:{taskId:1,authorId:1,requestId:1},unique:true,
     partialFilterExpression:{requestId:{$type:'string'}}}], history:[{key:{taskId:1,seq:-1}},{key:{taskId:1,createdAt:-1}}],
   project_audit:[{key:{projectId:1,workspaceId:1,seq:-1,_id:-1}},{key:{workspaceId:1}},{key:{entityId:1}}],
+  team_work_report_snapshots:[{key:{expiresAt:1},expireAfterSeconds:0}],
   history_changes:[{key:{eventId:1,field:1},unique:true}], task_transitions:[],
   reminder_settings:[],reminder_reads:[{key:{userId:1,taskId:1}}],
   task_notifications:[{key:{userId:1,createdAt:-1,_id:-1}},{key:{taskId:1}},

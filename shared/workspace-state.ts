@@ -1,10 +1,12 @@
 import { parseWorkspaceRoute, readTaskBoardLink, readTaskLink, type WorkspaceRoute } from './routes.ts';
 
 export const sharedOverviewScope = 'sharedOverview=1';
+export const teamReportScope = 'teamReport=1';
 export const workspaceSnapshotHeader = 'x-meteam-workspace-snapshot';
-export type WorkspaceScope = `${'projectId' | 'sharedProjectId'}=${string}` | typeof sharedOverviewScope | null;
+export type WorkspaceScope = `${'projectId' | 'sharedProjectId'}=${string}` | typeof sharedOverviewScope | typeof teamReportScope | null;
 
 export function projectScopeForRoute(route: WorkspaceRoute | null, linkedWork?: URL): WorkspaceScope {
+  if (route?.page === 'team-report') return teamReportScope;
   if (!route?.projectId) {
     if (route?.page !== 'shared' || (linkedWork && (readTaskBoardLink(linkedWork) || readTaskLink(linkedWork)))) return null;
     return sharedOverviewScope;
