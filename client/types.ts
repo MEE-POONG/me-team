@@ -28,10 +28,12 @@ export interface Project extends Plan {
   executionMode?: ExecutionMode;
   publicationStatus?: PublicationStatus;
   publicationRevisionPending?: boolean;
+  taskFolders?: TaskFolder[];
 }
 export type SharedProject = Pick<Project, 'id' | 'name' | 'color' | 'imageUrl'> & { responsible?: boolean; advisor?: boolean; canEdit?: boolean };
 export interface Task extends Plan {
   id: string; workspaceId: string; projectId: string | null; parentId: string | null;
+  projectFolderId?: string;
   boardOnly?: true;
   creatorId?: string; taskKey?: string;
   title: string; description: string; descriptionHtml?: string | null; status: Status; blocked: boolean;

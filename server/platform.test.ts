@@ -4811,6 +4811,62 @@ test('renaming a task folder preserves links and deleting it leaves tasks in the
   await owner.call('PATCH','tasks/'+taskId+'/folder',{folderId},404);
 });
 
+test('project folders group visible team work independently of personal folders', async t => {
+  const client = await fixture(t);
+  const owner = client(), responsible = client(), visitor = client(), outsider = client();
+  await owner.register('project-folders-owner@example.test');
+  const {id:responsibleId} = await responsible.register('project-folders-responsible@example.test');
+  await visitor.register('project-folders-visitor@example.test');
+  await outsider.register('project-folders-outsider@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมโฟลเดอร์'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  await responsible.call('POST','join',{token});
+  await visitor.call('POST','join',{token});
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'งานของทีม',assigneeIds:[responsibleId]},201);
+  const {id:otherProject} = await owner.call('POST','projects',{workspaceId,name:'งานอีกโปรเจกต์'},201);
+  const folderPath = `projects/${projectId}/task-folders`;
+  await visitor.call('POST',folderPath,{name:'สร้างโดยผู้เยี่ยมชม'},404);
+  await responsible.call('POST',folderPath,{name:'ก่อนตอบรับ'},404);
+  await responsible.acceptCollaboration(projectId,'responsible');
+  const shared = await responsible.call('POST',folderPath,{name:'งานออกแบบ'});
+  const {id:personal} = await responsible.call('POST','task-folders',{name:'งานของฉัน'});
+  await outsider.call('PATCH',`${folderPath}/${shared.id}`,{name:'เปลี่ยนจากภายนอก'},404);
+  const summary = (id:string) => `state?view=summary&projectId=${id}`;
+  const folders = state => state.projects.find(project=>project.id === projectId).taskFolders;
+  const taskIn = (state,id:string) => state.tasks.find(task=>task.id === id);
+  assert.deepEqual(folders(await owner.call('GET',summary(projectId))),[shared]);
+  assert.deepEqual(folders(await visitor.call('GET',summary(projectId))),[shared]);
+  assert.equal(folders(await owner.call('GET',summary(otherProject))),undefined);
+  await owner.call('POST','tasks',{workspaceId,projectId:otherProject,projectFolderId:shared.id,title:'งานข้ามโปรเจกต์'},404);
+
+  const {id:taskId} = await owner.call('POST','tasks',{workspaceId,projectId,title:'งานที่มีอยู่'},201);
+  const {id:newTaskId} = await responsible.call('POST','tasks',{workspaceId,projectId,projectFolderId:shared.id,title:'งานใหม่ในโฟลเดอร์'},201);
+  const taskPath = `tasks/${taskId}/folder`;
+  const sharedMove = {projectId,projectFolderId:shared.id};
+  await visitor.call('PATCH',taskPath,sharedMove,404);
+  await responsible.call('PATCH',taskPath,{...sharedMove,projectId:otherProject},404);
+  const initial = await owner.request('GET',summary(projectId));
+  assert.equal(taskIn(await initial.json(),taskId).projectFolderId,undefined);
+  await responsible.call('PATCH',taskPath,{...sharedMove,folderId:personal});
+  const reloaded = await owner.request('GET',summary(projectId),undefined,{'If-None-Match':initial.headers.get('etag')!});
+  assert.equal(reloaded.status,200);
+  const team = await reloaded.json();
+  assert.equal(taskIn(team,taskId).projectFolderId,shared.id);
+  assert.equal(taskIn(team,newTaskId).projectFolderId,shared.id);
+  assert.equal(team.taskFolderIds[taskId],undefined);
+  assert.equal((await responsible.call('GET',summary(projectId))).taskFolderIds[taskId],personal);
+
+  await owner.call('PATCH',`${folderPath}/${shared.id}`,{name:'แผนงาน'});
+  assert.deepEqual(folders(await responsible.call('GET',summary(projectId))),[{id:shared.id,name:'แผนงาน'}]);
+  await owner.call('DELETE',`${folderPath}/${shared.id}`);
+  const after = await responsible.call('GET',summary(projectId));
+  assert.deepEqual(folders(after),[]);
+  assert.equal(taskIn(after,taskId).projectFolderId,undefined);
+  assert.equal(taskIn(after,newTaskId).projectFolderId,undefined);
+  assert.equal(after.taskFolderIds[taskId],personal);
+  await responsible.call('PATCH',taskPath,sharedMove,404);
+});
+
 test('deleting a subtask board column keeps its cards and their workflow status', async t => {
   const newClient = await fixture(t);
   const owner = newClient();

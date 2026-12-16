@@ -11,9 +11,9 @@ import type { UploadedImage } from './resource.ts';
 import { taskShareAccess } from './task-shares.ts';
 import { projectShareAccess } from './project-share-access.ts';
 import { canWorkInProject, projectManagementAccess } from './project-permissions.ts';
-import { setTaskFolder } from './task-folders.ts';
+import { checkProjectFolder, setTaskFolder } from './task-folders.ts';
 import { readProjectCreationQuota, requireJoinedProjectSlot, requireProjectSlot } from './project-quota.ts';
-import { updateProjectActivity } from './project-activity.ts';
+import { invalidateProjectBoards, updateProjectActivity } from './project-activity.ts';
 import { allocateTaskKeys } from './task-keys.ts';
 import { requireProjectPredecessors } from './project-sequence.ts';
 import { canReadWork, readWorkRoles, restrictChecklistHistory, workPolicies, type WorkAccessFields, type WorkPolicy, type WorkVisibleTask } from './work-visibility.ts';
@@ -383,7 +383,7 @@ export async function deleteProject(s:Store, actorId:string, id:string, confirma
   if (affected.length) {
     const ids = affected.map(task => task._id);
     await removeInvitedTaskAssignees(s,project.workspaceId,ids);
-    await tasks.updateMany({_id:{$in:ids}},{$set:{projectId:null},$inc:{version:1}},opt(s));
+    await tasks.updateMany({_id:{$in:ids}},{$set:{projectId:null},$unset:{projectFolderId:1},$inc:{version:1}},opt(s));
     await rows(s,'history').insertMany(
       ids.map(taskId => eventDocument(taskId,actorId,`นำออกจากโปรเจกต์ “${project.name}” ที่ถูกลบ`)),
       opt(s),
@@ -805,6 +805,27 @@ function requireAdvisorFields(input:Input, edit = false) {
   }
 }
 
+export async function organizeTaskFolder(s:Store, actorId:string, id:string, input:Input) {
+  const task = await getTask(s,actorId,id);
+  await rows(s,'workspaces').updateOne({_id:task.workspaceId},{$inc:{mutationVersion:1}},opt(s));
+  const result:{folderId?:string | null; projectFolderId?:string | null} = {};
+  if (Object.hasOwn(input,'projectFolderId')) {
+    if (!task.team || !task.projectId || task.projectId !== input.projectId || task.workAccessRootId && !task.canEdit) throw noAccess();
+    const project = await checkedProject(s,task.workspaceId,task.projectId);
+    if (!canWorkInProject(project,actorId,task.role)) throw noAccess();
+    const projectFolderId = checkProjectFolder(project,input.projectFolderId);
+    if ((task.projectFolderId ?? null) !== projectFolderId) {
+      await rows(s,'tasks').updateOne({_id:id},projectFolderId ? {$set:{projectFolderId}} : {$unset:{projectFolderId:1}},opt(s));
+      await invalidateProjectBoards(s,[task.projectId]);
+    }
+    result.projectFolderId = projectFolderId;
+  }
+  if (!Object.hasOwn(input,'projectFolderId') || Object.hasOwn(input,'folderId')) {
+    result.folderId = await setTaskFolder(s,actorId,id,input.folderId);
+  }
+  return result;
+}
+
 export async function createTask(s:Store, actorId:string, input:Input,
   options:{demoSeed?:boolean; advisorProjectId?:string; creation?:TaskCreationReceipt; quick?:QuickTaskCreation} = {},
 ) {
@@ -839,6 +860,11 @@ export async function createTask(s:Store, actorId:string, input:Input,
   if (!parent && project && consentRequired && !canWorkInProject(project,actorId,role)) {
     throw new ApiError(403,'คุณไม่มีสิทธิ์สร้างงานในโปรเจกต์นี้');
   }
+  let projectFolderId:string | null = null;
+  if (input.projectFolderId != null) {
+    if (!consentRequired || !project || !canWorkInProject(project,actorId,role)) throw noAccess();
+    projectFolderId = checkProjectFolder(project,input.projectFolderId);
+  }
   const source = parent ?? project ?? basePlan;
   const plan = resolvePlan(input,{workflow:source.workflow,requiresTest:source.requiresTest});
   if (parent && (plan.workflow !== parent.workflow || plan.requiresTest !== Boolean(parent.requiresTest))) throw new ApiError(400,'กระบวนการของงานย่อยต้องตรงกับงานแม่');
@@ -861,6 +887,7 @@ export async function createTask(s:Store, actorId:string, input:Input,
   const [taskKey] = await allocateTaskKeys(s,project && {id:project.id,name:project.name},1);
   await rows(s,'tasks').insertOne({_id:id,id,taskKey,seq:seq(),workspaceId,projectId,parentId:parent?.id ?? null,creatorId:actorId,...fields,
     ...options.creation,
+    ...(projectFolderId ? {projectFolderId} : {}),
     ...(boardOnly ? {boardOnly:true} : {}),
     manualStatus:fields.status,workflow:plan.workflow,requiresTest:Number(plan.requiresTest),version:1,
     deletedBatch:null,deletedRoot:null,deletedAt:null,expiresAt:null,
@@ -1068,7 +1095,8 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
           const conflicting = await rows(s,'assignments').findOne({taskId:{$in:descendants},userId:{$nin:project.memberIds ?? []}},opt(s));
           if (conflicting) throw new ApiError(400,'เพิ่มผู้รับผิดชอบของงานย่อยเป็นสมาชิกโปรเจกต์ปลายทางก่อนย้าย');
         }
-        await propagate(s,task,actorId,{projectId:value},'ย้ายโปรเจกต์ตามงานแม่');
+        updates.projectFolderId = null;
+        await propagate(s,task,actorId,{projectId:value,projectFolderId:null},'ย้ายโปรเจกต์ตามงานแม่');
       }
       labels.push(fieldLabels[key]);
     }

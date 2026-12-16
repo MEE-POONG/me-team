@@ -26,7 +26,7 @@ import { expectedAccountConflictCode } from '../shared/request-account';
 import type { StoryPoints } from '../shared/planning-poker';
 
 type TaskDefaults = Partial<Pick<Task, 'workspaceId' | 'projectId' | 'parentId' | 'boardOnly' | 'title' | 'priority' | 'assigneeIds' | 'startDate' | 'dueDate'>> & {
-  folderId?:string; activity?: { tab:'comments' | 'history'; id:string };
+  folderId?:string; projectFolderId?:string; activity?: { tab:'comments' | 'history'; id:string };
 };
 type DraftTask = Pick<Task, 'workspaceId' | 'parentId' | 'projectId' | 'title' | 'description' | 'status' | 'workflow' | 'requiresTest' | 'priority' | 'blocked' | 'assigneeIds' | 'startDate' | 'dueDate'> & Partial<Task>;
 type Feedback = { part: string, note: string, stage: Status, authorName: string, createdAt: string };
@@ -2234,7 +2234,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         && (edit.assigneeIds ?? []).some(id => id !== ctx.getState().user.id && !base.assigneeIds.includes(String(id)));
       const parentId = base.parentId;
       const settings = { ...edit, ...(!base.shared ? {workspaceId:base.workspaceId} : {}), parentId,
-        ...(base.boardOnly ? {boardOnly:true} : {}), folderId:defaults.folderId };
+        ...(base.boardOnly ? {boardOnly:true} : {}), folderId:defaults.folderId, projectFolderId:defaults.projectFolderId };
       const {id:savedId} = await submitTaskCreation('/api/tasks',settings,taskFileDraft);
       taskFileDraft = [];
       if (file || remove) {

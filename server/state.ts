@@ -40,6 +40,7 @@ async function readCards(store:Store, userId:string, taskScope:Document, summary
     { $sort:workspaceOrder },
     { $project:{
       _id: 0, id: 1, taskKey: 1, workspaceId: 1, projectId: 1, parentId: 1, creatorId: 1, title: 1, advisorCreated:1,
+      ...(board && {projectFolderId:1}),
       description: 1, ...(!summary && {descriptionHtml: 1}), status: 1, blocked: 1, priority: 1, startDate: 1, dueDate: 1, version: 1,
       expiresAt: 1, deletedRoot: 1, deletedBatch: 1, workflow: 1, requiresTest: 1, imageUrl:imageUrlFor('tasks'),
       board: 1, boardOnly:1, boardPlacement: 1, boardPositionRevision: 1, dependencyIds:1, workAccessRootId:1, storyPoints:1,
@@ -139,6 +140,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
       ...(projectId && {boardRevision:1,lastActivityAt:1,
         description:{$cond:[{$eq:['$id',projectId]},'$description','$$REMOVE']},
         repositoryUrls:{$cond:[{$eq:['$id',projectId]},'$repositoryUrls','$$REMOVE']},
+        taskFolders:{$cond:[{$eq:['$id',projectId]},'$taskFolders','$$REMOVE']},
       }),
     },
   }).sort(byCreation).toArray();
@@ -210,7 +212,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   const workspaces = available.map(row => ({ ...row, canDelete: !user.demo && row.role === 'owner' && row.id !== protectedId }));
   const workspaceTypes = new Map(workspaces.map(workspace => [workspace.id, workspace.type]));
   const shareWorkspaces = new Set(workspaces.filter(row => shareWorkspaceTypes.includes(row.type)).map(row => row.id));
-  const projects = projectRows.map(({boardRevision,lastActivityAt,publication,...row}) => {
+  const projects = projectRows.map(({boardRevision,lastActivityAt,publication,taskFolders,...row}) => {
     const role = roles.get(row.workspaceId);
     const memberIds:string[] = row.memberIds ?? [];
     const managers = new Set<string>(row.managerIds ?? []);
@@ -219,6 +221,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     const creator = row.creatorId === user.id && memberIds.includes(user.id);
     const guestAssigneeIds = collaborationPeople('responsible','project',row.id,row.workspaceId,row.id,null);
     return { ...row, requiresTest:Boolean(row.requiresTest), memberIds, assigneeIds, managerIds:memberIds.filter(id=>managers.has(id)),
+      ...(!user.demo && group && row.id === projectId ? {taskFolders:taskFolders ?? []} : {}),
       ...projectManagementAccess(row,user.id,role),
       canInvite:!user.demo && group && !isProjectVisitor(row,user.id,role),
       ...(!user.demo && group && publication?.status ? {publicationStatus:publication.status} : {}),
@@ -294,8 +297,9 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
 
   const tasks = [], trash = [];
   const folderEntries: [string,string][] = [];
+  const projectFolderIds = new Set((projectsById.get(projectId)?.taskFolders ?? []).map((folder:{id:string})=>folder.id));
   const editableSharedProjects = new Set<string>();
-  for (const { deletedRoot, deletedBatch, expiresAt, folderId, assigneeIds, creatorId, advisorCreated, dependencyIds,
+  for (const { deletedRoot, deletedBatch, expiresAt, folderId, projectFolderId, assigneeIds, creatorId, advisorCreated, dependencyIds,
     contributorIds, activityActorIds, checklistLinks, checklistProgress, ...row } of data) {
     const children = childStates.get(row.id);
     const linked = checklistLinks.filter(item=>children?.has(item.linkedTaskId));
@@ -373,7 +377,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     };
     if (!deletedBatch) {
       if (folderId) folderEntries.push([row.id,folderId]);
-      tasks.push(memberTask);
+      tasks.push(projectFolderIds.has(projectFolderId) ? {...memberTask,projectFolderId} : memberTask);
     } else trash.push({ ...memberTask, expiresAt, deletedCount: deletedCounts.get(deletedBatch) });
   }
   const personIds = new Set(memberships.flatMap(link => link.memberIds));

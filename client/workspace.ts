@@ -233,6 +233,8 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     onAccountChanged: accountId => { void recoverAccount(accountId); } };
   const workspace = () => state.workspaces.find(w => w.id === ui.workspaceId);
   const project = () => state.projects.find(p => p.id === ui.projectId);
+  const projectTaskFolders = () => ui.page === 'project' ? project()?.taskFolders : undefined;
+  const activeProjectFolder = () => projectTaskFolders()?.some(folder=>folder.id === activeTaskFolder);
   const sharedProject = () => ui.page === 'shared' ? state.sharedProjects?.find(p => p.id === ui.projectId) : undefined;
   const boardTask = () => taskBoardId ? state.tasks.find(task => task.id === taskBoardId) : undefined;
   const canManageBoardStructure = (parent: Task) => parent.canEdit && parent.canManageStructure !== false;
@@ -505,10 +507,15 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     return `<label class="global-search${inList ? ' task-list-search' : ''}">${icon('search', 16)}<input id="global-search" value="${esc(ui.query)}" placeholder="ค้นหางาน..." aria-label="${ui.page === 'project' ? 'ค้นหางานในโปรเจกต์' : 'ค้นหางาน'}"><kbd>Ctrl K</kbd></label>`;
   }
   function taskFolderBar() {
+    const buttons = (folders:Project['taskFolders'], shared = false) => (folders ?? []).map(folder => {
+      const label = `${shared ? 'โฟลเดอร์โปรเจกต์' : 'โฟลเดอร์ส่วนตัว'} · ${folder.name}`;
+      const selected = activeTaskFolder === folder.id;
+      return `<button type="button" class="secondary" data-task-folder="${esc(folder.id)}" aria-pressed="${selected}" aria-label="${esc(label)}" title="${esc(label)}">${icon(shared ? 'users' : selected ? 'folder-open' : 'folder', 15)}<span>${esc(folder.name)}</span></button>`;
+    }).join('');
     return `<div class="task-folder-bar" role="group" aria-label="โฟลเดอร์งาน">
     <button type="button" class="secondary" data-task-folder="" aria-pressed="${activeTaskFolder === null}">${icon('layout-grid', 15)}ทุกโฟลเดอร์</button>
-    ${(state.taskFolders ?? []).map(folder => `<button type="button" class="secondary" data-task-folder="${esc(folder.id)}" aria-pressed="${activeTaskFolder === folder.id}">${icon(activeTaskFolder === folder.id ? 'folder-open' : 'folder', 15)}<span>${esc(folder.name)}</span></button>`).join('')}
-    ${activeTaskFolder ? `<button type="button" class="secondary" data-action="task-folder-manage">${icon('settings', 15)}จัดการโฟลเดอร์</button>` : ''}
+    ${buttons(projectTaskFolders(), true)}${buttons(state.taskFolders)}
+    ${activeTaskFolder && (!activeProjectFolder() || project()?.canCreateTask) ? `<button type="button" class="secondary" data-action="task-folder-manage">${icon('settings', 15)}จัดการโฟลเดอร์</button>` : ''}
     ${ui.page === 'mine' ? '' : `<button type="button" class="secondary task-folder-new" data-action="task-folder-create">${icon('folder-plus', 16)}สร้างโฟลเดอร์</button>`}
   </div>`;
   }
@@ -804,11 +811,12 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     const viewTasks = mine && ui.metric ? leafTasks(scoped) : scoped;
     const showProject = ui.page === 'tasks';
     const matchesSelectedMetric = mine ? matchesMetric : matchesOverviewMetric;
+    const filterProjectFolder = activeProjectFolder();
     const tasks = viewTasks.filter(t => {
       if (ui.status && t.status !== ui.status || ui.priority && t.priority !== ui.priority || ui.metric && !matchesSelectedMetric(t, ui.metric)) return false;
       if (listScope === 'own' && t.creatorId !== state.user.id) return false;
       if (listScope === 'involved' && (t.creatorId === state.user.id || !t.assigneeIds.includes(state.user.id))) return false;
-      if (activeTaskFolder && state.taskFolderIds?.[t.id] !== activeTaskFolder) return false;
+      if (activeTaskFolder && (filterProjectFolder ? t.projectFolderId : state.taskFolderIds?.[t.id]) !== activeTaskFolder) return false;
       if (!q) return true;
       const projectName = ui.page === 'project' ? undefined : state.projects.find(p => p.id === t.projectId)?.name;
       return [t.taskKey, t.title, t.description, projectName, ...[...t.assigneeIds, ...(t.guestAssigneeIds ?? [])].map(id => state.people.find(p => p.id === id)?.name)].some(s => s?.toLocaleLowerCase('th').includes(q));
@@ -827,7 +835,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
       onMoveToFolder: id => showDialog('task-folder-move', id),
       onMoveToProject: id => showDialog('task-project-move', id),
       onDeleteTask: id => showDialog('task-delete', id),
-      folderNames: new Map((state.taskFolders ?? []).map(folder => [folder.id, folder.name])), taskFolderIds: state.taskFolderIds,
+      folderNames: new Map([...(state.taskFolders ?? []), ...(projectTaskFolders() ?? [])].map(folder => [folder.id, folder.name])), taskFolderIds: state.taskFolderIds,
       saveDestination: workspace().name, onMoveMainCard: moveMainCard, onCreate: createTask,
       onQuickCreate: quickCreateTask, quickCreateDraft, onQuickCreateDraft: storeQuickCreateDraft
     });
@@ -1159,7 +1167,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     return {
       ...(ui.page === 'project' ? { projectId: ui.projectId } : {}),
       ...(ui.page === 'mine' ? { assigneeIds: [state.user.id] } : {}),
-      ...(activeTaskFolder ? { folderId: activeTaskFolder } : {}),
+      ...(activeTaskFolder ? activeProjectFolder() ? {projectFolderId:activeTaskFolder} : {folderId:activeTaskFolder} : {}),
     };
   }
   function createTask(initial = {}) {
@@ -1168,7 +1176,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
   function quickCreateScope(columnId?:string):QuickCreateScope {
     const parent = boardTask();
     return {workspaceId:parent?.workspaceId || ui.workspaceId,projectId:parent ? parent.projectId ?? null : ui.page === 'project' ? ui.projectId : null,
-      parentId:parent?.id ?? null,folderId:parent ? null : activeTaskFolder, page:ui.page,columnId:columnId ?? null};
+      parentId:parent?.id ?? null,folderId:parent || activeProjectFolder() ? null : activeTaskFolder, page:ui.page,columnId:columnId ?? null};
   }
   function quickCreateKey(columnId?:string) {
     return quickCreateDraftKey(state.user.id,quickCreateScope(columnId));
@@ -1896,7 +1904,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
       }
     }
     state = next;
-    if (activeTaskFolder && !next.taskFolders?.some(folder => folder.id === activeTaskFolder)) activeTaskFolder = null;
+    if (activeTaskFolder && !activeProjectFolder() && !next.taskFolders?.some(folder => folder.id === activeTaskFolder)) activeTaskFolder = null;
     if (!ui.workspaceId && ui.page === 'project' && ui.projectId) {
       const matchedProject = next.projects.find(p => p.id === ui.projectId);
       if (matchedProject && next.workspaces.some(w => w.id === matchedProject.workspaceId)) {

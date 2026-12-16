@@ -8,13 +8,13 @@ import { feedbackEvents } from './feedback-events.ts';
 import { commitProjectImport, previewProjectImport } from './project-import.ts';
 import { projectImportCommitPath, projectImportPreviewPath } from '../shared/project-import.ts';
 import { applyTrackedBoardMove, readBoardMoveReceipt } from './board-move-receipts.ts';
-import { createWorkspace, editTeam, createProject, projectCreationQuota, editProject, editProjectAssignees, reviewProjectWithdrawal, editProjectMember, editTask, editTaskBoard, readBoardColumnTitle, reviewBoardColumnDeletion, editChecklist, readChecklistSubmission, deleteTask, reviewTaskDeletion, restoreTask, addComment, readCommentSubmission, taskDetails, undoField, getTask, deleteProject, reviewProjectDeletion, moveTaskCard, editWorkContribution, reviewTaskProjectMove, moveRootTaskProject } from './tasks.ts';
+import { createWorkspace, editTeam, createProject, projectCreationQuota, editProject, editProjectAssignees, reviewProjectWithdrawal, editProjectMember, editTask, editTaskBoard, readBoardColumnTitle, reviewBoardColumnDeletion, editChecklist, readChecklistSubmission, deleteTask, reviewTaskDeletion, restoreTask, addComment, readCommentSubmission, taskDetails, undoField, organizeTaskFolder, deleteProject, reviewProjectDeletion, moveTaskCard, editWorkContribution, reviewTaskProjectMove, moveRootTaskProject } from './tasks.ts';
 import { readQuickTaskCreationReceipt, submitTaskCreation, taskCreationInput } from './task-creation.ts';
-import { createTaskFolder, deleteTaskFolder, renameTaskFolder, setTaskFolder } from './task-folders.ts';
+import { changeProjectFolder, createTaskFolder, deleteTaskFolder, renameTaskFolder } from './task-folders.ts';
 import { moveProject } from './project-move.ts';
 import { readProjectOperationReceipt } from './project-operation-receipts.ts';
 import { ApiError, choice, stringField } from './tasks.ts';
-import { idField } from './task-validation.ts';
+import { idField, noAccess } from './task-validation.ts';
 import { getState } from './state.ts';
 import { readMemberProfile } from './member-profiles.ts';
 import { readRecentProjects } from './recent-projects.ts';
@@ -236,6 +236,11 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
     return group[2] === 'invites' ? invite(store, user, group[1]) : removeMember(store, user, group[1], body);
   }
   if (method === 'POST' && path === '/api/task-folders') return createTaskFolder(store, user.id, body.name);
+  const projectFolder = /^\/api\/projects\/([\w-]+)\/task-folders(?:\/([\w-]+))?$/.exec(path);
+  if (projectFolder && (method === 'POST' && !projectFolder[2] || (method === 'PATCH' || method === 'DELETE') && projectFolder[2])) {
+    if (user.demo) throw noAccess();
+    return changeProjectFolder(store,user.id,projectFolder[1],projectFolder[2],method,body.name);
+  }
   const folder = /^\/api\/task-folders\/([\w-]+)$/.exec(path);
   if (folder && method === 'PATCH') {
     await renameTaskFolder(store, user.id, folder[1], body.name);
@@ -328,9 +333,8 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
       return { ok: true };
     }
     if (method === 'PATCH' && action === 'folder') {
-      const task = await getTask(store, user.id, id);
-      await rows(store, 'workspaces').updateOne({ _id: task.workspaceId }, { $inc: { mutationVersion: 1 } }, { session: store.session });
-      return { folderId: await setTaskFolder(store, user.id, id, body.folderId) };
+      if (user.demo && Object.hasOwn(body,'projectFolderId')) throw noAccess();
+      return organizeTaskFolder(store,user.id,id,body);
     }
     if (method === 'PATCH' && !action) {
       if (Object.hasOwn(body,'expectedProjectMove')) await moveRootTaskProject(store,user.id,id,body);

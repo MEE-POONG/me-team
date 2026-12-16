@@ -242,7 +242,8 @@ function workHasStarted(status: Status) {
 
 function taskCard(task: Task, env: ViewEnv, participants: Person[], progress?: CardProgress) {
   const project = env.showProject && task.projectId ? projectTag(task, env) : '';
-  const folder = env.folderNames?.get(env.taskFolderIds?.[task.id]);
+  const personalFolder = env.folderNames?.get(env.taskFolderIds?.[task.id]);
+  const projectFolder = env.folderNames?.get(task.projectFolderId);
   const done = progress ? progress.inDoneColumn === progress.total : task.status === 'done';
   const started = progress?.started ?? workHasStarted(task.status);
   const phase = done ? 'done' : started ? 'doing' : 'todo';
@@ -256,7 +257,7 @@ function taskCard(task: Task, env: ViewEnv, participants: Person[], progress?: C
         ${taskActions(task,env)}
       </div>
       ${taskName(task,env,false)}
-      <div class="mt-list-card-project">${statusPill(displayedStatus)}${project}${folder ? `<span class="mt-task-folder-tag">${icon('folder',12)}${esc(folder)}</span>` : ''}</div>
+      <div class="mt-list-card-project">${statusPill(displayedStatus)}${project}${projectFolder ? `<span class="mt-task-folder-tag" title="โฟลเดอร์โปรเจกต์">${icon('users',12)}${esc(projectFolder)}</span>` : ''}${personalFolder ? `<span class="mt-task-folder-tag" title="โฟลเดอร์ส่วนตัว">${icon('folder',12)}${esc(personalFolder)}</span>` : ''}</div>
     </div>
     ${task.description?.trim() ? `<p class="mt-list-card-description">${esc(task.description)}</p>` : ''}
     ${progress ? `<div class="mt-list-card-progress" title="${phaseLabel}">

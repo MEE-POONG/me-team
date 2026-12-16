@@ -4,7 +4,7 @@ import { emptyWorkCounts, latestReportRange, reportAssignmentLimit, reportDate, 
   type ReportActivity, type ReportDateRange, type ReportTask, type TeamWorkReport, type WorkCounts } from '../shared/team-work-report';
 import { expectedAccountConflictCode, expectedAccountHeader } from '../shared/request-account';
 import type { TeamReportIcon } from '../app/team-report-icons';
-import { apiJson, ApiError, avatar, esc, setButtonLoading, statusLabel } from './ui';
+import { apiJson, ApiError, avatar, esc, statusLabel } from './ui';
 
 const title = 'รายงานการทำงานของทีม';
 const dateFormat = new Intl.DateTimeFormat('th-TH',{day:'numeric',month:'short',timeZone:'Asia/Bangkok'});
@@ -45,10 +45,13 @@ function reportSkeletonBody() {
 }
 
 export function teamReportSkeleton() {
+  const filterField = '<div class="team-report-filter-skeleton"><span class="skeleton skeleton-short"></span><span class="skeleton skeleton-control"></span></div>';
   return `<div class="workspace-summary team-report" role="status"><span class="skeleton-status">กำลังโหลดรายงานทีม…</span>
     <div aria-hidden="true"><header class="heading"><div class="skeleton-stack"><span class="skeleton skeleton-heading"></span>
     <span class="skeleton skeleton-medium"></span></div><span class="skeleton skeleton-control skeleton-top-action"></span></header>
-    <div class="summary-panel team-report-filters">${Array.from({length:3},()=>'<span class="skeleton skeleton-control"></span>').join('')}</div>
+    <div class="summary-panel team-report-filters">${filterField.repeat(2)}
+    <span class="team-report-updated"><span class="skeleton team-report-updated-skeleton"></span></span>
+    <div class="team-report-range">${filterField.repeat(3)}</div></div>
     ${reportSkeletonBody()}</div></div>`;
 }
 
@@ -186,6 +189,7 @@ function renderReport(report:TeamWorkReport, projectId:string, personId:string, 
 
 export function createTeamWorkReportPage(accountId:string, workspaceId:string, workspaceName:string, recover:()=>Promise<void>) {
   const element = document.createElement('div');
+  const initialRange = latestReportRange(reportDate(Date.now()));
   element.className = 'workspace-summary team-report';
   element.innerHTML = `<header class="heading"><div><h1 tabindex="-1">${title}</h1><p data-report-workspace>${esc(workspaceName)}</p></div>
     <div class="heading-actions"><a class="secondary" href="${workspaceRoutePath('overview')}" data-page="overview">${reportIcon('back')}ภาพรวมงาน</a>
@@ -193,26 +197,23 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
     <div class="summary-panel team-report-filters">
       <label><span>${reportIcon('project',15)}โปรเจกต์</span><select data-report-project disabled><option value="">ทุกโปรเจกต์</option></select></label>
       <label><span>${reportIcon('people',15)}สมาชิก</span><select data-report-member disabled><option value="">ทุกคน</option></select></label>
-      <label><span>${reportIcon('calendar',15)}ช่วงกิจกรรม</span><select data-report-period disabled>
-        ${reportPresets.map(days=>`<option value="${days}"${days===reportDays ? ' selected' : ''}>${days} วันล่าสุด</option>`).join('')}
-        <option value="custom">กำหนดช่วงวันที่เอง</option></select></label>
       <span class="team-report-updated" data-report-updated></span>
-      <form class="team-report-range" data-report-range hidden>
-        <label>วันเริ่ม<input type="date" name="from" data-native-date required></label>
-        <label>วันสิ้นสุด<input type="date" name="to" data-native-date required></label>
-        <button type="submit" class="secondary" data-report-range-submit>${reportIcon('calendar',15)}ใช้ช่วงวันที่</button>
+      <div class="team-report-range" role="group" aria-label="ตัวกรองช่วงกิจกรรม">
+        <label><span>${reportIcon('calendar',15)}ช่วงกิจกรรม</span><select data-report-period disabled>
+          ${reportPresets.map(days=>`<option value="${days}"${days===reportDays ? ' selected' : ''}>${days} วันล่าสุด</option>`).join('')}
+          <option value="custom">กำหนดช่วงวันที่เอง</option></select></label>
+        <label>วันเริ่ม<input type="date" name="from" value="${initialRange.from}" data-native-date disabled></label>
+        <label>วันสิ้นสุด<input type="date" name="to" value="${initialRange.to}" data-native-date disabled></label>
         <p class="team-report-range-error danger" data-report-range-error role="status" hidden></p>
-      </form></div>
+      </div></div>
     <p class="team-report-error" role="status" hidden></p><span class="skeleton-status" role="status" data-report-status-text></span>
     <div class="team-report-content" aria-busy="true">${reportSkeletonBody()}</div>`;
   const selectProject = element.querySelector<HTMLSelectElement>('[data-report-project]')!;
   const selectMember = element.querySelector<HTMLSelectElement>('[data-report-member]')!;
   const selectPeriod = element.querySelector<HTMLSelectElement>('[data-report-period]')!;
-  const rangeForm = element.querySelector<HTMLFormElement>('[data-report-range]')!;
-  const fromInput = rangeForm.querySelector<HTMLInputElement>('[name=from]')!;
-  const toInput = rangeForm.querySelector<HTMLInputElement>('[name=to]')!;
-  const rangeButton = rangeForm.querySelector<HTMLButtonElement>('[data-report-range-submit]')!;
-  const rangeError = rangeForm.querySelector<HTMLElement>('[data-report-range-error]')!;
+  const fromInput = element.querySelector<HTMLInputElement>('[name=from]')!;
+  const toInput = element.querySelector<HTMLInputElement>('[name=to]')!;
+  const rangeError = element.querySelector<HTMLElement>('[data-report-range-error]')!;
   const refreshButton = element.querySelector<HTMLButtonElement>('[data-report-refresh]')!;
   const updated = element.querySelector<HTMLElement>('[data-report-updated]')!;
   const error = element.querySelector<HTMLElement>('.team-report-error')!;
@@ -227,6 +228,12 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
   let loadedQuery = '';
   let active:{query:string;controller:AbortController} | undefined;
   let checkedAt = 0;
+
+  function showPresetDates(today:string) {
+    const {from,to} = latestReportRange(today,preset);
+    fromInput.value = from;
+    toInput.value = to;
+  }
 
   function draw() {
     if (!report) return;
@@ -255,7 +262,6 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
     const signal = AbortSignal.any([lifetime.signal,request.controller.signal]);
     checkedAt = Date.now();
     refreshButton.setAttribute('aria-disabled','true');
-    setButtonLoading(rangeButton,Boolean(query));
     body.setAttribute('aria-busy','true');
     if (!report) {
       body.innerHTML = reportSkeletonBody();
@@ -278,8 +284,9 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
         tag = response.headers.get('etag');
         replaceOptions(selectProject,'ทุกโปรเจกต์',report.projects);
         replaceOptions(selectMember,'ทุกคน',report.people);
-        selectPeriod.disabled = !report.projects.length;
+        selectPeriod.disabled = fromInput.disabled = toInput.disabled = !report.projects.length;
         fromInput.max = toInput.max = report.today;
+        if (selectPeriod.value !== 'custom') showPresetDates(report.today);
         draw();
         if (firstRead) status.textContent = 'โหลดรายงานแล้ว';
       }
@@ -298,8 +305,7 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
         updated.textContent = '';
         replaceOptions(selectProject,'ทุกโปรเจกต์',[]);
         replaceOptions(selectMember,'ทุกคน',[]);
-        selectPeriod.disabled = true;
-        rangeForm.hidden = true;
+        selectPeriod.disabled = fromInput.disabled = toInput.disabled = true;
       }
       if (!report) body.innerHTML = '';
       status.textContent = '';
@@ -311,43 +317,38 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
         active = undefined;
         body.setAttribute('aria-busy','false');
         refreshButton.removeAttribute('aria-disabled');
-        setButtonLoading(rangeButton,false);
       }
     }
   }
 
   for (const select of [selectProject,selectMember]) select.addEventListener('change',draw,listeners);
   selectPeriod.addEventListener('change',()=>{
-    const custom = selectPeriod.value === 'custom';
-    rangeForm.hidden = !custom;
+    if (!report) return;
     rangeError.hidden = true;
-    if (custom) {
-      if (report && !fromInput.value && !toInput.value) {
-        const initial = latestReportRange(report.today,preset);
-        fromInput.value = initial.from;
-        toInput.value = initial.to;
+    if (selectPeriod.value === 'custom') {
+      const range = {from:fromInput.value,to:toInput.value};
+      if (!validReportRange(range.from,range.to,report.today)) {
+        rangeError.textContent = !range.from || !range.to ? 'เลือกวันเริ่มและวันสิ้นสุด' :
+          'วันสิ้นสุดต้องตรงกับหรืออยู่หลังวันเริ่ม และไม่เกินวันนี้';
+        rangeError.hidden = false;
+        return;
       }
+      requestedRange = range;
+      void refresh(true);
       return;
     }
     preset = Number(selectPeriod.value);
     requestedRange = undefined;
+    showPresetDates(report.today);
     if (!loadedQuery) {
       error.hidden = true;
       draw();
     }
     if (loadedQuery || active?.query) void refresh(true);
   },listeners);
-  rangeForm.addEventListener('submit',event=>{
-    event.preventDefault();
-    const range = {from:fromInput.value,to:toInput.value};
-    if (!report || !validReportRange(range.from,range.to,report.today)) {
-      rangeError.textContent = 'วันสิ้นสุดต้องตรงกับหรืออยู่หลังวันเริ่ม และไม่เกินวันนี้';
-      rangeError.hidden = false;
-      return;
-    }
-    rangeError.hidden = true;
-    requestedRange = range;
-    void refresh(true);
+  for (const input of [fromInput,toInput]) input.addEventListener('change',()=>{
+    selectPeriod.value = 'custom';
+    selectPeriod.dispatchEvent(new Event('change',{bubbles:true}));
   },listeners);
   refreshButton.addEventListener('click',()=>void refresh(true),listeners);
   body.addEventListener('click',event=>{
