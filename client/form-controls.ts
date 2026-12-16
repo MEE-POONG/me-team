@@ -77,7 +77,7 @@ export function enhanceFormControls() {
     if (!field.isConnected) return;
     const existing = controls.get(field);
     if (existing) { existing.sync(); return; }
-    if (field.hidden) return;
+    if (field.hidden || field.hasAttribute('data-native-date')) return;
     const label = fieldLabel(field);
     const id = `field-${++nextId}`;
     if (field instanceof HTMLInputElement) {

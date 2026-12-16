@@ -164,7 +164,7 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
   const teamWorkReport = method === 'GET' && teamWorkReportPath.exec(path);
   if (teamWorkReport) {
     if (user.demo) throw new ApiError(403,'กรุณาเข้าสู่ระบบด้วยบัญชีจริง');
-    return readTeamWorkReport(store,user.id,teamWorkReport[1]);
+    return readTeamWorkReport(store,user.id,teamWorkReport[1],url.searchParams);
   }
   const team = /^\/api\/workspaces\/([\w-]+)$/.exec(path);
   if (method === 'PATCH' && team) {

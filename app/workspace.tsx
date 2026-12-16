@@ -12,6 +12,7 @@ import { readWorkspaceData } from '../client/workspace-state';
 import { workspaceProjectsSkeleton } from '../client/workspace-summary';
 import { teamReportSkeleton } from '../client/team-work-report';
 import { initialWorkspaceScope } from '../shared/workspace-state';
+import TeamReportIcons from './team-report-icons';
 
 const guideSkeleton = {__html:contentSkeleton('กำลังโหลดคู่มือ…','detail')};
 const WorkspaceGuide = dynamic(() => import('./guide/workspace-guide'), {
@@ -94,6 +95,7 @@ export default function Workspace({ profile = false, project, projectIndex = fal
   }, []);
   return <>
     <title>{`${pageTitle} · MeTeam`}</title>
+    <TeamReportIcons />
     <div id="app" ref={root}>{skeleton}</div>
     {guideHost ? createPortal(<WorkspaceGuide />, guideHost) : null}
     <div id="workspace-loading" className="loading-popup" role="status"><span data-loading-message/></div>

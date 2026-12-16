@@ -1,19 +1,19 @@
 import { createHash } from 'node:crypto';
 import type { Document } from 'mongodb';
-import { emptyWorkCounts, reportAssignmentLimit, reportDate, reportDays, reportDayStart, reportRecentLimit,
+import { emptyWorkCounts, latestReportRange, reportAssignmentLimit, reportDate, reportDateBounds, reportRecentLimit, validReportRange,
   workCountCategory, type ReportActivity, type ReportMember, type ReportProject, type ReportTask,
-  type TeamWorkReport } from '../shared/team-work-report.ts';
+  type ReportDateRange, type TeamWorkReport } from '../shared/team-work-report.ts';
 import type { Status } from '../shared/workflow.ts';
 import { memberProfileProjection, type MemberProfile } from './member-profiles.ts';
 import { rows, type Store } from './mongo.ts';
-import { idField, noAccess } from './task-validation.ts';
+import { ApiError, idField, noAccess } from './task-validation.ts';
 
-const reportVersion = 1;
+const reportVersion = 2;
 const snapshotLifetime = 14 * 86_400_000;
 const taskBatchSize = 250;
 
 type ProjectSnapshot = Omit<ReportProject,'id'|'name'> & {
-  _id:string; revision:string|null; computedAt:Date; expiresAt:Date;
+  _id:string; revision:string|null; range:ReportDateRange; computedAt:Date; expiresAt:Date;
 };
 type Project = {_id:string; name:string; boardRevision?:string};
 type VisibleTask = {_id:string; title:string; status:Status; assigneeIds:string[]};
@@ -30,11 +30,12 @@ function eventKind(event:ReportEvent, comment:boolean):ReportActivity['kind'] {
   return event.body === 'สร้างงาน' || event.body === 'สร้างการ์ดบนบอร์ด' ? 'create' : 'edit';
 }
 
-async function summarizeProject(store:Store, projectId:string, workspaceId:string, roots:string[]|null, since:string) {
+async function summarizeProject(store:Store, projectId:string, workspaceId:string, roots:string[]|null, range:ReportDateRange) {
   const options = {session:store.session};
   const work = emptyWorkCounts();
   let unassigned = 0;
   const members = new Map<string,ReportMember>();
+  const {since,before} = reportDateBounds(range);
   function forPerson(id:string) {
     let member = members.get(id);
     if (!member) {
@@ -63,7 +64,7 @@ async function summarizeProject(store:Store, projectId:string, workspaceId:strin
 
   async function readActivity(batch:Map<string,ReportTask>) {
     if (!batch.size) return;
-    const scope = {taskId:{$in:[...batch.keys()]},createdAt:{$gte:since},authorId:{$type:'string'}};
+    const scope = {taskId:{$in:[...batch.keys()]},createdAt:{$gte:since,$lt:before},authorId:{$type:'string'}};
     const visibleHistory = {$or:[{workScope:{$exists:false}},
       {'workScope.workspaceId':workspaceId,...(roots && {'workScope.workAccessRootId':{$in:roots}})}]};
     for (const collection of ['history','comments'] as const) {
@@ -114,7 +115,7 @@ async function summarizeProject(store:Store, projectId:string, workspaceId:strin
   return {work,unassigned,members:[...members.values()].sort((left,right)=>left.id.localeCompare(right.id))};
 }
 
-export async function readTeamWorkReport(store:Store, accountId:string, workspace:unknown, now = new Date()):Promise<TeamWorkReport> {
+export async function readTeamWorkReport(store:Store, accountId:string, workspace:unknown, dates:URLSearchParams, now = new Date()):Promise<TeamWorkReport> {
   const workspaceId = idField(workspace);
   const options = {session:store.session};
   const roster = await rows(store,'members').find<{userId:string; role:string}>({workspaceId},
@@ -123,6 +124,14 @@ export async function readTeamWorkReport(store:Store, accountId:string, workspac
   if (!role || !await rows(store,'workspaces').findOne({_id:workspaceId,type:{$in:['group','organization']}},
     {...options,projection:{_id:1}})) throw noAccess();
 
+  const today = reportDate(now.getTime());
+  const from = dates.get('from');
+  const to = dates.get('to');
+  const custom = from !== null || to !== null;
+  if (custom && !validReportRange(from ?? '',to ?? '',today)) {
+    throw new ApiError(400,'กรุณาเลือกวันเริ่มและวันสิ้นสุดที่ถูกต้อง โดยวันสิ้นสุดไม่เกินวันนี้');
+  }
+  const range = custom ? {from:from!,to:to!} : latestReportRange(today);
   const currentMembers = new Set(roster.map(member=>member.userId));
   const peopleIds = new Set(currentMembers);
   const projects = await rows(store,'projects').find<Project>({workspaceId},{...options,projection:{name:1,boardRevision:1}})
@@ -132,32 +141,25 @@ export async function readTeamWorkReport(store:Store, accountId:string, workspac
   },options);
   // Readers share snapshots only when their restricted work scopes are identical.
   const visibility = roots ? createHash('sha256').update(JSON.stringify(roots.sort())).digest('hex') : 'owner';
-  const keyFor = (projectId:string) => JSON.stringify([reportVersion,workspaceId,projectId,visibility]);
+  // Keep one custom snapshot per visibility scope and project so arbitrary date ranges do not grow the cache.
+  const keyFor = (projectId:string) => JSON.stringify([reportVersion,workspaceId,projectId,visibility,...(custom ? ['custom'] : [])]);
   const snapshots = store.db.collection<ProjectSnapshot>('team_work_report_snapshots');
   const cached = projects.length ? await snapshots.find({
     _id:{$in:projects.map(project=>keyFor(project._id))},expiresAt:{$gt:now},
   },options).toArray() : [];
   const cache = new Map(cached.map(snapshot=>[snapshot._id,snapshot]));
-  const today = reportDate(now.getTime());
-  const firstDay = reportDate(now.getTime(),1 - reportDays);
-  const since = new Date(reportDayStart(firstDay)).toISOString();
-
   const report:ReportProject[] = [];
   for (const {_id:id,name,boardRevision} of projects) {
     const key = keyFor(id);
     const revision = boardRevision ?? null;
     let snapshot = cache.get(key);
-    if (snapshot?.revision !== revision) {
-      const data = await summarizeProject(store,id,workspaceId,roots,since);
-      snapshot = {_id:key,revision,computedAt:now,expiresAt:new Date(now.getTime()+snapshotLifetime),...data};
+    if (snapshot?.revision !== revision || snapshot.range.from !== range.from || snapshot.range.to !== range.to) {
+      const data = await summarizeProject(store,id,workspaceId,roots,range);
+      snapshot = {_id:key,revision,range,computedAt:now,expiresAt:new Date(now.getTime()+snapshotLifetime),...data};
       await snapshots.replaceOne({_id:key},snapshot,{...options,upsert:true});
     }
-    const members = snapshot.members.flatMap(member=>{
-      const daily = Object.fromEntries(Object.entries(member.daily).filter(([day])=>day >= firstDay && day <= today));
-      if (!member.tasks.length && !Object.keys(daily).length) return [];
-      peopleIds.add(member.id);
-      return [{...member,daily,recent:member.recent.filter(event=>event.at >= since)}];
-    });
+    const members = snapshot.members;
+    for (const member of members) peopleIds.add(member.id);
     report.push({id,name,work:snapshot.work,unassigned:snapshot.unassigned,members});
   }
   const users = peopleIds.size ? await rows(store,'users').find<MemberProfile & {_id:string}>({_id:{$in:[...peopleIds]}},
@@ -170,5 +172,5 @@ export async function readTeamWorkReport(store:Store, accountId:string, workspac
     return {id,name:profile?.name ?? 'บัญชีที่ไม่พร้อมใช้งาน',member,...(imageUrl && {imageUrl})};
   })
     .sort((left,right)=>left.name.localeCompare(right.name,'th') || left.id.localeCompare(right.id));
-  return {accountId,workspaceId,today,projects:report,people};
+  return {accountId,workspaceId,today,range,projects:report,people};
 }

@@ -162,6 +162,50 @@ test('team work report saves reusable project summaries and checks work visibili
   await member.call('GET',path,undefined,404);
 });
 
+test('team report custom activity ranges include both Bangkok dates and reuse the matching snapshot', async t => {
+  const client = await fixture(t);
+  const owner = client(), outsider = client();
+  const {id:ownerId} = await owner.register('report-range-owner@example.test');
+  await outsider.register('report-range-outsider@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมทดสอบช่วงวันที่'},201);
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์มีประวัติ'},201);
+  const {id:taskId} = await owner.call('POST','tasks',{workspaceId,projectId,title:'งานที่มีกิจกรรมย้อนหลัง'},201);
+  await rows(owner.store,'history').insertMany([
+    {_id:'range-before',createdAt:'2025-04-06T16:59:59.999Z'},
+    {_id:'range-start',createdAt:'2025-04-06T17:00:00.000Z'},
+    {_id:'range-last',createdAt:'2025-04-08T16:59:59.999Z'},
+    {_id:'range-after',createdAt:'2025-04-08T17:00:00.000Z'},
+  ].map(event=>({...event,taskId,authorId:ownerId,body:'แก้ไข'})));
+  const path = `workspaces/${workspaceId}/work-report`;
+  const custom = `${path}?from=2025-04-07&to=2025-04-08`;
+  await outsider.call('GET',custom,undefined,404);
+  for (const query of ['from=2025-04-07','from=2025-04-08&to=2025-04-07','from=2025-02-30&to=2025-03-03','from=2025-04-07&to=2999-01-01']) {
+    await owner.call('GET',`${path}?${query}`,undefined,400);
+  }
+  const recent = await owner.call('GET',path);
+  assert.ok(!JSON.stringify(recent).includes('range-start'));
+  const historical = await owner.request('GET',custom);
+  assert.equal(historical.status,200);
+  const data = await historical.json();
+  assert.deepEqual(data.range,{from:'2025-04-07',to:'2025-04-08'});
+  assert.deepEqual(data.projects[0].work,recent.projects[0].work);
+  assert.deepEqual(data.projects[0].members[0].daily,{'2025-04-07':1,'2025-04-08':1});
+  assert.deepEqual(data.projects[0].members[0].recent.map(event=>event.id),['range-last','range-start']);
+  const snapshots = rows(owner.store,'team_work_report_snapshots');
+  const readCache = () => snapshots.find().sort({_id:1}).toArray();
+  const before = await readCache();
+  assert.equal(before.length,2);
+  assert.equal((await owner.request('GET',custom,undefined,{'If-None-Match':historical.headers.get('etag')!})).status,304);
+  assert.deepEqual(await readCache(),before);
+
+  const single = await owner.call('GET',`${path}?from=2025-04-09&to=2025-04-09`);
+  assert.deepEqual(single.projects[0].members[0].daily,{'2025-04-09':1});
+  assert.deepEqual(single.projects[0].members[0].recent.map(event=>event.id),['range-after']);
+  const empty = await owner.call('GET',`${path}?from=2025-04-10&to=2025-04-10`);
+  assert.deepEqual(empty.projects[0].members,[]);
+  assert.equal((await readCache()).length,2);
+});
+
 test('recent projects uses visible activity only and limits the active team or organization', async t => {
   const client = await fixture(t);
   const owner = client(), member = client(), collaborator = client(), outsider = client();
