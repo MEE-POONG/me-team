@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
 import type { Document } from 'mongodb';
 import { emptyWorkCounts, latestReportRange, reportAssignmentLimit, reportDate, reportDateBounds, reportRecentLimit, validReportRange,
-  workCountCategory, type ReportActivity, type ReportMember, type ReportProject, type ReportTask,
+  workCountCategory, workCountTotal, type ReportActivity, type ReportMember, type ReportProject, type ReportTask,
   type ReportDateRange, type TeamWorkReport } from '../shared/team-work-report.ts';
 import type { Status } from '../shared/workflow.ts';
+import { acceptedProjectGuests } from './collaboration-invitations.ts';
 import { memberProfileProjection, type MemberProfile } from './member-profiles.ts';
 import { rows, type Store } from './mongo.ts';
 import { ApiError, idField, noAccess } from './task-validation.ts';
@@ -12,10 +13,10 @@ const reportVersion = 2;
 const snapshotLifetime = 14 * 86_400_000;
 const taskBatchSize = 250;
 
-type ProjectSnapshot = Omit<ReportProject,'id'|'name'> & {
+type ProjectSnapshot = Pick<ReportProject,'work'|'unassigned'|'members'> & {
   _id:string; revision:string|null; range:ReportDateRange; computedAt:Date; expiresAt:Date;
 };
-type Project = {_id:string; name:string; boardRevision?:string};
+type Project = {_id:string; name:string; boardRevision?:string; memberIds?:string[]};
 type VisibleTask = {_id:string; title:string; status:Status; assigneeIds:string[]};
 type ReportEvent = {
   _id:string; taskId:string; authorId:string; createdAt:string;
@@ -134,8 +135,23 @@ export async function readTeamWorkReport(store:Store, accountId:string, workspac
   const range = custom ? {from:from!,to:to!} : latestReportRange(today);
   const currentMembers = new Set(roster.map(member=>member.userId));
   const peopleIds = new Set(currentMembers);
-  const projects = await rows(store,'projects').find<Project>({workspaceId},{...options,projection:{name:1,boardRevision:1}})
+  const owners = roster.filter(member=>member.role === 'owner').map(member=>member.userId);
+  const projects = await rows(store,'projects').find<Project>({workspaceId},{...options,projection:{name:1,boardRevision:1,memberIds:1}})
     .sort({name:1,_id:1}).toArray();
+  // Like Manage People, only show guest rosters to team leaders and members of that project.
+  const rosterProjects = projects.filter(project=>role === 'owner' || role === 'manager' || project.memberIds?.includes(accountId));
+  const guests = new Map<string,Set<string>>();
+  if (rosterProjects.length) {
+    const grants = rows(store,'collaboration_invitations').find({
+      ...acceptedProjectGuests(workspaceId),scopeId:{$in:rosterProjects.map(project=>project._id)},$expr:{$eq:['$scopeId','$projectId']},
+    },{...options,projection:{scopeId:1,recipientId:1,requiresMembership:1}});
+    for await (const grant of grants) {
+      if (grant.requiresMembership && !currentMembers.has(grant.recipientId)) continue;
+      const ids = guests.get(grant.scopeId) ?? new Set<string>();
+      ids.add(grant.recipientId);
+      guests.set(grant.scopeId,ids);
+    }
+  }
   const roots = role === 'owner' ? null : await rows(store,'tasks').distinct<string>('_id',{
     workspaceId,parentId:null,'workAccess.revision':{$exists:true},'workAccess.memberIds':accountId,
   },options);
@@ -149,7 +165,7 @@ export async function readTeamWorkReport(store:Store, accountId:string, workspac
   },options).toArray() : [];
   const cache = new Map(cached.map(snapshot=>[snapshot._id,snapshot]));
   const report:ReportProject[] = [];
-  for (const {_id:id,name,boardRevision} of projects) {
+  for (const {_id:id,name,boardRevision,memberIds = []} of projects) {
     const key = keyFor(id);
     const revision = boardRevision ?? null;
     let snapshot = cache.get(key);
@@ -158,9 +174,12 @@ export async function readTeamWorkReport(store:Store, accountId:string, workspac
       snapshot = {_id:key,revision,range,computedAt:now,expiresAt:new Date(now.getTime()+snapshotLifetime),...data};
       await snapshots.replaceOne({_id:key},snapshot,{...options,upsert:true});
     }
-    const members = snapshot.members;
-    for (const member of members) peopleIds.add(member.id);
-    report.push({id,name,work:snapshot.work,unassigned:snapshot.unassigned,members});
+    // Resolve current participation even on a cache hit. A past event alone does not confer membership.
+    const participants = new Set([...owners,...memberIds.filter(userId=>currentMembers.has(userId)),...(guests.get(id) ?? [])]);
+    for (const member of snapshot.members) if (workCountTotal(member.assigned)) participants.add(member.id);
+    const members = snapshot.members.filter(member=>participants.has(member.id));
+    for (const userId of participants) peopleIds.add(userId);
+    report.push({id,name,participantIds:[...participants].sort(),work:snapshot.work,unassigned:snapshot.unassigned,members});
   }
   const users = peopleIds.size ? await rows(store,'users').find<MemberProfile & {_id:string}>({_id:{$in:[...peopleIds]}},
     {...options,projection:{...memberProfileProjection(true),_id:1}}).toArray() : [];

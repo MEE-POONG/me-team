@@ -115,6 +115,8 @@ test('team work report saves reusable project summaries and checks work visibili
   assert.equal(full.accountId,ownerId);
   const fullProject = full.projects.find(project=>project.id === projectId);
   assert.deepEqual(fullProject.work,{waiting:1,active:0,done:1,stopped:0});
+  assert.deepEqual(fullProject.participantIds,[ownerId,memberId].sort());
+  assert.deepEqual(full.projects.find(project=>project.id === emptyProjectId).participantIds,[ownerId]);
   assert.equal(fullProject.members.find(person=>person.id === memberId).assigned.done,1);
   assert.ok(fullProject.members.find(person=>person.id === ownerId).recent.some(event=>event.taskId === taskId && event.status === 'done'));
   assert.ok(!JSON.stringify(full).includes('old-event'));
@@ -160,6 +162,45 @@ test('team work report saves reusable project summaries and checks work visibili
   assert.ok((await member.state()).tasks.some(task=>task.id === taskId));
   await rows(owner.store,'members').deleteOne({workspaceId,userId:memberId});
   await member.call('GET',path,undefined,404);
+});
+
+test('team report uses current project participants for people and activity, including on a cache hit', async t => {
+  const client = await fixture(t);
+  const owner = client(), member = client(), guest = client();
+  const {id:ownerId} = await owner.register('roster-owner@example.test');
+  const {id:memberId} = await member.register('roster-member@example.test');
+  const {id:guestId} = await guest.register('roster-guest@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมรายงานสมาชิก'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  await member.call('POST','join',{token});
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์หลัก',assigneeIds:[memberId]},201);
+  const {id:taskId} = await owner.call('POST','tasks',{workspaceId,projectId,title:'งานในโปรเจกต์'},201);
+  const path = `workspaces/${workspaceId}/work-report`;
+  const invitation = await owner.call('POST','collaboration/invitations',{
+    scopeType:'project',scopeId:projectId,role:'helper',identifier:'roster-guest@example.test',
+  });
+  const pending = await owner.call('GET',path);
+  assert.deepEqual(pending.projects[0].participantIds,[ownerId]);
+  assert.ok(!pending.people.some(person=>person.id === guestId));
+  await member.acceptCollaboration(projectId,'responsible');
+  await guest.call('PATCH',`collaboration/invitations/${invitation.id}`,{action:'accept'});
+  const joined = await owner.call('GET',path);
+  assert.deepEqual(joined.projects[0].participantIds,[ownerId,memberId,guestId].sort());
+  assert.ok(joined.people.some(person=>person.id === guestId && !person.member));
+  assert.ok(!joined.projects[0].members.some(person=>person.id === memberId));
+  await member.call('POST',`tasks/${taskId}/comments`,{body:'ความคิดเห็นก่อนออกจากโปรเจกต์'},201);
+  const before = await owner.request('GET',path);
+  assert.ok((await before.json()).projects[0].members.find(person=>person.id === memberId).recent.some(event=>event.kind === 'comment'));
+
+  // Change only the roster, without invalidating the cached task history.
+  await rows(owner.store,'projects').updateOne({_id:projectId},{$set:{memberIds:[ownerId],assigneeIds:[]}});
+  const after = await owner.request('GET',path,undefined,{'If-None-Match':before.headers.get('etag')!});
+  assert.equal(after.status,200);
+  const left = await after.json();
+  assert.ok(left.people.some(person=>person.id === memberId));
+  assert.deepEqual(left.projects[0].participantIds,[ownerId,guestId].sort());
+  assert.ok(!left.projects[0].members.some(person=>person.id === memberId));
+  assert.ok(!JSON.stringify(await member.call('GET',path)).includes(guestId));
 });
 
 test('team report custom activity ranges include both Bangkok dates and reuse the matching snapshot', async t => {

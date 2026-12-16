@@ -736,11 +736,15 @@ export async function listProjectPeopleRoster(store:Store, actorId:string, proje
   return {acceptedMemberIds,guests:await readProjectGuests(store,access)};
 }
 
+export function acceptedProjectGuests(workspaceId:string):Filter<CollaborationInvitation> {
+  return {workspaceId,scopeType:'project',parentId:null,status:'accepted',recipientId:{$type:'string'},role:{$in:[...projectGuestRoles]},
+    $or:[{requiresMembership:false},{role:{$in:[...projectAssistRoles]}}]};
+}
+
 async function readProjectGuests(store:Store, {scope,leadership,canRemove}:Awaited<ReturnType<typeof projectGuestScope>>):Promise<ProjectGuest[]> {
   const projectId = scope.scopeId;
-  const grants = await invitations(store).find({workspaceId:scope.workspaceId,scopeType:'project',scopeId:projectId,
-    projectId,parentId:null,status:'accepted',recipientId:{$exists:true},role:{$in:[...projectGuestRoles]},
-    $or:[{requiresMembership:false},{role:{$in:[...projectAssistRoles]}}]},opt(store)).sort({createdAt:1,_id:1}).toArray();
+  const grants = await invitations(store).find({...acceptedProjectGuests(scope.workspaceId),scopeId:projectId,projectId},
+    opt(store)).sort({createdAt:1,_id:1}).toArray();
   if (!grants.length) return [];
   const people = await rows(store,'users').find<{_id:string;name:string}>({_id:{$in:grants.map(grant=>grant.recipientId)}},
     {...opt(store),projection:{name:1}}).toArray();

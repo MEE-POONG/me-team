@@ -1,7 +1,7 @@
 import { taskLinkPath, workspaceRoutePath } from '../shared/routes';
 import { emptyWorkCounts, latestReportRange, reportAssignmentLimit, reportDate, reportDateBounds, reportDays, reportDayOffset,
   reportDayStart, reportPresets, reportRecentLimit, validReportRange, workCountTotal,
-  type ReportActivity, type ReportDateRange, type ReportTask, type TeamWorkReport, type WorkCounts } from '../shared/team-work-report';
+  type ReportActivity, type ReportDateRange, type ReportProject, type ReportTask, type TeamWorkReport, type WorkCounts } from '../shared/team-work-report';
 import { expectedAccountConflictCode, expectedAccountHeader } from '../shared/request-account';
 import type { TeamReportIcon } from '../app/team-report-icons';
 import { apiJson, ApiError, avatar, esc, statusLabel } from './ui';
@@ -49,9 +49,10 @@ export function teamReportSkeleton() {
   return `<div class="workspace-summary team-report" role="status"><span class="skeleton-status">กำลังโหลดรายงานทีม…</span>
     <div aria-hidden="true"><header class="heading"><div class="skeleton-stack"><span class="skeleton skeleton-heading"></span>
     <span class="skeleton skeleton-medium"></span></div><span class="skeleton skeleton-control skeleton-top-action"></span></header>
-    <div class="summary-panel team-report-filters">${filterField.repeat(2)}
-    <span class="team-report-updated"><span class="skeleton team-report-updated-skeleton"></span></span>
-    <div class="team-report-range">${filterField.repeat(3)}</div></div>
+    <div class="summary-panel team-report-filters">
+      <div class="team-report-range">${filterField.repeat(3)}
+        <span class="team-report-updated"><span class="skeleton team-report-updated-skeleton"></span></span>
+      </div>${filterField.repeat(2)}</div>
     ${reportSkeletonBody()}</div></div>`;
 }
 
@@ -123,9 +124,9 @@ function personChart(people:Map<string,PersonReport>, selected:string) {
     </section>`;
 }
 
-function renderReport(report:TeamWorkReport, projectId:string, personId:string, range:ReportDateRange) {
+function renderReport(report:TeamWorkReport, selectedProject:ReportProject | undefined, personId:string, range:ReportDateRange) {
   if (!report.projects.length) return '<section class="summary-panel"><p class="summary-empty">ยังไม่มีโปรเจกต์ในทีมนี้</p></section>';
-  const projectRows = report.projects.filter(project=>!projectId || project.id === projectId);
+  const projectRows = selectedProject ? [selectedProject] : report.projects;
   const {since,before} = reportDateBounds(range);
   const work = emptyWorkCounts();
   const people = new Map<string,PersonReport>(report.people.map(person=>
@@ -139,7 +140,8 @@ function renderReport(report:TeamWorkReport, projectId:string, personId:string, 
     addCounts(work,project.work);
     unassigned += project.unassigned;
     for (const member of project.members) {
-      const person = people.get(member.id)!;
+      const person = people.get(member.id);
+      if (!person) continue;
       addCounts(person.assigned,member.assigned);
       const names = {project:project.name,person:person.name};
       const withinFilter = !personId || member.id === personId;
@@ -156,7 +158,7 @@ function renderReport(report:TeamWorkReport, projectId:string, personId:string, 
     }
   }
   for (const [id,person] of people) {
-    if (!person.member && personId !== id && !person.activity && !workCountTotal(person.assigned)) people.delete(id);
+    if (!selectedProject && !person.member && personId !== id && !person.activity && !workCountTotal(person.assigned)) people.delete(id);
   }
   const selected = people.get(personId);
   const counts = selected?.assigned ?? work;
@@ -195,17 +197,18 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
     <div class="heading-actions"><a class="secondary" href="${workspaceRoutePath('overview')}" data-page="overview">${reportIcon('back')}ภาพรวมงาน</a>
     <button type="button" class="secondary" data-report-refresh>${reportIcon('refresh')}อัปเดตข้อมูล</button></div></header>
     <div class="summary-panel team-report-filters">
-      <label><span>${reportIcon('project',15)}โปรเจกต์</span><select data-report-project disabled><option value="">ทุกโปรเจกต์</option></select></label>
-      <label><span>${reportIcon('people',15)}สมาชิก</span><select data-report-member disabled><option value="">ทุกคน</option></select></label>
-      <span class="team-report-updated" data-report-updated></span>
       <div class="team-report-range" role="group" aria-label="ตัวกรองช่วงกิจกรรม">
         <label><span>${reportIcon('calendar',15)}ช่วงกิจกรรม</span><select data-report-period disabled>
           ${reportPresets.map(days=>`<option value="${days}"${days===reportDays ? ' selected' : ''}>${days} วันล่าสุด</option>`).join('')}
           <option value="custom">กำหนดช่วงวันที่เอง</option></select></label>
         <label>วันเริ่ม<input type="date" name="from" value="${initialRange.from}" data-native-date disabled></label>
         <label>วันสิ้นสุด<input type="date" name="to" value="${initialRange.to}" data-native-date disabled></label>
+        <span class="team-report-updated" data-report-updated></span>
         <p class="team-report-range-error danger" data-report-range-error role="status" hidden></p>
-      </div></div>
+      </div>
+      <label><span>${reportIcon('project',15)}โปรเจกต์</span><select data-report-project disabled><option value="">ทุกโปรเจกต์</option></select></label>
+      <label><span>${reportIcon('people',15)}สมาชิก</span><select data-report-member disabled><option value="">ทุกคน</option></select></label>
+    </div>
     <p class="team-report-error" role="status" hidden></p><span class="skeleton-status" role="status" data-report-status-text></span>
     <div class="team-report-content" aria-busy="true">${reportSkeletonBody()}</div>`;
   const selectProject = element.querySelector<HTMLSelectElement>('[data-report-project]')!;
@@ -235,13 +238,17 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
     toInput.value = to;
   }
 
-  function draw() {
+  function draw(updateMembers = false) {
     if (!report) return;
     const focused = document.activeElement instanceof HTMLElement && body.contains(document.activeElement) ? document.activeElement : null;
     const person = focused?.dataset.reportPerson;
     const href = focused?.closest('a')?.getAttribute('href');
     const range = loadedQuery ? report.range : latestReportRange(report.today,preset);
-    body.innerHTML = renderReport(report,selectProject.value,selectMember.value,range);
+    const project = report.projects.find(item=>item.id === selectProject.value);
+    const participants = project && new Set(project.participantIds);
+    const people = participants ? report.people.filter(person=>participants.has(person.id)) : report.people;
+    if (updateMembers) replaceOptions(selectMember,'ทุกคน',people);
+    body.innerHTML = renderReport({...report,people},project,selectMember.value,range);
     if (person || href) {
       [...body.querySelectorAll<HTMLElement>('button,a')].find(item=>
         person ? item.dataset.reportPerson === person : item.getAttribute('href') === href)?.focus({preventScroll:true});
@@ -283,11 +290,10 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
         loadedQuery = query;
         tag = response.headers.get('etag');
         replaceOptions(selectProject,'ทุกโปรเจกต์',report.projects);
-        replaceOptions(selectMember,'ทุกคน',report.people);
         selectPeriod.disabled = fromInput.disabled = toInput.disabled = !report.projects.length;
         fromInput.max = toInput.max = report.today;
         if (selectPeriod.value !== 'custom') showPresetDates(report.today);
-        draw();
+        draw(true);
         if (firstRead) status.textContent = 'โหลดรายงานแล้ว';
       }
       error.hidden = true;
@@ -321,7 +327,8 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
     }
   }
 
-  for (const select of [selectProject,selectMember]) select.addEventListener('change',draw,listeners);
+  selectProject.addEventListener('change',()=>draw(true),listeners);
+  selectMember.addEventListener('change',()=>draw(),listeners);
   selectPeriod.addEventListener('change',()=>{
     if (!report) return;
     rangeError.hidden = true;

@@ -54,7 +54,7 @@ export type ReportMember = {
   daily:Record<string,number>;
   recent:ReportActivity[];
 };
-export type ReportProject = {id:string; name:string; work:WorkCounts; unassigned:number; members:ReportMember[]};
+export type ReportProject = {id:string; name:string; participantIds:string[]; work:WorkCounts; unassigned:number; members:ReportMember[]};
 export type TeamWorkReport = {
   accountId:string;
   workspaceId:string;
