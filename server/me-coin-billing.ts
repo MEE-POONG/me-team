@@ -13,7 +13,7 @@ const payment = z.object({
   currency: z.literal('thb'),
   status: z.enum(['CREATED', 'REQUIRES_ACTION', 'PROCESSING', 'SUCCEEDED', 'FAILED', 'CANCELLED',
     'EXPIRED', 'PARTIALLY_REFUNDED', 'REFUNDED', 'DISPUTED']),
-  checkoutSessionId: z.string().regex(/^cs_test_[a-zA-Z0-9]{1,200}$/).nullish(),
+  checkoutSessionId: z.string().regex(/^cs_(?:test|live)_[a-zA-Z0-9]{1,200}$/).nullish(),
   checkoutUrl: z.string().nullish(),
   completedAt: z.iso.datetime().nullish(),
   reconciliation: z.object({
@@ -30,7 +30,7 @@ const payment = z.object({
   }).nullish(),
 });
 const service = z.object({
-  service: z.object({ code: z.string(), environment: z.literal('SANDBOX'), status: z.literal('ACTIVE') }),
+  service: z.object({ code: z.string(), domain: z.string(), environment: z.enum(['SANDBOX', 'PRODUCTION']), status: z.literal('ACTIVE') }),
   scopes: z.array(z.string()),
 });
 const webhookEvent = z.object({
@@ -40,6 +40,9 @@ const webhookEvent = z.object({
 });
 
 export type MeCoinPayment = z.infer<typeof payment>;
+type MeCoinEnvironment = 'SANDBOX' | 'PRODUCTION';
+type CheckoutPilot = { userIds: ReadonlySet<string>; workspaceIds: ReadonlySet<string> };
+
 export type MeCoinConfig = {
   apiOrigin: string;
   origin: string;
@@ -48,7 +51,7 @@ export type MeCoinConfig = {
   clientId: string;
   clientSecret: string;
   webhookSecret: string;
-};
+} & ({ environment: 'SANDBOX' } | { environment: 'PRODUCTION'; pilot: CheckoutPilot });
 
 function configuredOrigin(value: string | undefined) {
   const url = URL.parse(value?.trim() ?? '');
@@ -60,22 +63,31 @@ function configuredOrigin(value: string | undefined) {
 export function meCoinConfig(): MeCoinConfig | null {
   const mode = process.env.ME_COIN_CHECKOUT_MODE?.trim();
   if (!mode) return null;
+  const sandbox = mode === 'test' || mode === 'paused';
+  const live = mode === 'live-pilot' || mode === 'live-paused';
   const apiOrigin = configuredOrigin(process.env.ME_COIN_API_ORIGIN);
   const origin = configuredOrigin(process.env.APP_BASE_URL);
   const serviceCode = process.env.ME_COIN_SERVICE_CODE?.trim();
   const clientId = process.env.ME_COIN_CLIENT_ID?.trim();
   const clientSecret = process.env.ME_COIN_CLIENT_SECRET?.trim();
   const webhookSecret = process.env.ME_COIN_WEBHOOK_SECRET?.trim();
-  if ((mode !== 'test' && mode !== 'paused') || !apiOrigin || !origin || !serviceCode ||
-      !clientId || clientId.includes(':') || !clientSecret || !webhookSecret) {
-    throw new ApiError(503, 'การตั้งค่า MeCoin Test Mode ไม่พร้อมใช้งาน');
+  if ((!sandbox && !live) || !apiOrigin || !origin || !serviceCode ||
+      !clientId || clientId.includes(':') || !clientSecret || !webhookSecret ||
+      (live && (!apiOrigin.startsWith('https://') || !origin.startsWith('https://')))) {
+    throw new ApiError(503, 'การตั้งค่า MeCoin ไม่พร้อมใช้งาน');
   }
-  return { apiOrigin, origin, checkoutEnabled: mode === 'test', serviceCode, clientId, clientSecret, webhookSecret };
+  const config = { apiOrigin, origin, serviceCode, clientId, clientSecret, webhookSecret };
+  if (sandbox) return { ...config, environment: 'SANDBOX', checkoutEnabled: mode === 'test' };
+  const pilotIds = (value: string | undefined) => new Set((value ?? '').split(',').map(id => id.trim()).filter(Boolean));
+  return {
+    ...config, environment: 'PRODUCTION', checkoutEnabled: mode === 'live-pilot',
+    pilot: { userIds: pilotIds(process.env.ME_COIN_PILOT_USER_IDS), workspaceIds: pilotIds(process.env.ME_COIN_PILOT_WORKSPACE_IDS) },
+  };
 }
 
 export function meCoinClient(config: MeCoinConfig) {
   const authorization = 'Basic ' + Buffer.from(config.clientId + ':' + config.clientSecret).toString('base64');
-  let sandbox: Promise<void> | undefined;
+  let verifiedService: Promise<void> | undefined;
 
   async function request(path: string, init?: RequestInit, optional = false): Promise<unknown> {
     const headers = new Headers(init?.headers);
@@ -89,27 +101,35 @@ export function meCoinClient(config: MeCoinConfig) {
     return response.json();
   }
 
-  async function verifySandbox() {
+  async function verifyService() {
     const connected = service.parse(await request('/service'));
     const required = ['service:read', 'payments:create', 'payments:read'];
-    if (connected.service.code !== config.serviceCode || !required.every(scope => connected.scopes.includes(scope))) {
+    if (connected.service.code !== config.serviceCode || connected.service.environment !== config.environment ||
+        connected.service.domain !== new URL(config.origin).hostname || !required.every(scope => connected.scopes.includes(scope))) {
       throw new Error('MeCoin service configuration does not match MeTeam');
     }
   }
 
-  const requireSandbox = () => sandbox ??= verifySandbox();
+  const requireService = () => verifiedService ??= verifyService();
   const result = z.object({ payment });
+  function readResult(response: unknown) {
+    const parsed = result.parse(response).payment;
+    const prefix = config.environment === 'PRODUCTION' ? 'cs_live_' : 'cs_test_';
+    if (parsed.checkoutSessionId && !parsed.checkoutSessionId.startsWith(prefix)) {
+      throw new Error('MeCoin checkout does not match the service environment');
+    }
+    return parsed;
+  }
   return {
     async findCheckout(orderId: string) {
-      const [, response] = await Promise.all([
-        requireSandbox(), request('/checkout-sessions/by-idempotency/' + encodeURIComponent(orderId), undefined, true),
-      ]);
-      return response === null ? null : result.parse(response).payment;
+      await requireService();
+      const response = await request('/checkout-sessions/by-idempotency/' + encodeURIComponent(orderId), undefined, true);
+      return response === null ? null : readResult(response);
     },
     async readPayment(paymentReference: string, reconcile = false) {
+      await requireService();
       const path = '/payments/' + encodeURIComponent(paymentReference) + (reconcile ? '?reconciliation=1' : '');
-      const [, response] = await Promise.all([requireSandbox(), request(path)]);
-      return result.parse(response).payment;
+      return readResult(await request(path));
     },
     async createCheckout(orderId: string, checkout: {
       amountSatang: number;
@@ -118,19 +138,20 @@ export function meCoinClient(config: MeCoinConfig) {
       cancelUrl: string;
       checkoutExpiresAt: string;
     }) {
-      await requireSandbox();
-      return result.parse(await request('/checkout-sessions', {
+      await requireService();
+      return readResult(await request('/checkout-sessions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': orderId },
         body: JSON.stringify({ ...checkout, externalReference: orderId }),
-      })).payment;
+      }));
     },
   };
 }
 
-export function hostedTestCheckoutUrl(value: string | null | undefined) {
+export function hostedCheckoutUrl(value: string | null | undefined, sessionId: string) {
   const url = URL.parse(value ?? '');
-  if (url?.origin !== 'https://checkout.stripe.com' || url.username || url.password) return null;
+  if (url?.origin !== 'https://checkout.stripe.com' || url.username || url.password ||
+      url.pathname.split('/').at(-1) !== sessionId) return null;
   return url.href;
 }
 

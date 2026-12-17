@@ -10,12 +10,13 @@ import type { MeCoinConfig, MeCoinPayment } from './me-coin-billing.ts';
 import { rows } from './mongo.ts';
 import { testStore } from './test-mongo.ts';
 
-test('MeCoin Test Mode checks service identity and opens billing rights only for verified orders', async t => {
+test('MeCoin checks service identity, restricts Live Checkout to the pilot and grants only verified terms', async t => {
   const store = await testStore(t);
   const clientId = 'partner_test';
   const clientSecret = 'fixture-client';
   const webhookSecret = 'fixture-webhook';
   let environment = 'PRODUCTION';
+  let serviceDomain = 'meteam-uat.example.test';
   let checkoutEnabled = true;
   let loseFirstResponse = true;
   const scopes = ['service:read', 'payments:read', 'payments:create'];
@@ -38,7 +39,7 @@ test('MeCoin Test Mode checks service identity and opens billing rights only for
     }
     const prefix = '/v1/integrations';
     if (req.url === prefix + '/service') {
-      return reply(200, { service: { code: 'METEAM_TEST', environment, status: 'ACTIVE' }, scopes });
+      return reply(200, { service: { code: 'METEAM_TEST', domain: serviceDomain, environment, status: 'ACTIVE' }, scopes });
     }
     if (req.method === 'POST' && req.url === prefix + '/checkout-sessions') {
       const chunks = [];
@@ -50,10 +51,11 @@ test('MeCoin Test Mode checks service identity and opens billing rights only for
       let payment = payments.get(key);
       if (!payment) {
         const id = payments.size + 1;
+        const sessionId = 'cs_' + (environment === 'PRODUCTION' ? 'live' : 'test') + '_mecoin' + id;
         payment = {
           reference: `PAY_FIXTURE_${id}`, externalReference: key, amountSatang: String(input.amountSatang),
-          currency: 'thb', status: 'PROCESSING', checkoutSessionId: `cs_test_mecoin${id}`,
-          checkoutUrl: `https://checkout.stripe.com/pay/cs_test_mecoin${id}`,
+          currency: 'thb', status: 'PROCESSING', checkoutSessionId: sessionId,
+          checkoutUrl: `https://checkout.stripe.com/pay/${sessionId}`,
         };
         payments.set(key, payment);
       }
@@ -82,9 +84,9 @@ test('MeCoin Test Mode checks service identity and opens billing rights only for
     assert.ok(address && typeof address === 'object');
     return `http://127.0.0.1:${address.port}`;
   }
-  const config: MeCoinConfig = {
+  let config: MeCoinConfig = {
     apiOrigin: await listen(partner), origin: 'https://meteam-uat.example.test', serviceCode: 'METEAM_TEST',
-    checkoutEnabled, clientId, clientSecret, webhookSecret,
+    environment: 'SANDBOX', checkoutEnabled, clientId, clientSecret, webhookSecret,
   };
   const origin = await listen(createServer(makeApiHandler(store, undefined, undefined, () => null,
     undefined, () => ({ ...config, checkoutEnabled }))));
@@ -259,6 +261,69 @@ test('MeCoin Test Mode checks service identity and opens billing rights only for
   assert.equal((await billingOrder(disputedPayment))?.billingReviewReason, 'dispute');
   assert.equal((await billingOrder(disputedPayment))?.confirmedRefundedSatang, 0);
   assert.equal((await billing(disputedPayment.checkoutSessionId!, other.Cookie)).paidUntil, disputedExpiry);
+
+  const pilot = await register('mecoin-live-pilot@example.test');
+  const approvedTeam = (await post('workspaces', 201, { name: 'Live pilot team', type: 'group' }, pilot.Cookie)).body.id;
+  const otherTeam = (await post('workspaces', 201, { name: 'Outside pilot', type: 'group' }, pilot.Cookie)).body.id;
+  const pilotHeaders = { headers: { Cookie: pilot.Cookie } };
+  const approvedTeamStatus = () => request('billing?workspace_id=' + approvedTeam, 200, pilotHeaders);
+  config = { ...config, environment: 'PRODUCTION', origin: 'https://meteam-live.example.test',
+    pilot: { userIds: new Set([pilot.id]), workspaceIds: new Set([approvedTeam]) } };
+  const priorSubmissions = submitted.length;
+  assert.equal((await request('billing', 200, { headers: { Cookie: other.Cookie } })).body.checkoutEnabled, false);
+  await post('billing/checkout', 503, { plan: 'individual' }, other.Cookie);
+  await post('billing/checkout', 503, { plan: 'team', workspaceId: approvedTeam }, other.Cookie);
+  await post('billing/checkout', 503, { plan: 'team', workspaceId: otherTeam }, pilot.Cookie);
+  const otherTeamResult = await request('billing?workspace_id=' + otherTeam, 200, pilotHeaders);
+  assert.equal(otherTeamResult.body.checkoutProvider, 'mecoin');
+  assert.equal(otherTeamResult.body.team.canCheckout, false);
+  assert.equal(otherTeamResult.body.team.checkoutProvider, undefined);
+  assert.equal((await approvedTeamStatus()).body.team.checkoutProvider, 'mecoin');
+  assert.equal(submitted.length, priorSubmissions);
+
+  await post('billing/checkout', 503, { plan: 'individual' }, pilot.Cookie);
+  environment = 'PRODUCTION';
+  await post('billing/checkout', 503, { plan: 'individual' }, pilot.Cookie);
+  assert.equal(submitted.length, priorSubmissions);
+  serviceDomain = 'meteam-live.example.test';
+  const liveCheckout = await post('billing/checkout', 200, { plan: 'individual' }, pilot.Cookie);
+  const liveOrder = [...payments.values()].at(-1)!;
+  assert.match(liveCheckout.body.url, /cs_live_/);
+  assert.equal((await post('billing/checkout', 200, { plan: 'individual' }, pilot.Cookie)).body.url, liveCheckout.body.url);
+  assert.equal((await billingOrder(liveOrder))?.live, true);
+  assert.equal((await billingOrder(liveOrder))?.userId, pilot.id);
+
+  const membership = { userId: pilot.id, workspaceId: approvedTeam };
+  await rows(store, 'members').updateOne(membership, { $set: { role: 'member' } });
+  assert.equal((await approvedTeamStatus()).body.team.canCheckout, false);
+  await post('billing/checkout', 403, { plan: 'team', workspaceId: approvedTeam }, pilot.Cookie);
+  await rows(store, 'members').updateOne(membership, { $set: { role: 'owner' } });
+  await rows(store, 'workspaces').updateOne({ _id: approvedTeam }, { $set: { teamProLifetime: true } });
+  assert.equal((await approvedTeamStatus()).body.team.canCheckout, false);
+  await post('billing/checkout', 409, { plan: 'team', workspaceId: approvedTeam }, pilot.Cookie);
+  await rows(store, 'workspaces').updateOne({ _id: approvedTeam }, { $unset: { teamProLifetime: '' } });
+  await post('billing/checkout', 200, { plan: 'team', workspaceId: approvedTeam }, pilot.Cookie);
+  assert.equal([...payments.values()].at(-1)?.amountSatang, '29900');
+
+  const liveSession = liveOrder.checkoutSessionId!;
+  checkoutEnabled = false;
+  assert.equal((await approvedTeamStatus()).body.team.canCheckout, false);
+  await post('billing/checkout', 503, { plan: 'individual' }, pilot.Cookie);
+  liveOrder.status = 'SUCCEEDED';
+  liveOrder.checkoutSessionId = 'cs_test_wrong_environment';
+  await event(liveOrder, 'payment.succeeded', 'wrong_checkout_environment', 500);
+  assert.equal((await billing(liveSession, pilot.Cookie)).checkoutConfirmed, false);
+  liveOrder.checkoutSessionId = liveSession;
+  await event(liveOrder, 'payment.succeeded', 'live_paid_while_paused');
+  const livePaid = await billing(liveSession, pilot.Cookie);
+  assert.equal(livePaid.plan, 'individual');
+  assert.equal(livePaid.checkoutConfirmed, true);
+  await event(liveOrder, 'payment.succeeded', 'live_paid_while_paused');
+  assert.equal((await billing(liveSession, pilot.Cookie)).paidUntil, livePaid.paidUntil);
+  evidence(liveOrder, { confirmedRefundedSatang: '5900' });
+  liveOrder.status = 'REFUNDED';
+  await event(liveOrder, 'payment.refunded', 'live_full_refund');
+  assert.equal((await billing(liveSession, pilot.Cookie)).plan, 'free');
 });
 
 test('MeTeam billing verifies the payment, extends once, and isolates checkout state by account', async t => {

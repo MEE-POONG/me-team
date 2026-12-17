@@ -47,6 +47,7 @@ export type BillingStatus = {
     paidUntil: string | null;
     lifetime: boolean;
     canCheckout: boolean;
+    checkoutProvider?: 'mecoin';
   };
   checkoutConfirmed?: boolean;
   checkoutClosed?: 'failed' | 'expired' | 'cancelled' | 'refunded';

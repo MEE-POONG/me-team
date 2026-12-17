@@ -81,6 +81,12 @@ docker compose up -d --build --wait
 
 บน Staging ให้ใช้การตั้งค่าชำระเงิน Test Mode ทั้งหมด เส้นทาง Stripe เดิมยังประมวลผลรายการ Stripe ที่ค้างด้วย webhook และคีย์ของเดิมใน environment เดียวกัน
 
+#### MeCoin บน Production กลุ่มนำร่อง
+
+ใช้ข้อมูลคู่ค้าของบริการ `PRODUCTION` และ HTTPS ของ Production กำหนด `ME_COIN_PILOT_USER_IDS` และ `ME_COIN_PILOT_WORKSPACE_IDS` เป็นรหัสในฐานข้อมูลคั่นด้วยจุลภาค โหมด `live-pilot` เปิด MeCoin สำหรับแพ็กเกจบุคคลเฉพาะบัญชีในรายการ ส่วนแพ็กเกจทีมต้องตรงทั้งบัญชีและพื้นที่ สิทธิ์เจ้าของพื้นที่และเงื่อนไขแพ็กเกจ Pro ถาวรยังใช้ตามปกติ
+
+เมื่อพักการสร้าง Checkout ให้เปลี่ยนเป็น `live-paused` คงข้อมูลคู่ค้าและ webhook ของ Production ไว้เพื่อรับผลชำระและคืนเงินของรายการที่เริ่มแล้ว ตรวจรายการค้างใน MeTeam Office ก่อนเปิด Checkout อีกครั้ง
+
 ### เชื่อม AI ผ่าน MCP
 
 เปิดใช้ด้วย `MCP_PROJECT_TOKENS_ENABLED=true` และ `APP_BASE_URL` แล้วเข้าโปรเจกต์และเลือก **เชื่อม AI** เพื่อสร้างโทเค็นอ่านข้อมูลสำหรับ Codex หรือไคลเอนต์ MCP ที่รองรับ Bearer token มีเส้นทาง OAuth รุ่นทดลองสำหรับผู้ดูแลที่ตั้งผู้ให้บริการไว้ ดูทั้งสองวิธีได้ใน [คู่มือ MCP สำหรับ MeTeam](docs/ai-mcp.md)

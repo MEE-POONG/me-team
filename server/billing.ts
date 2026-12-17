@@ -3,7 +3,7 @@ import type { IncomingMessage } from 'node:http';
 import Stripe from 'stripe';
 import { accountBillingPlan, billingPlans, type BillingStatus, type CheckoutPlan } from '../shared/billing-plans.ts';
 import { grantBillingTerm, refundBillingTerm, type EntitlementOrder } from './billing-entitlements.ts';
-import { hostedTestCheckoutUrl, meCoinClient, readMeCoinEvent, type MeCoinConfig, type MeCoinPayment } from './me-coin-billing.ts';
+import { hostedCheckoutUrl, meCoinClient, readMeCoinEvent, type MeCoinConfig, type MeCoinPayment } from './me-coin-billing.ts';
 import { atomic, rows, type Store } from './mongo.ts';
 import { projectQuota, teamProjectQuota } from './project-quota.ts';
 import { readBytes } from './request.ts';
@@ -76,20 +76,39 @@ async function teamWorkspace(store: Store, userId: string, workspaceId: string) 
   return workspace ? { workspace, owner: member.role === 'owner' } : null;
 }
 
+function checkoutTarget(user: Actor, workspaceId: string | null, stripe: BillingConfig | null, meCoin: MeCoinConfig | null): CheckoutTarget | null {
+  if (user.demo) return null;
+  if (!meCoin) return stripe;
+  if (meCoin.environment === 'SANDBOX') {
+    if (stripe?.live) return null;
+    return meCoin.checkoutEnabled ? { origin: meCoin.origin, live: false, provider: 'mecoin' } : stripe;
+  }
+  const inPilot = meCoin.pilot.userIds.has(user.id) && (!workspaceId || meCoin.pilot.workspaceIds.has(workspaceId));
+  if (inPilot) return meCoin.checkoutEnabled ? { origin: meCoin.origin, live: true, provider: 'mecoin' } : null;
+  return stripe?.live ? stripe : null;
+}
+
 export async function billingStatus(store: Store, user: Actor, config: BillingConfig | null,
   sessionId: string | null, workspaceId: string | null, meCoin: MeCoinConfig | null = null): Promise<BillingStatus> {
   const quota = await projectQuota(store, user.id);
-  const checkoutEnabled = !user.demo && Boolean(meCoin?.checkoutEnabled ? !config?.live : config);
+  const accountCheckout = checkoutTarget(user, null, config, meCoin);
   const status: BillingStatus = {
-    ...quota, checkoutEnabled, ...(checkoutEnabled && meCoin?.checkoutEnabled ? { checkoutProvider: 'mecoin' } : {}),
+    ...quota, checkoutEnabled: Boolean(accountCheckout),
+    ...(accountCheckout?.provider ? { checkoutProvider: accountCheckout.provider } : {}),
   };
   if (workspaceId) {
     const team = await teamWorkspace(store, user.id, idField(workspaceId));
-    if (team) status.team = {
-      ...await teamProjectQuota(store, team.workspace),
-      workspaceId: team.workspace._id, name: team.workspace.name,
-      canCheckout: checkoutEnabled && team.owner && team.workspace.teamProLifetime !== true,
-    };
+    if (team) {
+      const teamCheckout = team.owner && team.workspace.teamProLifetime !== true
+        ? checkoutTarget(user, team.workspace._id, config, meCoin)
+        : null;
+      status.team = {
+        ...await teamProjectQuota(store, team.workspace),
+        workspaceId: team.workspace._id, name: team.workspace.name,
+        canCheckout: Boolean(teamCheckout),
+        ...(teamCheckout?.provider ? { checkoutProvider: teamCheckout.provider } : {}),
+      };
+    }
   }
   if (sessionId === null) return status;
   const order = sessionIdPattern.test(sessionId) && await orders(store).findOne<CheckoutOrder>(
@@ -170,7 +189,7 @@ async function settleOrder(store: Store, order: CheckoutOrder, proof: {
   await atomic(store, async tx => {
     const options = { session: tx.session };
     const pending = await orders(tx).findOne<CheckoutOrder>({ _id: order._id, status: { $ne: 'paid' } }, options);
-    if (!pending || pending.provider !== order.provider || (pending.sessionId && pending.sessionId !== proof.sessionId) ||
+    if (!pending || pending.provider !== order.provider || pending.live !== order.live || (pending.sessionId && pending.sessionId !== proof.sessionId) ||
         pending.meCoinReference !== proof.meCoinReference) return;
     const term = await grantBillingTerm(tx, pending, now);
     await orders(tx).updateOne({ _id: order._id }, { $set: {
@@ -318,15 +337,15 @@ async function reconcileMeCoinOrder(store: Store, id: string, payment: MeCoinPay
   });
 }
 
-async function applyMeCoinPayment(store: Store, order: CheckoutOrder, payment: MeCoinPayment, eventId?: string) {
+async function applyMeCoinPayment(store: Store, order: CheckoutOrder, payment: MeCoinPayment, live: boolean, eventId?: string) {
   const sessionId = payment.checkoutSessionId;
   const verified = payment.reconciliation;
-  if (order.provider !== 'mecoin' || order.live || payment.externalReference !== order._id ||
+  if (order.provider !== 'mecoin' || order.live !== live || payment.externalReference !== order._id ||
       payment.amountSatang !== order.amount || (verified?.confirmedRefundedSatang ?? 0) > order.amount ||
       (verified && ((order.paymentIntentId && verified.paymentIntentId !== order.paymentIntentId) ||
         (order.stripeChargeId && verified.chargeId !== order.stripeChargeId))) ||
       (order.sessionId && sessionId !== order.sessionId) || ((verified || payment.status === 'SUCCEEDED') && !sessionId)) {
-    if (eventId && order.provider === 'mecoin' && !order.live && order.meCoinReference === payment.reference) {
+    if (eventId && order.provider === 'mecoin' && order.live === live && order.meCoinReference === payment.reference) {
       await orders(store).updateOne({ _id: order._id }, { $set: {
         billingReviewReason: 'payment_mismatch', billingReviewRevision: eventId,
       } });
@@ -334,7 +353,7 @@ async function applyMeCoinPayment(store: Store, order: CheckoutOrder, payment: M
     throw new Error('MeCoin payment does not match billing order');
   }
   const linked = await orders(store).updateOne({
-    _id: order._id, provider: 'mecoin', meCoinReference: { $in: [null, payment.reference] },
+    _id: order._id, provider: 'mecoin', live, meCoinReference: { $in: [null, payment.reference] },
     sessionId: sessionId ? { $in: [null, sessionId] } : { $exists: false },
   }, { $set: { meCoinReference: payment.reference, ...(sessionId ? { sessionId } : {}) } });
   if (!linked.matchedCount) throw new Error('MeCoin payment identifiers do not match billing order');
@@ -350,8 +369,11 @@ async function applyMeCoinPayment(store: Store, order: CheckoutOrder, payment: M
   if (closeReason) await closeCheckout(store, order._id, closeReason, eventId);
 }
 
-async function continueMeCoinCheckout(store: Store, config: MeCoinConfig | null, order: CheckoutOrder) {
-  if (!config || order.live) throw new ApiError(503, 'กรุณาติดต่อทีมงานเพื่อตรวจสอบรายการชำระเงินเดิม');
+async function continueMeCoinCheckout(store: Store, config: MeCoinConfig | null, order: CheckoutOrder, selected: boolean) {
+  if (!config || (config.environment === 'PRODUCTION') !== order.live) {
+    throw new ApiError(503, 'กรุณาติดต่อทีมงานเพื่อตรวจสอบรายการชำระเงินเดิม');
+  }
+  const canContinue = config.checkoutEnabled && selected;
   const client = meCoinClient(config);
   let payment: MeCoinPayment;
   try {
@@ -364,7 +386,7 @@ async function continueMeCoinCheckout(store: Store, config: MeCoinConfig | null,
         await closeCheckout(store, order._id, 'expired');
         return null;
       }
-      if (!config.checkoutEnabled) throw new ApiError(503, 'MeCoin หยุดเปิดรายการชำระเงินใหม่ชั่วคราว');
+      if (!canContinue) throw new ApiError(409, 'รายการชำระเงินเดิมอยู่ระหว่างตรวจสอบ กรุณาลองอีกครั้ง');
       try {
         payment = await client.createCheckout(order._id, {
           ...checkoutReturnUrls(order),
@@ -378,7 +400,7 @@ async function continueMeCoinCheckout(store: Store, config: MeCoinConfig | null,
         payment = recovered;
       }
     } else payment = existing;
-    await applyMeCoinPayment(store, order, payment);
+    await applyMeCoinPayment(store, order, payment, order.live);
   } catch (error) {
     if (error instanceof ApiError) throw error;
     console.error('MeTeam MeCoin checkout unavailable', error instanceof Error ? error.name : 'UnknownError');
@@ -389,8 +411,9 @@ async function continueMeCoinCheckout(store: Store, config: MeCoinConfig | null,
   if (['PARTIALLY_REFUNDED', 'REFUNDED', 'DISPUTED'].includes(payment.status)) {
     throw new ApiError(409, 'รายการชำระเงินอยู่ระหว่างตรวจสอบ กรุณาติดต่อทีมงาน');
   }
+  if (!canContinue) throw new ApiError(409, 'รายการชำระเงินเดิมอยู่ระหว่างตรวจสอบ กรุณาลองอีกครั้ง');
   if (order.expiresAt * 1000 <= Date.now()) throw new ApiError(409, 'กำลังรอการยืนยันรายการชำระเงินเดิม');
-  const url = payment.checkoutSessionId && hostedTestCheckoutUrl(payment.checkoutUrl);
+  const url = payment.checkoutSessionId && hostedCheckoutUrl(payment.checkoutUrl, payment.checkoutSessionId);
   if (!url) throw new ApiError(503, 'สร้างลิงก์ชำระเงินไม่สำเร็จ กรุณาลองอีกครั้ง');
   return { url };
 }
@@ -398,17 +421,14 @@ async function continueMeCoinCheckout(store: Store, config: MeCoinConfig | null,
 export async function beginCheckout(store: Store, user: Actor, config: BillingConfig | null,
   input: Record<string, unknown>, meCoin: MeCoinConfig | null = null) {
   if (user.demo) throw new ApiError(403, 'กรุณาเข้าสู่ระบบด้วยบัญชีจริง');
-  if (meCoin?.checkoutEnabled && config?.live) throw new ApiError(503, 'กรุณาแยกการตั้งค่า MeCoin Test Mode จาก Stripe Live');
-  const target: CheckoutTarget | null = meCoin?.checkoutEnabled
-    ? { origin: meCoin.origin, live: false, provider: 'mecoin' }
-    : config;
-  if (!target) throw new ApiError(503, 'ระบบชำระเงินยังไม่เปิดใช้งาน');
   const plan = choice(input.plan, ['individual', 'team'] as const);
   const workspaceId = plan === 'team' ? idField(input.workspaceId) : null;
+  const target = checkoutTarget(user, workspaceId, config, meCoin);
+  if (!target) throw new ApiError(503, 'ระบบชำระเงินยังไม่เปิดใช้งาน');
   for (let attempt = 0; attempt < 2; attempt++) {
     const order = await reserveCheckout(store, user, target, plan, workspaceId);
     const result = order.provider === 'mecoin'
-      ? await continueMeCoinCheckout(store, meCoin, order)
+      ? await continueMeCoinCheckout(store, meCoin, order, target.provider === 'mecoin')
       : await continueStripeCheckout(store, config, order);
     if (result) return result;
   }
@@ -420,13 +440,15 @@ export async function receiveMeCoinBillingEvent(store: Store, req: IncomingMessa
   const event = await readMeCoinEvent(req, config.webhookSecret);
   if (!['payment.succeeded', 'payment.failed', 'payment.expired', 'payment.cancelled', 'payment.partially_refunded',
     'payment.refunded', 'payment.disputed', 'payment.refund_updated'].includes(event.type)) return;
+  const live = config.environment === 'PRODUCTION';
+  const meCoinOrders = { provider: 'mecoin', live } as const;
   const reference = event.data.payment.reference;
-  const known = await orders(store).findOne<CheckoutOrder>({ meCoinReference: reference });
+  const known = await orders(store).findOne<CheckoutOrder>({ ...meCoinOrders, meCoinReference: reference });
   if (known?.meCoinEventId === event.id) return;
   // A webhook can arrive before the response that links its reference to the local order.
   const payment = await meCoinClient(config).readPayment(reference, true);
   if (payment.reference !== reference) throw new Error('MeCoin webhook reference mismatch');
-  const order = known ?? await orders(store).findOne<CheckoutOrder>({ _id: payment.externalReference, provider: 'mecoin' });
+  const order = known ?? await orders(store).findOne<CheckoutOrder>({ ...meCoinOrders, _id: payment.externalReference });
   if (!order) return;
   if (event.type === 'payment.refund_updated' && !payment.reconciliation) {
     throw new Error('MeCoin refund details could not be verified');
@@ -434,7 +456,7 @@ export async function receiveMeCoinBillingEvent(store: Store, req: IncomingMessa
   if (event.type === 'payment.succeeded' && !payment.reconciliation && ['CREATED', 'REQUIRES_ACTION', 'PROCESSING'].includes(payment.status)) {
     throw new Error('MeCoin payment confirmation could not be verified');
   }
-  await applyMeCoinPayment(store, order, payment, event.id);
+  await applyMeCoinPayment(store, order, payment, live, event.id);
 }
 
 export async function receiveStripeEvent(store: Store, req: IncomingMessage, config: BillingConfig | null) {
