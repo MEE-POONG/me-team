@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { nextSeq, rows, type Store } from './mongo.ts';
 import { invalidateProjectBoards } from './project-activity.ts';
 import { canWorkInProject } from './project-permissions.ts';
-import { idField, noAccess, stringField } from './task-validation.ts';
+import { ApiError, idField, noAccess, stringField } from './task-validation.ts';
+import { canReadWork, workPolicies, type WorkVisibleTask } from './work-visibility.ts';
 
 export async function createTaskFolder(store:Store, userId:string, name:unknown) {
   const folder = {id:randomUUID(),name:stringField(name,'ชื่อโฟลเดอร์',80,true)};
@@ -52,8 +53,52 @@ export function checkProjectFolder(project:{taskFolders?:ProjectFolder[]} | null
   return folderId;
 }
 
+// The source folder can hold cards from several projects. Move only the reviewed links.
+async function movePersonalLinks(store:Store, userId:string, role:string, project:ProjectWithFolders,
+  destination:string, source:unknown) {
+  if (!source || typeof source !== 'object' || !('folderId' in source) || !('taskIds' in source) || !Array.isArray(source.taskIds)) {
+    throw new ApiError(400,'กรุณาตรวจสอบโฟลเดอร์และงานที่เลือก');
+  }
+  const folderId = idField(source.folderId);
+  const taskIds = source.taskIds.map(idField);
+  if (new Set(taskIds).size !== taskIds.length) throw new ApiError(400,'มีงานซ้ำในรายการที่เลือก');
+  const options = {session:store.session};
+  const folders = rows(store,'task_folders');
+  const sourceFolder = {_id:folderId,userId};
+  const personal = await folders.updateOne(sourceFolder,{$inc:{linkRevision:1}},options);
+  if (!personal.matchedCount) throw noAccess();
+  const links = rows(store,'task_folder_links');
+  const linkedFolder = {userId,folderId};
+  const selectedLinks = {...linkedFolder,taskId:{$in:taskIds}};
+  if (!taskIds.length) {
+    if (await links.findOne(linkedFolder,options)) throw new ApiError(409,'เลือกงานจากโปรเจกต์นี้อย่างน้อยหนึ่งงานก่อนย้าย');
+    await folders.deleteOne(sourceFolder,options);
+    return;
+  }
+  const changed = () => new ApiError(409,'รายการงานเปลี่ยนแล้ว กรุณาเปิดหน้าต่างอีกครั้งและตรวจงานก่อนย้าย');
+  if (await links.countDocuments(selectedLinks,options) !== taskIds.length) throw changed();
+  const scope = {_id:{$in:taskIds},workspaceId:project.workspaceId,projectId:project._id,deletedBatch:null,
+    boardOnly:{$ne:true},projectFolderId:null};
+  const tasks = rows(store,'tasks');
+  const selected = await tasks.find<WorkVisibleTask & {parentId?:string}>(scope,{
+    ...options,projection:{workspaceId:1,parentId:1,workAccessRootId:1},
+  }).toArray();
+  if (selected.length !== taskIds.length) throw changed();
+  const policies = await workPolicies(store,selected);
+  for (const task of selected) {
+    if (task.workAccessRootId && (!policies.has(task.workAccessRootId) || !canReadWork(task,userId,role,policies)
+      || role !== 'owner' && !task.parentId)) throw noAccess();
+  }
+  const result = await tasks.updateMany(scope,{$set:{projectFolderId:destination,teamPlan:true}},options);
+  if (result.matchedCount !== taskIds.length) throw changed();
+  const removed = await links.deleteMany(selectedLinks,options);
+  if (removed.deletedCount !== taskIds.length) throw changed();
+  if (!await links.findOne(linkedFolder,options)) await folders.deleteOne(sourceFolder,options);
+  await invalidateProjectBoards(store,[project._id]);
+}
+
 export async function changeProjectFolder(store:Store, userId:string, projectId:string, folderId:string | undefined,
-  method:'POST' | 'PATCH' | 'DELETE', name:unknown) {
+  method:'POST' | 'PATCH' | 'DELETE', name:unknown, moveFrom?:unknown) {
   const options = {session:store.session};
   const projects = store.db.collection<ProjectWithFolders>('projects');
   const project = await projects.findOne({_id:projectId},options);
@@ -65,6 +110,7 @@ export async function changeProjectFolder(store:Store, userId:string, projectId:
   const scope = {_id:projectId,workspaceId:project.workspaceId};
   if (method === 'POST') {
     const folder = {id:randomUUID(),name:stringField(name,'ชื่อโฟลเดอร์',80,true)};
+    if (moveFrom !== undefined) await movePersonalLinks(store,userId,member.role,project,folder.id,moveFrom);
     await projects.updateOne(scope,{$push:{taskFolders:folder}},options);
     return folder;
   }
@@ -73,7 +119,8 @@ export async function changeProjectFolder(store:Store, userId:string, projectId:
     await projects.updateOne({...scope,'taskFolders.id':folderId},{$set:{'taskFolders.$.name':stringField(name,'ชื่อโฟลเดอร์',80,true)}},options);
   } else {
     await projects.updateOne(scope,{$pull:{taskFolders:{id:folderId}}},options);
-    await rows(store,'tasks').updateMany({workspaceId:project.workspaceId,projectId,projectFolderId:folderId},{$unset:{projectFolderId:1}},options);
+    await rows(store,'tasks').updateMany({workspaceId:project.workspaceId,projectId,projectFolderId:folderId},
+      {$set:{teamPlan:true},$unset:{projectFolderId:1}},options);
     await invalidateProjectBoards(store,[projectId]);
   }
   return {ok:true};

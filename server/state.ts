@@ -40,7 +40,7 @@ async function readCards(store:Store, userId:string, taskScope:Document, summary
     { $sort:workspaceOrder },
     { $project:{
       _id: 0, id: 1, taskKey: 1, workspaceId: 1, projectId: 1, parentId: 1, creatorId: 1, title: 1, advisorCreated:1,
-      ...(board && {projectFolderId:1}),
+      projectFolderId:1, teamPlan:1,
       description: 1, ...(!summary && {descriptionHtml: 1}), status: 1, blocked: 1, priority: 1, startDate: 1, dueDate: 1, version: 1,
       expiresAt: 1, deletedRoot: 1, deletedBatch: 1, workflow: 1, requiresTest: 1, imageUrl:imageUrlFor('tasks'),
       board: 1, boardOnly:1, boardPlacement: 1, boardPositionRevision: 1, dependencyIds:1, workAccessRootId:1, storyPoints:1,
@@ -299,7 +299,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   const folderEntries: [string,string][] = [];
   const projectFolderIds = new Set((projectsById.get(projectId)?.taskFolders ?? []).map((folder:{id:string})=>folder.id));
   const editableSharedProjects = new Set<string>();
-  for (const { deletedRoot, deletedBatch, expiresAt, folderId, projectFolderId, assigneeIds, creatorId, advisorCreated, dependencyIds,
+  for (const { deletedRoot, deletedBatch, expiresAt, folderId, projectFolderId, teamPlan, assigneeIds, creatorId, advisorCreated, dependencyIds,
     contributorIds, activityActorIds, checklistLinks, checklistProgress, ...row } of data) {
     const children = childStates.get(row.id);
     const linked = checklistLinks.filter(item=>children?.has(item.linkedTaskId));
@@ -363,6 +363,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     const visibleDependencies = dependencyIds?.filter(id=>!hidden.has(id));
     const memberTask = {
       ...item, creatorId, ...permissions, canEditAsAdvisor:!restricted && canEditAsAdvisor, canInvite:!deletedBatch && !user.demo && permissions.canInvite,
+      ...(!user.demo && workspaceType === 'group' && project && (teamPlan || projectFolderId) ? {teamPlan:true} : {}),
       ...(visibleDependencies?.length ? {dependencyIds:visibleDependencies} : {}), ...(pending?.length ? {waitingFor:pending} : {}),
       canChangeStatus: !approvalRestricted && (permissions.canManageStructure || canMoveProjectCards),
       ...(boardMoveBlockedByMembership ? {boardMoveBlockedByMembership:true} : {}),
@@ -401,6 +402,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     const activeIds = new Set(tasks.map(task => task.id));
     for (const folder of taskFolders) {
       for (const taskId of folder.links ?? []) if (activeIds.has(taskId)) folderEntries.push([taskId,folder.id]);
+      folder.linkedTaskCount = folder.links?.length ?? 0;
       delete folder.links;
     }
   }

@@ -34,6 +34,7 @@ export type SharedProject = Pick<Project, 'id' | 'name' | 'color' | 'imageUrl'> 
 export interface Task extends Plan {
   id: string; workspaceId: string; projectId: string | null; parentId: string | null;
   projectFolderId?: string;
+  teamPlan?: true;
   boardOnly?: true;
   creatorId?: string; taskKey?: string;
   title: string; description: string; descriptionHtml?: string | null; status: Status; blocked: boolean;
@@ -55,7 +56,7 @@ export interface Task extends Plan {
   hasUnfinishedSubtasks?: boolean;
 }
 export interface TrashedTask extends Task {expiresAt:string; deletedCount:number}
-export interface TaskFolder {id:string; name:string}
+export interface TaskFolder {id:string; name:string; linkedTaskCount?:number}
 export interface AppState {
   user: User; workspaces: Workspace[]; projects: Project[]; people: Person[]; tasks: Task[]; trash: TrashedTask[];
   taskFolders: TaskFolder[]; taskFolderIds: Record<string,string | undefined>;

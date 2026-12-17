@@ -1,6 +1,6 @@
 import { ApiError, api, apiForAccount, apiJson, assigneeChoices, avatar, canMoveAcrossBoardColumns, canMoveCardsOnBoard, contentSkeleton, createRequestId, creationDestination, esc, icon, loadingPopup, priorityLabel, projectColor, setLoadingNotice, statusLabel, updateAssigneeCount } from './ui';
 import { expectedAccountConflictCode } from '../shared/request-account';
-import { workspaceRoutePath } from '../shared/routes';
+import { taskLinkPath, workspaceRoutePath } from '../shared/routes';
 import { BoardMoveUnconfirmed, createBoardMove, sendBoardMove, type BoardMoveRequest } from './board-move';
 import { planFields, handlePlanFieldChange } from './plan-fields';
 import { bindImagePreviews, entityImageSrc, imageEditor, saveEntityImage, validateImageSelection, type ImageEntity } from './entity-image';
@@ -35,6 +35,7 @@ const wsLabel = { personal: 'ส่วนตัว', group: 'กลุ่ม', o
 const formLoadingLabels: Record<string, string> = {
   workspace: 'กำลังสร้างพื้นที่ทำงาน…', team: 'กำลังสร้างทีม…', project: 'กำลังสร้างโปรเจกต์…',
   'task-folder-create': 'กำลังสร้างโฟลเดอร์…', 'workspace-delete': 'กำลังลบพื้นที่ทำงาน…',
+  'task-plan-copy': 'กำลังคัดลอกแผน…',
   'project-delete': 'กำลังลบโปรเจกต์…', 'task-delete': 'กำลังย้ายงานเข้าถังขยะ…',
   'task-folder-delete': 'กำลังลบโฟลเดอร์…', 'task-board-column-delete': 'กำลังลบคอลัมน์…',
   'task-board-column-rename': 'กำลังเปลี่ยนชื่อคอลัมน์…',
@@ -602,7 +603,7 @@ function panel(type, returned?: BillingReturn, projectWorkspaceId?: string) {
 }
 export function showDialog(type, itemId?: string, returned?: BillingReturn, onTaskDeleted?:()=>void) {
   const columnAction = ['task-board-column-rename', 'task-board-column-delete', 'task-board-column-move'].includes(type);
-  if (!columnAction && !['account', 'settings', 'billing', 'feedback', 'workspaces', 'workspace', 'team', 'team-settings', 'project', 'project-choose-workspace', 'project-plan', 'project-delete', 'project-operation-recovery', 'join', 'filters', 'members', 'task-folder-create', 'task-folder-move', 'task-folder-manage', 'task-project-move', 'task-delete', 'task-board-card-move'].includes(type)) return;
+  if (!columnAction && !['account', 'settings', 'billing', 'feedback', 'workspaces', 'workspace', 'team', 'team-settings', 'project', 'project-choose-workspace', 'project-plan', 'project-delete', 'project-operation-recovery', 'join', 'filters', 'members', 'task-folder-create', 'task-folder-move', 'task-folder-manage', 'task-project-move', 'task-plan-copy', 'task-delete', 'task-board-card-move'].includes(type)) return;
   if (type === 'project-choose-workspace' && !context.state().workspaces.some(isProjectDestination)) return;
   if (type === 'project') {
     const ws: Workspace | undefined = context.workspace();
@@ -614,16 +615,15 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
     const project = findWorkspaceProject(context.ui.projectId);
     if (!project?.canManage) return;
   }
-  const task = ['task-folder-move', 'task-project-move', 'task-delete', 'task-board-card-move'].includes(type) ? context.state().tasks.find(item => item.id === itemId) : null;
+  const task:Task | undefined = ['task-folder-move', 'task-project-move', 'task-plan-copy', 'task-delete', 'task-board-card-move'].includes(type)
+    ? context.state().tasks.find(item => item.id === itemId) : undefined;
   const folderProject = context.ui.page === 'project' ? findWorkspaceProject(context.ui.projectId) : undefined;
-  const sharedFolders = folderProject?.canCreateTask ? folderProject.taskFolders : undefined;
-  const sharedFolder = type === 'task-folder-manage' ? sharedFolders?.find(item => item.id === itemId) : undefined;
-  const folder = type === 'task-folder-manage' ? sharedFolder ?? context.state().taskFolders?.find(item => item.id === itemId) : null;
-  const projectFoldersPath = folderProject && `/api/projects/${encodeURIComponent(folderProject.id)}/task-folders`;
-  const folderPath = sharedFolder ? projectFoldersPath : '/api/task-folders';
-  const projectFolderDestinations = task && task.projectId === folderProject?.id && !task.shared && (!task.workAccessRootId || task.canEdit)
-    && sharedFolders?.length ? sharedFolders : undefined;
-  const personalFolderId = task && (context.state().taskFolderIds?.[task.id] ?? '');
+  const sharedFolders = folderProject?.taskFolders;
+  if (type.startsWith('task-folder-') && folderProject && context.workspace()?.type === 'group'
+    && !context.state().user.demo && (!sharedFolders || !folderProject.canCreateTask)) return;
+  const folder = type === 'task-folder-manage' ? (sharedFolders ?? context.state().taskFolders)?.find(item => item.id === itemId) : null;
+  const folderPath = sharedFolders ? `/api/projects/${encodeURIComponent(folderProject.id)}/task-folders` : '/api/task-folders';
+  const currentFolderId = task && ((sharedFolders ? task.projectFolderId : context.state().taskFolderIds?.[task.id]) ?? '');
   const boardParent = columnAction || type === 'task-board-card-move' ? context.boardTask() : null;
   const boardColumnName = (columnId?: string) => boardParent && columnId ? taskBoardColumnTitle(boardParent.board ?? {},columnId) : null;
   const columnName = columnAction ? boardColumnName(itemId) : null;
@@ -632,8 +632,10 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
     const trigger = columnId ? document.querySelector<HTMLElement>(`[data-column-menu-trigger="${CSS.escape(columnId)}"]`) : null;
     (trigger ?? document.querySelector<HTMLElement>('[data-add-board-column]'))?.focus();
   }
-  if (type === 'task-folder-move' && !task) return;
-  if (type === 'task-project-move' && (!task || task.parentId || task.shared || task.canEdit === false || task.canManageStructure === false)) return;
+  if (type === 'task-folder-move' && (!task || sharedFolders && (!sharedFolders.length || task.projectId !== folderProject.id
+    || task.shared || task.workAccessRootId && !task.canEdit))) return;
+  if (type === 'task-project-move' && (!task || task.teamPlan || task.parentId || task.shared || task.canEdit === false || task.canManageStructure === false)) return;
+  if (type === 'task-plan-copy' && (!task?.teamPlan || task.shared || task.workAccessRootId)) return;
   if (type === 'task-delete' && (!task || !task.canDelete)) return;
   if (type === 'task-folder-manage' && !folder) return;
   const moveBoardCards = type === 'task-board-column-move' && boardParent?.canManageBoardCards;
@@ -989,15 +991,53 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
   } else if (columnName) {
     deleteReviewDialog('task-board-column-delete',boardParent.id,columnName,itemId);
   } else if (type === 'task-folder-create') {
-    const scope = sharedFolders ? `<label class="field">ประเภทโฟลเดอร์<select name="scope">
-      <option value="project">โฟลเดอร์โปรเจกต์ (ทีมเห็นร่วมกัน)</option><option value="personal">โฟลเดอร์ส่วนตัว (เห็นเฉพาะคุณ)</option>
+    const state = context.state();
+    const sources = sharedFolders && state.taskFolders?.length ? `<label class="field">โฟลเดอร์ต้นทาง<select name="moveFolderId">
+      <option value="">สร้างใหม่</option>${state.taskFolders.map(item =>
+        `<option value="${esc(item.id)}">ย้ายจากส่วนตัว · ${esc(item.name)}</option>`).join('')}
       </select></label>` : '';
-    content('สร้างโฟลเดอร์', `<form data-form="task-folder-create">${input('ชื่อโฟลเดอร์', 'name', 'required maxlength="80" autofocus')}${scope}${footer('สร้างโฟลเดอร์')}</form>`);
+    const title = sharedFolders ? 'สร้างโฟลเดอร์ทีม' : 'สร้างโฟลเดอร์ส่วนตัว';
+    content(title, `<form data-form="task-folder-create">
+      ${sources}${input(sharedFolders ? 'ชื่อโฟลเดอร์ที่ทีมเห็น' : 'ชื่อโฟลเดอร์', 'name', 'required maxlength="80" autofocus')}
+      <p class="form-help">${sharedFolders ? `ทุกคนในทีมที่เปิดโปรเจกต์ <strong>${esc(folderProject.name)}</strong> ได้จะเห็นโฟลเดอร์นี้ งานข้างในยังแสดงตามสิทธิ์เดิม` : 'เฉพาะคุณที่เห็นโฟลเดอร์นี้'}</p>
+      <div data-move-folder-tasks aria-live="polite"></div>${footer(title)}</form>`);
+    const select = el.querySelector<HTMLSelectElement>('[name="moveFolderId"]');
+    const form = el.querySelector<HTMLFormElement>('[data-form="task-folder-create"]');
+    function syncFolderMove() {
+      const source = state.taskFolders.find(item => item.id === select?.value);
+      const submit = form.querySelector<HTMLButtonElement>('[type="submit"]');
+      submit.textContent = source ? 'ย้ายเข้าโปรเจกต์' : title;
+      submit.disabled = Boolean(source?.linkedTaskCount && !form.querySelector('[name="taskId"]:checked'));
+    }
+    select?.addEventListener('change', () => {
+      const source = state.taskFolders.find(item => item.id === select.value);
+      const preview = el.querySelector<HTMLElement>('[data-move-folder-tasks]');
+      const name = el.querySelector<HTMLInputElement>('[name="name"]');
+      name.value = source?.name ?? '';
+      const eligible = source ? state.tasks.filter((item:Task) => item.projectId === folderProject.id
+        && item.workspaceId === folderProject.workspaceId && state.taskFolderIds[item.id] === source.id
+        && !item.projectFolderId && !item.shared && !item.boardOnly && (!item.workAccessRootId || item.canEdit)) : [];
+      preview.innerHTML = !source ? '' : eligible.length ? `<h3>เลือกงานที่จะย้ายเข้าโปรเจกต์ (${eligible.length})</h3>
+        <div class="folder-move-tasks">${eligible.map((item:Task) => `<label class="choice">
+          <input type="checkbox" name="taskId" value="${esc(item.id)}" checked>${esc([item.taskKey,item.title].filter(Boolean).join(' · '))}
+        </label>`).join('')}</div>
+        <p class="form-help">งานที่เหลือจะอยู่ในโฟลเดอร์ส่วนตัว ถ้าย้ายครบ โฟลเดอร์ส่วนตัวจะหายจากรายการของคุณ</p>`
+        : source.linkedTaskCount ? '<p>โฟลเดอร์นี้ไม่มีงานที่ย้ายเข้าโปรเจกต์นี้ได้</p>' : '<p>โฟลเดอร์ว่างจะย้ายเข้าโปรเจกต์นี้</p>';
+      syncFolderMove();
+    });
+    form.addEventListener('change', event => {
+      if ((event.target as HTMLInputElement).name === 'taskId') syncFolderMove();
+    });
   } else if (folder) {
-    content(sharedFolder ? 'จัดการโฟลเดอร์โปรเจกต์' : 'จัดการโฟลเดอร์ส่วนตัว', `<form data-form="task-folder-rename" data-id="${esc(folder.id)}">
+    content(sharedFolders ? 'จัดการโฟลเดอร์โปรเจกต์' : 'จัดการโฟลเดอร์ส่วนตัว', `<form data-form="task-folder-rename" data-id="${esc(folder.id)}">
       ${input('ชื่อโฟลเดอร์', 'name', `required maxlength="80" autofocus value="${esc(folder.name)}"`)}
       ${footer('บันทึกชื่อ')}</form>
       <div class="dialog-actions"><button type="button" class="text-btn danger" data-confirm-folder-delete>${icon('trash-2', 16)}ลบโฟลเดอร์</button></div>`);
+  } else if (type === 'task-plan-copy' && task) {
+    content('คัดลอกแผนไปพื้นที่ส่วนตัว', `<form data-form="task-plan-copy" data-id="${esc(task.id)}" data-request-id="${createRequestId()}">
+      <p><strong>${esc(task.title)}</strong></p>
+      <p class="form-help">สำเนาจะอยู่ในพื้นที่ส่วนตัวของคุณ พร้อมรายละเอียด เช็กลิสต์ และงานย่อยที่คัดลอกได้ สถานะเริ่มใหม่ แผนต้นฉบับจะอยู่ในโปรเจกต์ทีม</p>
+      ${footer('คัดลอกแผน')}</form>`);
   } else if (type === 'task-project-move' && task) {
     const ws:Workspace = context.state().workspaces.find((item:Workspace) => item.id === task.workspaceId);
     const source = context.state().projects.find((item:Project) => item.id === task.projectId)?.name;
@@ -1016,11 +1056,10 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
     deleteReviewDialog('task-delete',task.id,task.title);
   } else if (task) {
     const state = context.state();
-    const destinations = Object.fromEntries([['', 'ไม่มีโฟลเดอร์'], ...(state.taskFolders ?? []).map(folder => [folder.id, folder.name])]);
-    const projectSelect = projectFolderDestinations ? `<label class="field">โฟลเดอร์โปรเจกต์<select name="projectFolderId" autofocus>${options(
-      Object.fromEntries([['','ไม่มีโฟลเดอร์'], ...projectFolderDestinations.map(folder=>[folder.id,folder.name])]), task.projectFolderId ?? '')}</select></label>` : '';
+    const destinations = Object.fromEntries([['', 'ไม่มีโฟลเดอร์'], ...(sharedFolders ?? state.taskFolders ?? []).map(folder => [folder.id, folder.name])]);
     content('ย้ายงานเข้าโฟลเดอร์', `<p class="form-help">${esc(task.title)}</p><form data-form="task-folder-move" data-id="${esc(task.id)}">
-      ${projectSelect}<label class="field">โฟลเดอร์ส่วนตัว<select name="folderId"${projectSelect ? '' : ' autofocus'}>${options(destinations, personalFolderId)}</select></label>${footer('บันทึก')}
+      <label class="field">${sharedFolders ? 'โฟลเดอร์โปรเจกต์' : 'โฟลเดอร์ส่วนตัว'}<select name="folderId" autofocus>
+        ${options(destinations, currentFolderId)}</select></label>${footer('บันทึก')}
     </form>`);
   } else if (type === 'project-delete' && targetProject) {
     projectDelete(targetProject.id);
@@ -1301,25 +1340,39 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
           await saveProjectOperation(f,data);
           break;
         case 'task-folder-create': {
+          const movingFolder = Boolean(data.moveFolderId || f.dataset.movedFolder);
           if (!f.dataset.createdId) {
-            const path = data.scope === 'project' && sharedFolders ? projectFoldersPath : '/api/task-folders';
-            const result = await requestTaskChange<{ id: string }>(path, 'POST', {name:data.name});
+            const moveFrom = movingFolder ? {folderId:data.moveFolderId,taskIds:formData.getAll('taskId')} : undefined;
+            if (movingFolder) setLoadingNotice(el, 'กำลังย้ายโฟลเดอร์เข้าโปรเจกต์…');
+            const result = await requestTaskChange<{ id: string }>(folderPath, 'POST', {name:data.name,moveFrom});
             f.dataset.createdId = result.id;
+            if (movingFolder) f.dataset.movedFolder = '1';
+            f.querySelectorAll('input,select').forEach((field:HTMLInputElement | HTMLSelectElement) => { field.disabled = true; });
           }
-          await context.refresh();
+          setLoadingNotice(el, 'กำลังโหลดรายการล่าสุด…');
+          try { await context.refresh(); }
+          catch {
+            button.textContent = 'โหลดรายการอีกครั้ง';
+            throw new Error(movingFolder ? 'ย้ายโฟลเดอร์แล้ว แต่โหลดรายการล่าสุดไม่ได้ กรุณาลองอีกครั้ง' : 'สร้างโฟลเดอร์แล้ว แต่โหลดรายการล่าสุดไม่ได้ กรุณาลองอีกครั้ง');
+          }
           if (el.open) { el.close(); context.selectTaskFolder(f.dataset.createdId); }
-          context.notify('สร้างโฟลเดอร์แล้ว');
+          context.notify(movingFolder ? 'ย้ายโฟลเดอร์เข้าโปรเจกต์แล้ว' : sharedFolders ? 'สร้างโฟลเดอร์ทีมแล้ว' : 'สร้างโฟลเดอร์ส่วนตัวแล้ว');
+          break;
+        }
+        case 'task-plan-copy': {
+          const {id} = await requestTaskChange<{id:string}>(`/api/tasks/${encodeURIComponent(f.dataset.id)}/copy-plan`, 'POST', {requestId:f.dataset.requestId});
+          if (el.open && sameAccount()) {
+            content('คัดลอกแผนแล้ว', `<p>สำเนาอยู่ในพื้นที่ส่วนตัวของคุณ</p>
+              <div class="dialog-actions"><button type="button" class="secondary" data-close>ปิด</button>
+              <a class="primary" href="${esc(taskLinkPath(id))}">เปิดสำเนา</a></div>`);
+            el.querySelector<HTMLAnchorElement>('a')?.focus();
+          }
           break;
         }
         case 'task-folder-move': {
           if (!f.dataset.folderSaved) {
-            const change:Record<string,unknown> = {};
-            if (data.folderId !== personalFolderId) change.folderId = data.folderId || null;
-            if (projectFolderDestinations && data.projectFolderId !== (task.projectFolderId ?? '')) {
-              change.projectId = folderProject.id;
-              change.projectFolderId = data.projectFolderId || null;
-            }
-            if (!Object.keys(change).length) { el.close(); break; }
+            if (data.folderId === currentFolderId) { el.close(); break; }
+            const change = sharedFolders ? {projectId:folderProject.id,projectFolderId:data.folderId || null} : {folderId:data.folderId || null};
             await requestTaskChange('/api/tasks/' + encodeURIComponent(f.dataset.id) + '/folder','PATCH',change);
             f.dataset.folderSaved = '1';
             f.querySelectorAll('select').forEach(select=>{ select.disabled = true; });

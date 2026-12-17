@@ -383,7 +383,7 @@ export async function deleteProject(s:Store, actorId:string, id:string, confirma
   if (affected.length) {
     const ids = affected.map(task => task._id);
     await removeInvitedTaskAssignees(s,project.workspaceId,ids);
-    await tasks.updateMany({_id:{$in:ids}},{$set:{projectId:null},$unset:{projectFolderId:1},$inc:{version:1}},opt(s));
+    await tasks.updateMany({_id:{$in:ids}},{$set:{projectId:null},$unset:{projectFolderId:1,teamPlan:1},$inc:{version:1}},opt(s));
     await rows(s,'history').insertMany(
       ids.map(taskId => eventDocument(taskId,actorId,`นำออกจากโปรเจกต์ “${project.name}” ที่ถูกลบ`)),
       opt(s),
@@ -693,6 +693,8 @@ function requireRootTaskProjectMove(task:AuthorizedTask,expectedWorkspaceId:unkn
   }
 }
 
+const teamPlanMoveError = () => new ApiError(409,'แผนในโฟลเดอร์ทีมต้องอยู่ในโปรเจกต์เดิม ใช้คัดลอกแผนเพื่อสร้างสำเนา');
+
 function canMoveTaskToProject(task:AuthorizedTask,actorId:string,project:Parameters<typeof projectManagementAccess>[0]) {
   return !task.team || ['owner','manager'].includes(task.role) || projectManagementAccess(project,actorId,task.role).canManage;
 }
@@ -706,6 +708,7 @@ function requireTaskMoveDestination(task:AuthorizedTask,actorId:string,project:A
 export async function reviewTaskProjectMove(s:Store,actorId:string,id:string,expectedWorkspaceId?:unknown):Promise<TaskProjectMoveReview> {
   const task = await getTask(s,actorId,id,false,'edit');
   requireRootTaskProjectMove(task,expectedWorkspaceId);
+  if (task.teamPlan || task.projectFolderId) throw teamPlanMoveError();
   const projects = await rows(s,'projects').find({workspaceId:task.workspaceId},{...opt(s),projection:{
     name:1,creatorId:1,memberIds:1,managerIds:1,
   }}).sort({seq:1,_id:1}).toArray();
@@ -807,6 +810,9 @@ function requireAdvisorFields(input:Input, edit = false) {
 
 export async function organizeTaskFolder(s:Store, actorId:string, id:string, input:Input) {
   const task = await getTask(s,actorId,id);
+  if (Object.hasOwn(input,'folderId') && input.folderId !== null && (task.teamPlan || task.projectFolderId || input.projectFolderId)) {
+    throw teamPlanMoveError();
+  }
   await rows(s,'workspaces').updateOne({_id:task.workspaceId},{$inc:{mutationVersion:1}},opt(s));
   const result:{folderId?:string | null; projectFolderId?:string | null} = {};
   if (Object.hasOwn(input,'projectFolderId')) {
@@ -815,7 +821,8 @@ export async function organizeTaskFolder(s:Store, actorId:string, id:string, inp
     if (!canWorkInProject(project,actorId,task.role)) throw noAccess();
     const projectFolderId = checkProjectFolder(project,input.projectFolderId);
     if ((task.projectFolderId ?? null) !== projectFolderId) {
-      await rows(s,'tasks').updateOne({_id:id},projectFolderId ? {$set:{projectFolderId}} : {$unset:{projectFolderId:1}},opt(s));
+      await rows(s,'tasks').updateOne({_id:id},projectFolderId
+        ? {$set:{projectFolderId,teamPlan:true}} : {$set:{teamPlan:true},$unset:{projectFolderId:1}},opt(s));
       await invalidateProjectBoards(s,[task.projectId]);
     }
     result.projectFolderId = projectFolderId;
@@ -887,7 +894,7 @@ export async function createTask(s:Store, actorId:string, input:Input,
   const [taskKey] = await allocateTaskKeys(s,project && {id:project.id,name:project.name},1);
   await rows(s,'tasks').insertOne({_id:id,id,taskKey,seq:seq(),workspaceId,projectId,parentId:parent?.id ?? null,creatorId:actorId,...fields,
     ...options.creation,
-    ...(projectFolderId ? {projectFolderId} : {}),
+    ...(projectFolderId ? {projectFolderId,teamPlan:true} : {}),
     ...(boardOnly ? {boardOnly:true} : {}),
     manualStatus:fields.status,workflow:plan.workflow,requiresTest:Number(plan.requiresTest),version:1,
     deletedBatch:null,deletedRoot:null,deletedAt:null,expiresAt:null,
@@ -1021,12 +1028,18 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
   if (fields.status !== task.status) await requireCompletedSubtasks(s,[id],fields.status);
   const plan = await planChange(s,actorId,task,input);
   const decision = fromMainBoard ? null : await transitionDecision(s,task,plan ?? resolvePlan({},task),fields.status,input);
+  let movedDescendants:string[] = [];
   if (!task.shared && 'projectId' in input) {
     const project = await checkedProject(s,task.workspaceId,input.projectId);
     fields.projectId = project?.id ?? null;
     if (task.parentId && task.projectId !== fields.projectId) throw new ApiError(400,'โปรเจกต์ของงานย่อยอิงตามงานแม่');
     if ((task.projectId ?? null) !== fields.projectId) {
       requireTaskStructure(task);
+      if (task.teamPlan || task.projectFolderId) throw teamPlanMoveError();
+      movedDescendants = await descendantIds(s,task.workspaceId,id);
+      if (movedDescendants.length && await rows(s,'tasks').findOne({
+        _id:{$in:movedDescendants},workspaceId:task.workspaceId,$or:[{teamPlan:true},{projectFolderId:{$type:'string'}}],
+      },{...opt(s),projection:{_id:1}})) throw teamPlanMoveError();
       requireTaskMoveDestination(task,actorId,project);
       if (fields.status) await requireProjectPredecessors(s,{id:task.id,projectId:fields.projectId,
         workspaceId:task.workspaceId,parentId:task.parentId,status:task.status,shared:task.shared,actorId},fields.status);
@@ -1087,7 +1100,7 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
     } else {
       if (key === 'projectId') {
         const project = await checkedProject(s,task.workspaceId,value);
-        const descendants = await descendantIds(s,task.workspaceId,id);
+        const descendants = movedDescendants;
         const scopeIds = [id,...descendants];
         await removeInvitedTaskAssignees(s,task.workspaceId,scopeIds);
         await closeCollaborationGrants(s,{workspaceId:task.workspaceId,scopeType:'task',scopeIds},actorId);

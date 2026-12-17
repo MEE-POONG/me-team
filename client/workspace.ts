@@ -507,16 +507,18 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     return `<label class="global-search${inList ? ' task-list-search' : ''}">${icon('search', 16)}<input id="global-search" value="${esc(ui.query)}" placeholder="ค้นหางาน..." aria-label="${ui.page === 'project' ? 'ค้นหางานในโปรเจกต์' : 'ค้นหางาน'}"><kbd>Ctrl K</kbd></label>`;
   }
   function taskFolderBar() {
-    const buttons = (folders:Project['taskFolders'], shared = false) => (folders ?? []).map(folder => {
+    const shared = projectTaskFolders();
+    const canManage = !shared || project()?.canCreateTask;
+    const buttons = (shared ?? state.taskFolders ?? []).map(folder => {
       const label = `${shared ? 'โฟลเดอร์โปรเจกต์' : 'โฟลเดอร์ส่วนตัว'} · ${folder.name}`;
       const selected = activeTaskFolder === folder.id;
       return `<button type="button" class="secondary" data-task-folder="${esc(folder.id)}" aria-pressed="${selected}" aria-label="${esc(label)}" title="${esc(label)}">${icon(shared ? 'users' : selected ? 'folder-open' : 'folder', 15)}<span>${esc(folder.name)}</span></button>`;
     }).join('');
     return `<div class="task-folder-bar" role="group" aria-label="โฟลเดอร์งาน">
     <button type="button" class="secondary" data-task-folder="" aria-pressed="${activeTaskFolder === null}">${icon('layout-grid', 15)}ทุกโฟลเดอร์</button>
-    ${buttons(projectTaskFolders(), true)}${buttons(state.taskFolders)}
-    ${activeTaskFolder && (!activeProjectFolder() || project()?.canCreateTask) ? `<button type="button" class="secondary" data-action="task-folder-manage">${icon('settings', 15)}จัดการโฟลเดอร์</button>` : ''}
-    ${ui.page === 'mine' ? '' : `<button type="button" class="secondary task-folder-new" data-action="task-folder-create">${icon('folder-plus', 16)}สร้างโฟลเดอร์</button>`}
+    ${buttons}
+    ${activeTaskFolder && canManage ? `<button type="button" class="secondary" data-action="task-folder-manage">${icon('settings', 15)}จัดการโฟลเดอร์</button>` : ''}
+    ${ui.page === 'mine' || !canManage ? '' : `<button type="button" class="secondary task-folder-new" data-action="task-folder-create">${icon('folder-plus', 16)}สร้างโฟลเดอร์${shared ? 'ทีม' : ''}</button>`}
   </div>`;
   }
   function scopeTasks() {
@@ -811,12 +813,12 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     const viewTasks = mine && ui.metric ? leafTasks(scoped) : scoped;
     const showProject = ui.page === 'tasks';
     const matchesSelectedMetric = mine ? matchesMetric : matchesOverviewMetric;
-    const filterProjectFolder = activeProjectFolder();
+    const teamFolders = projectTaskFolders();
     const tasks = viewTasks.filter(t => {
       if (ui.status && t.status !== ui.status || ui.priority && t.priority !== ui.priority || ui.metric && !matchesSelectedMetric(t, ui.metric)) return false;
       if (listScope === 'own' && t.creatorId !== state.user.id) return false;
       if (listScope === 'involved' && (t.creatorId === state.user.id || !t.assigneeIds.includes(state.user.id))) return false;
-      if (activeTaskFolder && (filterProjectFolder ? t.projectFolderId : state.taskFolderIds?.[t.id]) !== activeTaskFolder) return false;
+      if (activeTaskFolder && (teamFolders ? t.projectFolderId : state.taskFolderIds?.[t.id]) !== activeTaskFolder) return false;
       if (!q) return true;
       const projectName = ui.page === 'project' ? undefined : state.projects.find(p => p.id === t.projectId)?.name;
       return [t.taskKey, t.title, t.description, projectName, ...[...t.assigneeIds, ...(t.guestAssigneeIds ?? [])].map(id => state.people.find(p => p.id === id)?.name)].some(s => s?.toLocaleLowerCase('th').includes(q));
@@ -832,10 +834,13 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
         if (selected?.shared || inProject && selected?.parentId) openTask(taskContext, id);
         else openTaskBoard(id);
       },
-      onMoveToFolder: id => showDialog('task-folder-move', id),
+      onMoveToFolder: !teamFolders || project()?.canCreateTask && teamFolders.length
+        ? id => showDialog('task-folder-move', id) : undefined,
       onMoveToProject: id => showDialog('task-project-move', id),
+      onCopyTeamPlan: id => showDialog('task-plan-copy', id),
       onDeleteTask: id => showDialog('task-delete', id),
-      folderNames: new Map([...(state.taskFolders ?? []), ...(projectTaskFolders() ?? [])].map(folder => [folder.id, folder.name])), taskFolderIds: state.taskFolderIds,
+      folderNames: new Map((teamFolders ?? state.taskFolders ?? []).map(folder => [folder.id, folder.name])),
+      taskFolderIds: teamFolders ? undefined : state.taskFolderIds,
       saveDestination: workspace().name, onMoveMainCard: moveMainCard, onCreate: createTask,
       onQuickCreate: quickCreateTask, quickCreateDraft, onQuickCreateDraft: storeQuickCreateDraft
     });
@@ -1904,7 +1909,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
       }
     }
     state = next;
-    if (activeTaskFolder && !activeProjectFolder() && !next.taskFolders?.some(folder => folder.id === activeTaskFolder)) activeTaskFolder = null;
+    if (activeTaskFolder && !(projectTaskFolders() ?? next.taskFolders)?.some(folder => folder.id === activeTaskFolder)) activeTaskFolder = null;
     if (!ui.workspaceId && ui.page === 'project' && ui.projectId) {
       const matchedProject = next.projects.find(p => p.id === ui.projectId);
       if (matchedProject && next.workspaces.some(w => w.id === matchedProject.workspaceId)) {

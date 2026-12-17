@@ -11,6 +11,7 @@ import { applyTrackedBoardMove, readBoardMoveReceipt } from './board-move-receip
 import { createWorkspace, editTeam, createProject, projectCreationQuota, editProject, editProjectAssignees, reviewProjectWithdrawal, editProjectMember, editTask, editTaskBoard, readBoardColumnTitle, reviewBoardColumnDeletion, editChecklist, readChecklistSubmission, deleteTask, reviewTaskDeletion, restoreTask, addComment, readCommentSubmission, taskDetails, undoField, organizeTaskFolder, deleteProject, reviewProjectDeletion, moveTaskCard, editWorkContribution, reviewTaskProjectMove, moveRootTaskProject } from './tasks.ts';
 import { readQuickTaskCreationReceipt, submitTaskCreation, taskCreationInput } from './task-creation.ts';
 import { changeProjectFolder, createTaskFolder, deleteTaskFolder, renameTaskFolder } from './task-folders.ts';
+import { copyTeamPlan } from './task-plan-copy.ts';
 import { moveProject } from './project-move.ts';
 import { readProjectOperationReceipt } from './project-operation-receipts.ts';
 import { ApiError, choice, stringField } from './tasks.ts';
@@ -239,7 +240,10 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
   const projectFolder = /^\/api\/projects\/([\w-]+)\/task-folders(?:\/([\w-]+))?$/.exec(path);
   if (projectFolder && (method === 'POST' && !projectFolder[2] || (method === 'PATCH' || method === 'DELETE') && projectFolder[2])) {
     if (user.demo) throw noAccess();
-    return changeProjectFolder(store,user.id,projectFolder[1],projectFolder[2],method,body.name);
+    if (method === 'POST' && Object.keys(body).some(key=>key !== 'name' && key !== 'moveFrom')) {
+      throw new ApiError(400,'กรุณาโหลดหน้าโปรเจกต์ล่าสุดก่อนสร้างหรือย้ายโฟลเดอร์');
+    }
+    return changeProjectFolder(store,user.id,projectFolder[1],projectFolder[2],method,body.name,body.moveFrom);
   }
   const folder = /^\/api\/task-folders\/([\w-]+)$/.exec(path);
   if (folder && method === 'PATCH') {
@@ -292,7 +296,7 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
   const poker = planningPokerPath.exec(path);
   if (poker && method === 'GET') return readPlanningPoker(store, user.id, poker[1]);
   if (poker && method === 'POST') return changePlanningPoker(store, user.id, poker[1], body);
-  const task = /^\/api\/tasks\/([\w-]+)(?:\/(comments|restore|undo|board|board-status|board-move|folder|checklist|advisor-details|parent|work-access|contributors))?$/.exec(path);
+  const task = /^\/api\/tasks\/([\w-]+)(?:\/(comments|restore|undo|board|board-status|board-move|folder|copy-plan|checklist|advisor-details|parent|work-access|contributors))?$/.exec(path);
   if (task) {
     const [, id, action] = task;
     if (method === 'GET' && !action) return taskDetails(store,user.id,id,url.searchParams.get('includeDraftContext') === '1');
@@ -304,6 +308,10 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
       return {id:posted.id};
     }
     if (method === 'POST' && action === 'restore') { await restoreTask(store, user.id, id, body.version); return { ok: true }; }
+    if (method === 'POST' && action === 'copy-plan') {
+      if (user.demo) throw noAccess();
+      return copyTeamPlan(store,user.id,id,body.requestId);
+    }
     if (method === 'POST' && action === 'undo') { await undoField(store, user.id, id, body); return { ok: true }; }
     if (method === 'GET' && action === 'board-move') return readBoardMoveReceipt(store,user.id,id,url.searchParams.get('moveId'));
     if (method === 'GET' && action === 'board') {

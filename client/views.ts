@@ -40,6 +40,7 @@ export interface ViewContext {
   onMoveBoardColumnCards?: (columnId: string) => void;
   onMoveToFolder?: (id: string) => void;
   onMoveToProject?: (id: string) => void;
+  onCopyTeamPlan?: (id: string) => void;
   onDeleteTask?: (id: string) => void;
   folderNames?: Map<string,string>;
   taskFolderIds?: Record<string,string | undefined>;
@@ -209,11 +210,16 @@ function listRow(task: Task, env: ViewEnv) {
 }
 function taskActions(task: Task, env: ViewEnv) {
   const buttons = [copyTaskLinkButton(task.id)];
-  if (env.onMoveToProject && !task.parentId && !task.shared && task.canEdit !== false && task.canManageStructure !== false) {
+  if (env.onCopyTeamPlan && task.teamPlan && !task.shared && !task.workAccessRootId) {
+    const label = esc('คัดลอกแผนไปพื้นที่ส่วนตัว · '+task.title);
+    buttons.push(`<button type="button" class="mt-icon-button mt-folder-action" data-action="copy-team-plan" data-id="${esc(task.id)}" aria-label="${label}" title="${label}">${icon('copy',15)}</button>`);
+  }
+  if (env.onMoveToProject && !task.teamPlan && !task.parentId && !task.shared && task.canEdit !== false && task.canManageStructure !== false) {
     const label = esc('ย้ายงานเข้าโปรเจกต์ · '+task.title);
     buttons.push(`<button type="button" class="mt-icon-button mt-folder-action" data-action="move-to-project" data-id="${esc(task.id)}" aria-label="${label}" title="${label}">${icon('layers',15)}</button>`);
   }
-  if (env.onMoveToFolder) {
+  const teamFolders = env.projects.get(task.projectId)?.taskFolders;
+  if (env.onMoveToFolder && (teamFolders ? !task.workAccessRootId || task.canEdit : !task.teamPlan)) {
     const label = esc('ย้ายงานเข้าโฟลเดอร์ · '+task.title);
     buttons.push(`<button type="button" class="mt-icon-button mt-folder-action" data-action="move-to-folder" data-id="${esc(task.id)}" aria-label="${label}" title="${label}">${icon('folder',15)}</button>`);
   }
@@ -593,6 +599,7 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
       case 'copy-task-link': void copyTaskLink(id, ctx.notify); return;
       case 'move-to-folder': ctx.onMoveToFolder?.(id); return;
       case 'move-to-project': ctx.onMoveToProject?.(id); return;
+      case 'copy-team-plan': ctx.onCopyTeamPlan?.(id); return;
       case 'delete-task': ctx.onDeleteTask?.(id); return;
       case 'rename-board-column': ctx.onRenameBoardColumn?.(id); return;
       case 'delete-board-column': ctx.onDeleteBoardColumn?.(id); return;
