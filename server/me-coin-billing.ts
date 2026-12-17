@@ -19,7 +19,7 @@ const payment = z.object({
   reconciliation: z.object({
     observedAt: z.iso.datetime({ precision: 3 }),
     paymentIntentId: z.string().regex(/^pi_[a-zA-Z0-9]{1,200}$/),
-    chargeId: z.string().regex(/^ch_[a-zA-Z0-9]{1,200}$/),
+    chargeId: z.string().regex(/^(?:ch|py)_[a-zA-Z0-9]{1,200}$/),
     paymentMethod: z.string().regex(/^[a-z0-9_]{1,40}$/).nullable(),
     processingFeeSatang: satang.nullable(),
     balanceTransactionId: z.string().regex(/^txn_[a-zA-Z0-9]{1,200}$/).nullable(),

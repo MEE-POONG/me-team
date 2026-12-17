@@ -123,8 +123,9 @@ test('MeCoin Test Mode checks service identity and opens billing rights only for
   let observed = Date.now();
   function evidence(payment: PartnerPayment, changes: Partial<PartnerProof> = {}) {
     const suffix = payment.reference.split('_').at(-1);
+    const chargePrefix = changes.paymentMethod === 'card' ? 'ch_' : 'py_';
     payment.reconciliation = {
-      observedAt: new Date(++observed).toISOString(), paymentIntentId: 'pi_test' + suffix, chargeId: 'ch_test' + suffix,
+      observedAt: new Date(++observed).toISOString(), paymentIntentId: 'pi_test' + suffix, chargeId: chargePrefix + 'test' + suffix,
       paymentMethod: 'promptpay', processingFeeSatang: '88', balanceTransactionId: 'txn_test' + suffix,
       confirmedRefundedSatang: '0', refundPending: false, refundFailed: false, disputeStatus: null,
       ...changes,
@@ -177,6 +178,7 @@ test('MeCoin Test Mode checks service identity and opens billing rights only for
   evidence(renewal, { confirmedRefundedSatang: '2000' });
   await event(renewal, 'payment.partially_refunded', 'partial_refund');
   assert.equal((await billingOrder(renewal))?.billingReviewReason, 'partial_refund');
+  assert.match((await billingOrder(renewal))?.stripeChargeId, /^py_/);
   assert.equal((await billingOrder(renewal))?.processingFeeSatang, 88);
   const priorEvidence = { ...renewal.reconciliation! };
   evidence(renewal, { confirmedRefundedSatang: '2000', refundPending: true });
