@@ -175,7 +175,7 @@ export async function requireJoinedProjectSlot(store:Store, userId:string, proje
       await hasCollaborationProjectGrant(store,userId,project.workspaceId,project._id,Boolean(membership))) return;
   const {joinedLimit} = billingPlans[accountBillingPlan(account,now).plan];
   if (joinedLimit !== null && await joinedProjects(store,userId,now,joinedLimit) >= joinedLimit) {
-    throw new ApiError(409,`บัญชีฟรีเข้าร่วมโปรเจกต์ของผู้อื่นได้สูงสุด ${joinedLimit} โปรเจกต์`);
+    throw new ApiError(409,`บัญชีฟรีใช้โควตาเข้าร่วมส่วนตัวได้สูงสุด ${joinedLimit} โปรเจกต์`);
   }
   // A fresh join after all previous grants ended uses the current plan.
   await projects.updateOne({...projectKey,teamJoinQuotaExemptUserIds:userId},

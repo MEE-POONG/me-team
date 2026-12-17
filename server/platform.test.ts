@@ -2786,7 +2786,7 @@ test('free creation and membership have separate account-wide limits, including 
   assert.equal(simultaneousJoins.filter(result => result.status === 'fulfilled').length,1);
   const refusedJoin = simultaneousJoins.find(result => result.status === 'rejected');
   assert.equal(refusedJoin?.reason.actual,409);
-  assert.match(refusedJoin?.reason.message,/เข้าร่วมโปรเจกต์ของผู้อื่นได้สูงสุด 3 โปรเจกต์/);
+  assert.match(refusedJoin?.reason.message,/บัญชีฟรีใช้โควตาเข้าร่วมส่วนตัวได้สูงสุด 3 โปรเจกต์/);
   const enrolled = (await free.state()).projects.filter(project => sharedIds.includes(project.id));
   assert.equal(enrolled.filter(project => project.memberIds.includes(freeId)).length,3);
   const blockedProject = enrolled.find(project => !project.memberIds.includes(freeId)).id;
@@ -2905,9 +2905,9 @@ test('team-backed project joins preserve personal slots after expiry and use cur
   const yearly = await createTeam('ทีมรายปี');
   const lifetime = await createTeam('ทีมตลอดชีพ');
   const paidUntil = new Date(Date.now()+86400000).toISOString();
+  const expired = new Date(Date.now()-1000).toISOString();
   const workspaces = rows(owner.store,'workspaces');
   await rows(owner.store,'users').updateOne({_id:ownerId},{$set:{individualPaidUntil:paidUntil}});
-  await workspaces.updateOne({_id:yearly},{$set:{paidUntil}});
   await workspaces.updateOne({_id:lifetime},{$set:{teamProLifetime:true}});
 
   const createProject = async (workspaceId:string,name:string) =>
@@ -2920,6 +2920,16 @@ test('team-backed project joins preserve personal slots after expiry and use cur
   const accept = (id:string,expected = 200) => member.call('PATCH',`collaboration/invitations/${id}`,{action:'accept'},expected);
   const removeMember = (id:string) => owner.call('PATCH',`projects/${id}/members`,{action:'remove',userId:memberId});
   const personalJoins = async () => (await member.call('GET','billing')).joinedProjects;
+  const historicalProject = await createProject(yearly,'เข้าร่วมก่อนเปิดใช้สิทธิ์ทีม');
+  await accept(await inviteMember(historicalProject));
+  assert.equal(await personalJoins(),1);
+  await workspaces.updateOne({_id:yearly},{$set:{paidUntil}});
+  assert.equal(await personalJoins(),0);
+  await workspaces.updateOne({_id:yearly},{$set:{paidUntil:expired}});
+  assert.equal(await personalJoins(),1);
+  await removeMember(historicalProject);
+  await workspaces.updateOne({_id:yearly},{$set:{paidUntil}});
+
   const [first,second,third] = [
     await createProject(standard,'โควตาส่วนตัว 1'),
     await createProject(standard,'โควตาส่วนตัว 2'),
@@ -2941,7 +2951,7 @@ test('team-backed project joins preserve personal slots after expiry and use cur
   await accept(yearlyInvite);
   assert.equal(await personalJoins(),3);
 
-  await workspaces.updateOne({_id:yearly},{$set:{paidUntil:new Date(Date.now()-1000).toISOString()}});
+  await workspaces.updateOne({_id:yearly},{$set:{paidUntil:expired}});
   assert.equal(await personalJoins(),3);
   assert.ok((await member.state()).projects.find(project=>project.id === yearlyProject).memberIds.includes(memberId));
   await member.call('GET',`tasks/${helperTask}`);

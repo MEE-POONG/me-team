@@ -38,7 +38,7 @@ export const billingMarkup = `<div data-billing-panel>
     <section class="billing-plan">
       <h3>${team.label} · ${currency.format(team.priceBaht)} / ปี</h3>
       <p class="form-help">${creationLimitText('team')}</p>
-      <p class="form-help">สมาชิกเข้าร่วมโปรเจกต์ของพื้นที่นี้ได้ด้วยสิทธิ์ทีม</p>
+      <p class="form-help">สมาชิกใช้สิทธิ์ทีมในการเข้าร่วมโปรเจกต์ของพื้นที่ แพ็กเกจหมดอายุแล้ว สิทธิ์ทีมที่ใช้เข้าร่วมไปแล้วยังได้รับการยกเว้นโควตาส่วนตัว</p>
       <label class="field billing-team-picker" data-billing-team-picker hidden>พื้นที่ทีม
         <select data-billing-team><option value="">เลือกทีม</option></select>
       </label>
