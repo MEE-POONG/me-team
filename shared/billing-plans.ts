@@ -27,7 +27,7 @@ export function creationLimitText(plan: BillingPlan) {
 
 export function joinedLimitText(plan: AccountBillingPlan) {
   const { joinedLimit } = billingPlans[plan];
-  return `เข้าร่วมโปรเจกต์ของผู้อื่นได้${joinedLimit === null ? 'ไม่จำกัด' : ` ${joinedLimit} โปรเจกต์`}`;
+  return joinedLimit === null ? 'เข้าร่วมโปรเจกต์ของผู้อื่นได้ไม่จำกัด' : `โควตาเข้าร่วมส่วนตัว ${joinedLimit} โปรเจกต์`;
 }
 
 export type BillingStatus = {

@@ -502,7 +502,7 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
   await closeCollaborationGrants(s,{workspaceId:project.workspaceId,projectId,recipientId:userId},actorId);
   await projects.updateOne({_id:projectId},{$set:{memberIds:memberIds.filter(id=>id!==userId),
     ...(wasManager ? {managerIds:managerIds.filter(id=>id!==userId)} : {}),
-  },$pull:{assigneeIds:userId}},opt(s));
+  },$pull:{assigneeIds:userId,teamJoinQuotaExemptUserIds:userId}},opt(s));
   const tasks = rows(s,'tasks');
   const projectTasks = await tasks.find({workspaceId:project.workspaceId,projectId},{...opt(s),projection:{_id:1}}).toArray();
   const assignments = rows(s,'assignments');

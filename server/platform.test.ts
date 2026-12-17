@@ -2890,6 +2890,95 @@ test('team members can create projects with their own quota and lose access when
   await member.call('POST','projects',{workspaceId:company,name:'ไม่มีสิทธิ์สร้างในองค์กร'},403);
 });
 
+test('team-backed project joins preserve personal slots after expiry and use current coverage when joining again', async t => {
+  const client = await fixture(t);
+  const owner = client(), member = client();
+  const {id:ownerId} = await owner.register('team-join-quota-owner@example.test');
+  const {id:memberId} = await member.register('team-join-quota-member@example.test');
+  const createTeam = async (name:string) => {
+    const {id} = await owner.call('POST','workspaces',{name,type:'group'},201);
+    const {token} = await owner.call('POST',`workspaces/${id}/invites`,{});
+    await member.call('POST','join',{token});
+    return id;
+  };
+  const standard = await createTeam('ทีมฟรี');
+  const yearly = await createTeam('ทีมรายปี');
+  const lifetime = await createTeam('ทีมตลอดชีพ');
+  const paidUntil = new Date(Date.now()+86400000).toISOString();
+  const workspaces = rows(owner.store,'workspaces');
+  await rows(owner.store,'users').updateOne({_id:ownerId},{$set:{individualPaidUntil:paidUntil}});
+  await workspaces.updateOne({_id:yearly},{$set:{paidUntil}});
+  await workspaces.updateOne({_id:lifetime},{$set:{teamProLifetime:true}});
+
+  const createProject = async (workspaceId:string,name:string) =>
+    (await owner.call('POST','projects',{workspaceId,name},201)).id;
+  const inviteMember = async (id:string) =>
+    (await owner.call('PATCH',`projects/${id}/members`,{action:'add',userId:memberId})).id;
+  const inviteHelper = async (id:string) => (await owner.call('POST','collaboration/invitations',{
+    scopeType:'project',scopeId:id,role:'helper',recipientId:memberId,
+  })).id;
+  const accept = (id:string,expected = 200) => member.call('PATCH',`collaboration/invitations/${id}`,{action:'accept'},expected);
+  const removeMember = (id:string) => owner.call('PATCH',`projects/${id}/members`,{action:'remove',userId:memberId});
+  const personalJoins = async () => (await member.call('GET','billing')).joinedProjects;
+  const [first,second,third] = [
+    await createProject(standard,'โควตาส่วนตัว 1'),
+    await createProject(standard,'โควตาส่วนตัว 2'),
+    await createProject(standard,'โควตาส่วนตัว 3'),
+  ];
+  for (const id of [first,second,third]) await accept(await inviteMember(id));
+  assert.equal(await personalJoins(),3);
+
+  const yearlyProject = await createProject(yearly,'สมาชิกทีมรายปี');
+  const helperProject = await createProject(yearly,'ผู้ช่วยทีมรายปี');
+  const laterProject = await createProject(yearly,'คำเชิญก่อนหมดอายุ');
+  const lifetimeProject = await createProject(lifetime,'สมาชิกทีมตลอดชีพ');
+  const {id:helperTask} = await owner.call('POST','tasks',{workspaceId:yearly,projectId:helperProject,title:'งานของผู้ช่วย'},201);
+  const yearlyInvite = await inviteMember(yearlyProject);
+  const helperInvite = await inviteHelper(helperProject);
+  const lifetimeInvite = await inviteMember(lifetimeProject);
+  const laterInvite = await inviteMember(laterProject);
+  await Promise.all([accept(yearlyInvite),accept(helperInvite),accept(lifetimeInvite)]);
+  await accept(yearlyInvite);
+  assert.equal(await personalJoins(),3);
+
+  await workspaces.updateOne({_id:yearly},{$set:{paidUntil:new Date(Date.now()-1000).toISOString()}});
+  assert.equal(await personalJoins(),3);
+  assert.ok((await member.state()).projects.find(project=>project.id === yearlyProject).memberIds.includes(memberId));
+  await member.call('GET',`tasks/${helperTask}`);
+  await accept(laterInvite,409);
+  await removeMember(first);
+  await accept(laterInvite);
+  assert.equal(await personalJoins(),3);
+
+  await removeMember(yearlyProject);
+  const yearlyRejoin = await inviteMember(yearlyProject);
+  await accept(yearlyRejoin,409);
+  await removeMember(second);
+  await accept(yearlyRejoin);
+  assert.equal(await personalJoins(),3);
+
+  await owner.call('PATCH',`collaboration/invitations/${helperInvite}`,{action:'revoke'});
+  const helperRejoin = await inviteHelper(helperProject);
+  await accept(helperRejoin,409);
+  await removeMember(third);
+  await accept(helperRejoin);
+  assert.equal(await personalJoins(),3);
+
+  const {id:company} = await owner.call('POST','workspaces',{name:'พื้นที่องค์กร',type:'organization'},201);
+  const movePath = `projects/${lifetimeProject}/move`;
+  const moveTo = async (destinationId:string) => {
+    const {review} = await owner.call('POST',movePath,{destinationId});
+    await owner.call('POST',movePath,{destinationId,review});
+  };
+  await moveTo(company);
+  const moved = await rows(owner.store,'projects').findOne({_id:lifetimeProject});
+  assert.equal(moved?.workspaceId,company);
+  assert.equal(moved?.teamJoinQuotaExemptUserIds,undefined);
+  await moveTo(standard);
+  await accept(await inviteMember(lifetimeProject),409);
+  assert.equal(await personalJoins(),3);
+});
+
 test('project creation invites selected workspace assignees and enrolls them after consent', async t => {
   const createClient = await fixture(t);
   const owner = createClient(), creator = createClient(), assignee = createClient();

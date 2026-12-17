@@ -38,7 +38,7 @@ export const billingMarkup = `<div data-billing-panel>
     <section class="billing-plan">
       <h3>${team.label} · ${currency.format(team.priceBaht)} / ปี</h3>
       <p class="form-help">${creationLimitText('team')}</p>
-      <p class="form-help">การเข้าร่วมโปรเจกต์ใช้โควตาของบัญชีแต่ละคน</p>
+      <p class="form-help">สมาชิกเข้าร่วมโปรเจกต์ของพื้นที่นี้ได้ด้วยสิทธิ์ทีม</p>
       <label class="field billing-team-picker" data-billing-team-picker hidden>พื้นที่ทีม
         <select data-billing-team><option value="">เลือกทีม</option></select>
       </label>
@@ -107,8 +107,8 @@ export function bindBillingPanel(
       ? `${projectLabel} ${createdProjects} โปรเจกต์ · สร้างเพิ่มได้ไม่จำกัด`
       : `${projectLabel} ${createdProjects} จาก ${projectLimit} โปรเจกต์`;
     joined.textContent = joinedLimit === null
-      ? `เข้าร่วมแล้ว ${joinedProjects} โปรเจกต์ · เข้าร่วมเพิ่มได้ไม่จำกัด`
-      : `เข้าร่วมแล้ว ${joinedProjects} จาก ${joinedLimit} โปรเจกต์`;
+      ? `เข้าร่วมด้วยสิทธิ์บัญชี ${joinedProjects} โปรเจกต์ · เข้าร่วมเพิ่มได้ไม่จำกัด`
+      : `ใช้โควตาเข้าร่วมส่วนตัว ${joinedProjects} จาก ${joinedLimit} โปรเจกต์`;
     expiry.hidden = !paidUntil;
     if (paidUntil) expiry.textContent = `ใช้ได้ถึง ${date.format(new Date(paidUntil))} น.`;
     details.hidden = false;
