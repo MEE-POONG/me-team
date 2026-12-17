@@ -17,6 +17,7 @@ const closedNotices = {
   failed: 'ชำระเงินไม่สำเร็จ สามารถเปิด Checkout ใหม่ได้',
   expired: 'รายการชำระเงินหมดอายุ สามารถเปิด Checkout ใหม่ได้',
   cancelled: 'รายการชำระเงินถูกยกเลิก',
+  refunded: 'รายการนี้คืนเงินเต็มจำนวนแล้ว ตรวจสิทธิ์ปัจจุบันได้ในหน้าแพ็กเกจ',
 };
 
 export const billingMarkup = `<div data-billing-panel>

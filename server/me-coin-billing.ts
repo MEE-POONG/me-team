@@ -5,15 +5,29 @@ import { readBytes } from './request.ts';
 import { ApiError } from './task-validation.ts';
 
 const reference = z.string().regex(/^PAY_[a-zA-Z0-9_]{1,120}$/);
+const satang = z.string().regex(/^\d{1,12}$/).transform(Number);
 const payment = z.object({
   reference,
   externalReference: z.string().uuid(),
-  amountSatang: z.string().regex(/^\d{1,12}$/).transform(Number),
+  amountSatang: satang,
   currency: z.literal('thb'),
   status: z.enum(['CREATED', 'REQUIRES_ACTION', 'PROCESSING', 'SUCCEEDED', 'FAILED', 'CANCELLED',
     'EXPIRED', 'PARTIALLY_REFUNDED', 'REFUNDED', 'DISPUTED']),
   checkoutSessionId: z.string().regex(/^cs_test_[a-zA-Z0-9]{1,200}$/).nullish(),
   checkoutUrl: z.string().nullish(),
+  completedAt: z.iso.datetime().nullish(),
+  reconciliation: z.object({
+    observedAt: z.iso.datetime({ precision: 3 }),
+    paymentIntentId: z.string().regex(/^pi_[a-zA-Z0-9]{1,200}$/),
+    chargeId: z.string().regex(/^ch_[a-zA-Z0-9]{1,200}$/),
+    paymentMethod: z.string().regex(/^[a-z0-9_]{1,40}$/).nullable(),
+    processingFeeSatang: satang.nullable(),
+    balanceTransactionId: z.string().regex(/^txn_[a-zA-Z0-9]{1,200}$/).nullable(),
+    confirmedRefundedSatang: satang,
+    refundPending: z.boolean(),
+    refundFailed: z.boolean(),
+    disputeStatus: z.string().regex(/^[a-z_]{1,40}$/).nullable(),
+  }).nullish(),
 });
 const service = z.object({
   service: z.object({ code: z.string(), environment: z.literal('SANDBOX'), status: z.literal('ACTIVE') }),
@@ -92,8 +106,9 @@ export function meCoinClient(config: MeCoinConfig) {
       ]);
       return response === null ? null : result.parse(response).payment;
     },
-    async readPayment(paymentReference: string) {
-      const [, response] = await Promise.all([requireSandbox(), request('/payments/' + encodeURIComponent(paymentReference))]);
+    async readPayment(paymentReference: string, reconcile = false) {
+      const path = '/payments/' + encodeURIComponent(paymentReference) + (reconcile ? '?reconciliation=1' : '');
+      const [, response] = await Promise.all([requireSandbox(), request(path)]);
       return result.parse(response).payment;
     },
     async createCheckout(orderId: string, checkout: {

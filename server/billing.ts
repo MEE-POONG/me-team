@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import Stripe from 'stripe';
 import { accountBillingPlan, billingPlans, type BillingStatus, type CheckoutPlan } from '../shared/billing-plans.ts';
+import { grantBillingTerm, refundBillingTerm, type EntitlementOrder } from './billing-entitlements.ts';
 import { hostedTestCheckoutUrl, meCoinClient, readMeCoinEvent, type MeCoinConfig, type MeCoinPayment } from './me-coin-billing.ts';
 import { atomic, rows, type Store } from './mongo.ts';
 import { projectQuota, teamProjectQuota } from './project-quota.ts';
@@ -15,16 +16,13 @@ const stripePlans = {
 };
 const currency = 'thb';
 const checkoutLifetimeSeconds = 2 * 60 * 60;
-const bangkokOffsetMilliseconds = 7 * 60 * 60 * 1000;
 const sessionIdPattern = /^cs_(?:test|live)_[a-zA-Z0-9]{1,200}$/;
 
 type Actor = { id: string; demo: boolean };
 type TeamWorkspace = { _id: string; name: string; paidUntil?: string; teamProLifetime?: boolean };
 type CheckoutClosed = 'failed' | 'expired' | 'cancelled';
 type CheckoutTarget = { origin: string; live: boolean; provider?: 'mecoin' };
-type CheckoutOrder = {
-  _id: string;
-  userId: string;
+type CheckoutOrder = EntitlementOrder & {
   status: 'open' | 'closed' | 'paid';
   origin: string;
   amount: number;
@@ -34,10 +32,19 @@ type CheckoutOrder = {
   provider?: CheckoutTarget['provider'];
   meCoinReference?: string;
   meCoinEventId?: string;
+  meCoinObservedAt?: string;
+  meCoinDisputeStatus?: string | null;
+  paymentIntentId?: string;
+  stripeChargeId?: string;
+  stripeBalanceTransactionId?: string | null;
+  paymentMethod?: string | null;
+  processingFeeSatang?: number | null;
+  confirmedRefundedSatang?: number;
+  refundPending?: boolean;
+  refundFailed?: boolean;
+  billingReviewReason?: string | null;
   closeReason?: CheckoutClosed;
-  paidUntil?: string | null;
-  plan?: CheckoutPlan | 'legacy_plus';
-  workspaceId?: string;
+  createdAt?: string;
 };
 
 export type BillingConfig = {
@@ -86,8 +93,13 @@ export async function billingStatus(store: Store, user: Actor, config: BillingCo
   }
   if (sessionId === null) return status;
   const order = sessionIdPattern.test(sessionId) && await orders(store).findOne<CheckoutOrder>(
-    { sessionId, userId: user.id }, { session: store.session, projection: { status: 1, plan: 1, paidUntil: 1, closeReason: 1 } },
+    { sessionId, userId: user.id }, { session: store.session, projection: {
+      status: 1, plan: 1, paidUntil: 1, closeReason: 1, amount: 1, confirmedRefundedSatang: 1, refundAppliedAt: 1,
+    } },
   );
+  if (order && (order.refundAppliedAt || (typeof order.confirmedRefundedSatang === 'number' && order.confirmedRefundedSatang === order.amount))) {
+    return { ...status, checkoutConfirmed: false, checkoutClosed: 'refunded' };
+  }
   if (order && order.status === 'closed' && order.closeReason) {
     return { ...status, checkoutConfirmed: false, checkoutClosed: order.closeReason };
   }
@@ -123,6 +135,7 @@ async function reserveCheckout(store: Store, user: Actor, config: CheckoutTarget
       ...(config.provider ? { provider: config.provider } : {}),
       ...(workspaceId ? { workspaceId } : {}),
       amount: billingPlans[plan].priceBaht * 100, live: config.live,
+      createdAt: new Date().toISOString(),
       expiresAt: Math.floor(Date.now() / 1000) + checkoutLifetimeSeconds,
     };
     await orders(tx).insertOne(order, options);
@@ -137,14 +150,6 @@ function matchesOrder(session: Stripe.Checkout.Session, order: CheckoutOrder) {
     (plan !== 'team' || Boolean(order.workspaceId && session.metadata.workspaceId === order.workspaceId)) &&
     session.currency === currency && session.amount_total === order.amount &&
     (!order.sessionId || order.sessionId === session.id);
-}
-
-function yearAfter(time: number) {
-  const date = new Date(time + bangkokOffsetMilliseconds);
-  const month = date.getUTCMonth();
-  date.setUTCFullYear(date.getUTCFullYear() + 1);
-  if (date.getUTCMonth() !== month) date.setUTCDate(0);
-  return new Date(date.getTime() - bangkokOffsetMilliseconds).toISOString();
 }
 
 async function settleCheckout(store: Store, order: CheckoutOrder, session: Stripe.Checkout.Session) {
@@ -167,23 +172,10 @@ async function settleOrder(store: Store, order: CheckoutOrder, proof: {
     const pending = await orders(tx).findOne<CheckoutOrder>({ _id: order._id, status: { $ne: 'paid' } }, options);
     if (!pending || pending.provider !== order.provider || (pending.sessionId && pending.sessionId !== proof.sessionId) ||
         pending.meCoinReference !== proof.meCoinReference) return;
-    const team = order.plan === 'team';
-    const field = order.plan === 'individual' ? 'individualPaidUntil' : 'paidUntil';
-    const entitlements = rows(tx, team ? 'workspaces' : 'users');
-    const filter = team ? { _id: order.workspaceId, type: 'group' } : { _id: order.userId };
-    const target = await entitlements.findOne(filter, { ...options, projection: { [field]: 1, paidUntil: 1 } });
-    if (!target && !team) throw new Error('Billing account missing');
-    // Keep the payment visible for reconciliation even if a team was deleted during checkout.
-    let paidUntil: string | null = null;
-    if (target) {
-      const previousExpiry = Date.parse(target[field]);
-      const legacyExpiry = order.plan === 'individual' ? Date.parse(target.paidUntil) : 0;
-      const startsAfter = Math.max(previousExpiry || 0, legacyExpiry || 0, now);
-      paidUntil = yearAfter(startsAfter);
-      await entitlements.updateOne(filter, { $set: { [field]: paidUntil } }, options);
-    }
+    const term = await grantBillingTerm(tx, pending, now);
     await orders(tx).updateOne({ _id: order._id }, { $set: {
-      ...proof, status: 'paid', paidUntil, confirmedAt: new Date(now).toISOString(),
+      ...proof, ...term, status: 'paid', confirmedAt: new Date(now).toISOString(),
+      ...(proof.meCoinReference ? { billingReviewReason: null } : {}),
     } }, options);
   });
 }
@@ -265,17 +257,91 @@ const meCoinCloseReasons: Partial<Record<MeCoinPayment['status'], CheckoutClosed
   FAILED: 'failed', EXPIRED: 'expired', CANCELLED: 'cancelled',
 };
 
+const meCoinAdjustments = new Set<MeCoinPayment['status']>(['REFUNDED', 'PARTIALLY_REFUNDED', 'DISPUTED']);
+
+async function reconcileMeCoinOrder(store: Store, id: string, payment: MeCoinPayment, eventId?: string) {
+  const verified = payment.reconciliation;
+  await atomic(store, async tx => {
+    const options = { session: tx.session };
+    const order = await orders(tx).findOne<CheckoutOrder>({ _id: id }, options);
+    if (!order || (verified && order.meCoinObservedAt && verified.observedAt < order.meCoinObservedAt) ||
+        (!verified && order.meCoinObservedAt)) return;
+    const refunded = Math.max(order.confirmedRefundedSatang ?? 0, verified?.confirmedRefundedSatang ?? 0);
+    const disputeStatus = verified?.disputeStatus ?? order.meCoinDisputeStatus ?? null;
+    const disputed = Boolean(disputeStatus || payment.status === 'DISPUTED');
+    const full = Boolean(verified && verified.confirmedRefundedSatang === order.amount && !disputed && !verified.refundPending);
+    let reviewReason: string | null = null;
+    if (disputed) reviewReason = 'dispute';
+    else if (verified?.refundPending) reviewReason = 'refund_pending';
+    else if (refunded > 0 && refunded < order.amount) reviewReason = 'partial_refund';
+    else if (!full && verified?.refundFailed) reviewReason = 'refund_failed';
+    else if (!full && meCoinAdjustments.has(payment.status)) reviewReason = 'refund_unverified';
+
+    const at = new Date().toISOString();
+    let refundEffect = null;
+    if (full && !order.refundAppliedAt) {
+      if (order.status === 'paid') {
+        refundEffect = await refundBillingTerm(tx, order, at);
+        if (!refundEffect) reviewReason = 'entitlement_history';
+      } else {
+        // A fully refunded charge found before its success notification never grants a term.
+        refundEffect = { refundAppliedAt: at, refundExpiryBefore: null, refundExpiryAfter: null };
+      }
+    } else if (verified && order.status !== 'paid' && payment.checkoutSessionId) {
+      await settleOrder(tx, order, { sessionId: payment.checkoutSessionId, meCoinReference: payment.reference });
+    }
+    const revisionChanged = reviewReason !== (order.billingReviewReason ?? null) ||
+      (verified && (refunded !== order.confirmedRefundedSatang || disputeStatus !== order.meCoinDisputeStatus ||
+        verified.refundPending !== order.refundPending || verified.refundFailed !== order.refundFailed));
+    await orders(tx).updateOne({ _id: id }, { $set: {
+      ...(eventId ? { meCoinEventId: eventId } : {}),
+      meCoinStatus: payment.status,
+      billingReviewReason: reviewReason,
+      ...(revisionChanged ? { billingReviewRevision: eventId ?? at } : {}),
+      ...(refundEffect ? { ...refundEffect, refundEventId: eventId ?? null } : {}),
+      ...(full && order.status !== 'paid' ? {
+        status: 'paid', paidUntil: null, confirmedAt: payment.completedAt ?? at,
+      } : {}),
+      ...(verified ? {
+        meCoinObservedAt: verified.observedAt,
+        paymentIntentId: verified.paymentIntentId,
+        stripeChargeId: verified.chargeId,
+        stripeBalanceTransactionId: verified.balanceTransactionId ?? order.stripeBalanceTransactionId ?? null,
+        paymentMethod: verified.paymentMethod ?? order.paymentMethod ?? null,
+        processingFeeSatang: verified.processingFeeSatang ?? order.processingFeeSatang ?? null,
+        confirmedRefundedSatang: refunded,
+        meCoinDisputeStatus: disputeStatus,
+        refundPending: verified.refundPending,
+        refundFailed: verified.refundFailed,
+      } : {}),
+    } }, options);
+  });
+}
+
 async function applyMeCoinPayment(store: Store, order: CheckoutOrder, payment: MeCoinPayment, eventId?: string) {
-  if (order.provider !== 'mecoin' || order.live || payment.externalReference !== order._id || payment.amountSatang !== order.amount) {
+  const sessionId = payment.checkoutSessionId;
+  const verified = payment.reconciliation;
+  if (order.provider !== 'mecoin' || order.live || payment.externalReference !== order._id ||
+      payment.amountSatang !== order.amount || (verified?.confirmedRefundedSatang ?? 0) > order.amount ||
+      (verified && ((order.paymentIntentId && verified.paymentIntentId !== order.paymentIntentId) ||
+        (order.stripeChargeId && verified.chargeId !== order.stripeChargeId))) ||
+      (order.sessionId && sessionId !== order.sessionId) || ((verified || payment.status === 'SUCCEEDED') && !sessionId)) {
+    if (eventId && order.provider === 'mecoin' && !order.live && order.meCoinReference === payment.reference) {
+      await orders(store).updateOne({ _id: order._id }, { $set: {
+        billingReviewReason: 'payment_mismatch', billingReviewRevision: eventId,
+      } });
+    }
     throw new Error('MeCoin payment does not match billing order');
   }
-  const sessionId = payment.checkoutSessionId;
-  if (payment.status === 'SUCCEEDED' && !sessionId) throw new Error('MeCoin paid payment is missing a test session');
   const linked = await orders(store).updateOne({
     _id: order._id, provider: 'mecoin', meCoinReference: { $in: [null, payment.reference] },
     sessionId: sessionId ? { $in: [null, sessionId] } : { $exists: false },
   }, { $set: { meCoinReference: payment.reference, ...(sessionId ? { sessionId } : {}) } });
   if (!linked.matchedCount) throw new Error('MeCoin payment identifiers do not match billing order');
+  if (payment.reconciliation || meCoinAdjustments.has(payment.status)) {
+    await reconcileMeCoinOrder(store, order._id, payment, eventId);
+    return;
+  }
   if (payment.status === 'SUCCEEDED' && sessionId) {
     await settleOrder(store, order, { sessionId, meCoinReference: payment.reference, ...(eventId ? { meCoinEventId: eventId } : {}) });
     return;
@@ -352,16 +418,20 @@ export async function beginCheckout(store: Store, user: Actor, config: BillingCo
 export async function receiveMeCoinBillingEvent(store: Store, req: IncomingMessage, config: MeCoinConfig | null) {
   if (!config) throw new ApiError(503, 'ระบบชำระเงินยังไม่เปิดใช้งาน');
   const event = await readMeCoinEvent(req, config.webhookSecret);
-  if (!['payment.succeeded', 'payment.failed', 'payment.expired'].includes(event.type)) return;
+  if (!['payment.succeeded', 'payment.failed', 'payment.expired', 'payment.cancelled', 'payment.partially_refunded',
+    'payment.refunded', 'payment.disputed', 'payment.refund_updated'].includes(event.type)) return;
   const reference = event.data.payment.reference;
   const known = await orders(store).findOne<CheckoutOrder>({ meCoinReference: reference });
-  if (known && (known.status === 'paid' || known.meCoinEventId === event.id)) return;
+  if (known?.meCoinEventId === event.id) return;
   // A webhook can arrive before the response that links its reference to the local order.
-  const payment = await meCoinClient(config).readPayment(reference);
+  const payment = await meCoinClient(config).readPayment(reference, true);
   if (payment.reference !== reference) throw new Error('MeCoin webhook reference mismatch');
   const order = known ?? await orders(store).findOne<CheckoutOrder>({ _id: payment.externalReference, provider: 'mecoin' });
   if (!order) return;
-  if (event.type === 'payment.succeeded' && ['CREATED', 'REQUIRES_ACTION', 'PROCESSING'].includes(payment.status)) {
+  if (event.type === 'payment.refund_updated' && !payment.reconciliation) {
+    throw new Error('MeCoin refund details could not be verified');
+  }
+  if (event.type === 'payment.succeeded' && !payment.reconciliation && ['CREATED', 'REQUIRES_ACTION', 'PROCESSING'].includes(payment.status)) {
     throw new Error('MeCoin payment confirmation could not be verified');
   }
   await applyMeCoinPayment(store, order, payment, event.id);

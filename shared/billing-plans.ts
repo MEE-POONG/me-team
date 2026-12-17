@@ -49,7 +49,7 @@ export type BillingStatus = {
     canCheckout: boolean;
   };
   checkoutConfirmed?: boolean;
-  checkoutClosed?: 'failed' | 'expired' | 'cancelled';
+  checkoutClosed?: 'failed' | 'expired' | 'cancelled' | 'refunded';
   checkoutWorkspaceMissing?: boolean;
 };
 

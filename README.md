@@ -75,7 +75,9 @@ docker compose up -d --build --wait
 | `ME_COIN_CLIENT_ID`, `ME_COIN_CLIENT_SECRET` | ข้อมูลคู่ค้าฝั่งเซิร์ฟเวอร์ที่มีสิทธิ์ `service:read`, `payments:create` และ `payments:read` |
 | `ME_COIN_WEBHOOK_SECRET` | Secret ของ webhook บริการ SANDBOX |
 
-ตั้ง MeCoin webhook ให้ส่ง `payment.succeeded`, `payment.failed` และ `payment.expired` ไปที่ `/api/billing/mecoin/webhook` ของ Staging เก็บ secret ในการตั้งค่าฝั่งเซิร์ฟเวอร์ ระบบตรวจลายเซ็นและเทียบรายการชำระจาก Partner API ก่อนเปิดสิทธิ์ ใช้ `meCoinReference` และ `sessionId` ใน `billing_orders` เพื่อกระทบยอด
+ตั้ง MeCoin webhook ให้ส่ง `payment.succeeded`, `payment.failed`, `payment.expired`, `payment.partially_refunded`, `payment.refunded`, `payment.refund_updated` และ `payment.disputed` ไปที่ `/api/billing/mecoin/webhook` ของ Staging เก็บ secret ในการตั้งค่าฝั่งเซิร์ฟเวอร์ ระบบตรวจลายเซ็นและอ่าน `GET /v1/integrations/payments/:reference?reconciliation=1` จาก MeCoin ก่อนปรับสิทธิ์ ใช้ `meCoinReference` และ `sessionId` ใน `billing_orders` เพื่อกระทบยอด
+
+คืนเงินจาก Stripe Dashboard ของ MeCoin เมื่อ Stripe ยืนยันยอดคืนสะสมครบยอดชำระ MeTeam คำนวณสิทธิ์ใหม่จากใบสั่งซื้อที่เหลือ รายการคืนบางส่วน รายการรอยืนยัน ข้อพิพาท หรือรายการที่ต้องตรวจประวัติสิทธิ์จะแสดงในคิวตรวจของ MeTeam Office พร้อมหลักฐานที่ใช้กระทบยอด
 
 บน Staging ให้ใช้การตั้งค่าชำระเงิน Test Mode ทั้งหมด เส้นทาง Stripe เดิมยังประมวลผลรายการ Stripe ที่ค้างด้วย webhook และคีย์ของเดิมใน environment เดียวกัน
 

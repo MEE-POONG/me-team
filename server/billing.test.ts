@@ -19,7 +19,13 @@ test('MeCoin Test Mode checks service identity and opens billing rights only for
   let checkoutEnabled = true;
   let loseFirstResponse = true;
   const scopes = ['service:read', 'payments:read', 'payments:create'];
-  type PartnerPayment = Omit<MeCoinPayment, 'amountSatang'> & { amountSatang: string };
+  type Reconciliation = NonNullable<MeCoinPayment['reconciliation']>;
+  type PartnerProof = Omit<Reconciliation, 'processingFeeSatang' | 'confirmedRefundedSatang'> & {
+    processingFeeSatang: string | null; confirmedRefundedSatang: string;
+  };
+  type PartnerPayment = Omit<MeCoinPayment, 'amountSatang' | 'reconciliation'> & {
+    amountSatang: string; reconciliation?: PartnerProof;
+  };
   const payments = new Map<string, PartnerPayment>();
   const submitted: Array<Record<string, unknown>> = [];
   const partner = createServer(async (req, res) => {
@@ -58,11 +64,14 @@ test('MeCoin Test Mode checks service identity and opens billing rights only for
       }
       return reply(201, { payment });
     }
-    const lookup = req.url?.split('/').at(-1) ?? '';
+    const url = new URL(req.url ?? '/', 'http://localhost');
+    const lookup = url.pathname.split('/').at(-1) ?? '';
     const payment = req.url?.startsWith(prefix + '/checkout-sessions/by-idempotency/')
       ? payments.get(lookup)
       : [...payments.values()].find(item => item.reference === lookup);
-    return reply(payment ? 200 : 404, payment ? { payment } : {});
+    return reply(payment ? 200 : 404, payment ? {
+      payment: { ...payment, reconciliation: url.searchParams.has('reconciliation') ? payment.reconciliation : undefined },
+    } : {});
   });
 
   async function listen(server: ReturnType<typeof createServer>) {
@@ -111,6 +120,17 @@ test('MeCoin Test Mode checks service identity and opens billing rights only for
         'X-Me-Webhook-Timestamp': timestamp, 'X-Me-Webhook-Signature': 'v1=' + signature },
     });
   }
+  let observed = Date.now();
+  function evidence(payment: PartnerPayment, changes: Partial<PartnerProof> = {}) {
+    const suffix = payment.reference.split('_').at(-1);
+    payment.reconciliation = {
+      observedAt: new Date(++observed).toISOString(), paymentIntentId: 'pi_test' + suffix, chargeId: 'ch_test' + suffix,
+      paymentMethod: 'promptpay', processingFeeSatang: '88', balanceTransactionId: 'txn_test' + suffix,
+      confirmedRefundedSatang: '0', refundPending: false, refundFailed: false, disputeStatus: null,
+      ...changes,
+    };
+  }
+  const billingOrder = (payment: PartnerPayment) => rows(store, 'billing_orders').findOne({ _id: payment.externalReference });
 
   await post('billing/checkout', 503, { plan: 'individual' });
   assert.equal(submitted.length, 0);
@@ -149,23 +169,94 @@ test('MeCoin Test Mode checks service identity and opens billing rights only for
   expectedExpiry.setUTCFullYear(expectedExpiry.getUTCFullYear() + 1);
   assert.equal(renewed.paidUntil, expectedExpiry.toISOString());
   assert.equal(await rows(store, 'billing_orders').countDocuments({ userId: owner.id, status: 'paid' }), 2);
+  renewal.status = 'REFUNDED';
+  await event(renewal, 'payment.refunded', 'refund_old_contract');
+  assert.equal((await billingOrder(renewal))?.billingReviewReason, 'refund_unverified');
+  assert.equal((await billing(renewal.checkoutSessionId!)).paidUntil, renewed.paidUntil);
+  renewal.status = 'PARTIALLY_REFUNDED';
+  evidence(renewal, { confirmedRefundedSatang: '2000' });
+  await event(renewal, 'payment.partially_refunded', 'partial_refund');
+  assert.equal((await billingOrder(renewal))?.billingReviewReason, 'partial_refund');
+  assert.equal((await billingOrder(renewal))?.processingFeeSatang, 88);
+  const priorEvidence = { ...renewal.reconciliation! };
+  evidence(renewal, { confirmedRefundedSatang: '2000', refundPending: true });
+  await event(renewal, 'payment.refund_updated', 'pending_balance');
+  assert.equal((await billingOrder(renewal))?.billingReviewReason, 'refund_pending');
+  assert.equal((await billing(renewal.checkoutSessionId!)).paidUntil, renewed.paidUntil);
+  evidence(renewal, { confirmedRefundedSatang: '5900' });
+  await Promise.all([event(renewal, 'payment.refund_updated', 'full_refund'), event(renewal, 'payment.refund_updated', 'full_refund')]);
+  const refundedRenewal = await billingOrder(renewal);
+  assert.equal(refundedRenewal?.refundExpiryBefore, renewed.paidUntil);
+  assert.equal(refundedRenewal?.refundExpiryAfter, initial.paidUntil);
+  assert.ok(refundedRenewal?.refundAppliedAt);
+  assert.equal((await billing(renewal.checkoutSessionId!)).checkoutClosed, 'refunded');
+  renewal.status = 'SUCCEEDED';
+  renewal.reconciliation = priorEvidence;
+  await event(renewal, 'payment.succeeded', 'stale_paid_after_refund');
+  assert.equal((await billingOrder(renewal))?.confirmedRefundedSatang, 5900);
+  assert.equal((await billing(first.checkoutSessionId!)).paidUntil, initial.paidUntil);
+
+  await post('billing/checkout', 200, { plan: 'individual' });
+  const surviving = [...payments.values()].at(-1)!;
+  surviving.status = 'SUCCEEDED';
+  await event(surviving, 'payment.succeeded', 'new_renewal_paid');
+  const survivingOrder = await billingOrder(surviving);
+  const survivingExpiry = new Date(survivingOrder?.confirmedAt);
+  survivingExpiry.setUTCFullYear(survivingExpiry.getUTCFullYear() + 1);
+  // The first captured order predates the entitlement snapshots.
+  await rows(store, 'billing_orders').updateOne({ _id: first.externalReference }, { $unset: { entitlement: '' } });
+  evidence(first, { confirmedRefundedSatang: '5900' });
+  first.status = 'REFUNDED';
+  await event(first, 'payment.refunded', 'refund_first');
+  assert.equal((await billing(surviving.checkoutSessionId!)).paidUntil, survivingExpiry.toISOString());
 
   const team = await post('workspaces', 201, { name: 'MeCoin fixture team', type: 'group' });
   await post('billing/checkout', 403, { plan: 'team', workspaceId: team.body.id }, other.Cookie);
   await post('billing/checkout', 200, { plan: 'team', workspaceId: team.body.id });
-  const teamOrder = [...payments.values()][2];
+  const teamOrder = [...payments.values()].at(-1)!;
   assert.equal(teamOrder.amountSatang, '29900');
   teamOrder.status = 'EXPIRED';
   await event(teamOrder, 'payment.expired', 'team_expired');
   assert.equal((await billing(teamOrder.checkoutSessionId!)).checkoutClosed, 'expired');
   await post('billing/checkout', 200, { plan: 'team', workspaceId: team.body.id });
-  const replacement = [...payments.values()][3];
+  const replacement = [...payments.values()].at(-1)!;
+  const existingTeamExpiry = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  await rows(store, 'workspaces').updateOne({ _id: team.body.id }, { $set: { paidUntil: existingTeamExpiry } });
   replacement.status = 'SUCCEEDED';
   checkoutEnabled = false;
   await event(replacement, 'payment.succeeded', 'team_paid');
   assert.equal((await billing(replacement.checkoutSessionId!)).checkoutConfirmed, true);
   assert.equal((await billing(replacement.checkoutSessionId!)).checkoutEnabled, false);
   assert.ok((await rows(store, 'workspaces').findOne({ _id: team.body.id }))?.paidUntil);
+  await rows(store, 'workspaces').updateOne({ _id: team.body.id }, { $set: { teamProLifetime: true } });
+  evidence(replacement, { confirmedRefundedSatang: '29900', paymentMethod: 'card' });
+  replacement.status = 'REFUNDED';
+  await event(replacement, 'payment.refunded', 'team_refunded');
+  const refundedTeam = await rows(store, 'workspaces').findOne({ _id: team.body.id });
+  assert.equal(refundedTeam?.paidUntil, existingTeamExpiry);
+  assert.equal(refundedTeam?.teamProLifetime, true);
+
+  checkoutEnabled = true;
+  await post('billing/checkout', 200, { plan: 'individual' }, other.Cookie);
+  const earlyRefund = [...payments.values()].at(-1)!;
+  evidence(earlyRefund, { confirmedRefundedSatang: '5900' });
+  earlyRefund.status = 'REFUNDED';
+  await event(earlyRefund, 'payment.refunded', 'refund_before_success');
+  assert.equal((await billing(earlyRefund.checkoutSessionId!, other.Cookie)).plan, 'free');
+  assert.equal((await billing(earlyRefund.checkoutSessionId!, other.Cookie)).checkoutClosed, 'refunded');
+
+  await post('billing/checkout', 200, { plan: 'individual' }, other.Cookie);
+  const disputedPayment = [...payments.values()].at(-1)!;
+  evidence(disputedPayment);
+  disputedPayment.status = 'SUCCEEDED';
+  await event(disputedPayment, 'payment.succeeded', 'disputed_order_paid');
+  const disputedExpiry = (await billing(disputedPayment.checkoutSessionId!, other.Cookie)).paidUntil;
+  evidence(disputedPayment, { disputeStatus: 'lost' });
+  disputedPayment.status = 'REFUNDED';
+  await event(disputedPayment, 'payment.refunded', 'lost_dispute_reported_as_refund');
+  assert.equal((await billingOrder(disputedPayment))?.billingReviewReason, 'dispute');
+  assert.equal((await billingOrder(disputedPayment))?.confirmedRefundedSatang, 0);
+  assert.equal((await billing(disputedPayment.checkoutSessionId!, other.Cookie)).paidUntil, disputedExpiry);
 });
 
 test('MeTeam billing verifies the payment, extends once, and isolates checkout state by account', async t => {
