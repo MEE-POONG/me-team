@@ -13,6 +13,11 @@ export type BillingReturn = {
 const currency = new Intl.NumberFormat('th-TH', { style: 'currency', currency: 'THB', minimumFractionDigits: 0 });
 const date = new Intl.DateTimeFormat('th-TH', { dateStyle: 'long', timeStyle: 'short', timeZone: 'Asia/Bangkok' });
 const { free, individual, team } = billingPlans;
+const closedNotices = {
+  failed: 'ชำระเงินไม่สำเร็จ สามารถเปิด Checkout ใหม่ได้',
+  expired: 'รายการชำระเงินหมดอายุ สามารถเปิด Checkout ใหม่ได้',
+  cancelled: 'รายการชำระเงินถูกยกเลิก',
+};
 
 export const billingMarkup = `<div data-billing-panel>
   <p class="form-help" role="status" data-billing-status></p>
@@ -48,6 +53,7 @@ export const billingMarkup = `<div data-billing-panel>
     </section>
   </div>
   <p class="form-help billing-terms">แพ็กเกจชำระครั้งเดียว ใช้ได้ 1 ปี ต่ออายุเมื่อพร้อม</p>
+  <p class="form-help" data-mecoin-payment-methods hidden>ชำระเป็นเงินบาทผ่าน MeCoin แนะนำ PromptPay และรองรับบัตร</p>
   <p class="form-help" data-checkout-unavailable hidden>ระบบยังไม่เปิดรับชำระเงิน</p>
   <div class="dialog-actions">
     <button type="button" class="secondary" data-billing-refresh>ตรวจสถานะอีกครั้ง</button>
@@ -71,6 +77,7 @@ export function bindBillingPanel(
   const teamSelect = panel.querySelector<HTMLSelectElement>('[data-billing-team]');
   const teamStatus = panel.querySelector<HTMLElement>('[data-team-status]');
   const teamExpiry = panel.querySelector<HTMLElement>('[data-team-expiry]');
+  const paymentMethods = panel.querySelector<HTMLElement>('[data-mecoin-payment-methods]');
   const unavailable = panel.querySelector<HTMLElement>('[data-checkout-unavailable]');
   const individualCheckout = panel.querySelector<HTMLButtonElement>('[data-checkout="individual"]');
   const teamCheckout = panel.querySelector<HTMLButtonElement>('[data-checkout="team"]');
@@ -89,9 +96,12 @@ export function bindBillingPanel(
   if (teams.some(workspace => workspace.id === initialTeam)) teamSelect.value = initialTeam;
   teamPicker.hidden = !teams.length;
 
+  function awaitingConfirmation(result: BillingStatus | null) {
+    return Boolean(sessionId && !result?.checkoutConfirmed && !result?.checkoutWorkspaceMissing && !result?.checkoutClosed);
+  }
+
   function syncActions(busy = false) {
-    const pending = sessionId && !billing?.checkoutConfirmed && !billing?.checkoutWorkspaceMissing;
-    const disabled = busy || !billing?.checkoutEnabled || Boolean(pending);
+    const disabled = busy || !billing?.checkoutEnabled || awaitingConfirmation(billing);
     individualCheckout.disabled = disabled;
     teamCheckout.disabled = disabled || !billing?.team?.canCheckout;
     refresh.disabled = busy;
@@ -99,7 +109,8 @@ export function bindBillingPanel(
   }
 
   function showBilling(result: BillingStatus) {
-    const { plan, createdProjects, projectLimit, joinedProjects, joinedLimit, paidUntil, checkoutEnabled, checkoutConfirmed, checkoutWorkspaceMissing } = result;
+    const { plan, createdProjects, projectLimit, joinedProjects, joinedLimit, paidUntil, checkoutEnabled,
+      checkoutProvider, checkoutConfirmed, checkoutWorkspaceMissing, checkoutClosed } = result;
     const selectedTeam = result.team;
     const projectLabel = billingPlans[plan].excludesCompleted ? 'โปรเจกต์ของบัญชีที่ยังไม่เสร็จ' : 'โปรเจกต์ที่สร้างด้วยโควตาบัญชี';
     current.textContent = `แพ็กเกจบัญชี · ${billingPlans[plan].label}`;
@@ -127,18 +138,21 @@ export function bindBillingPanel(
       teamStatus.textContent += ' · เจ้าของทีมเป็นผู้จัดการแพ็กเกจ';
     }
     unavailable.hidden = checkoutEnabled;
+    paymentMethods.hidden = checkoutProvider !== 'mecoin';
     individualCheckout.hidden = !checkoutEnabled || plan === 'legacy_plus';
     individualCheckout.textContent = plan === 'individual' ? 'ต่ออายุแพ็กเกจรายบุคคล' : 'ซื้อแพ็กเกจรายบุคคล';
     teamCheckout.hidden = !checkoutEnabled || !selectedTeam?.canCheckout;
     teamCheckout.textContent = selectedTeam?.paidUntil ? 'ต่ออายุแพ็กเกจทีม' : 'ซื้อแพ็กเกจทีม';
 
-    const notice = returned?.outcome === 'cancelled' ? 'ยกเลิกการชำระเงินแล้ว'
+    const cancelledReturn = returned?.outcome === 'cancelled';
+    const notice = cancelledReturn ? 'ออกจากหน้าชำระเงินแล้ว'
       : checkoutWorkspaceMissing ? 'ยืนยันการชำระเงินแล้ว แต่พื้นที่ทีมถูกลบ กรุณาติดต่อทีมพัฒนา'
       : checkoutConfirmed ? 'ยืนยันการชำระเงินแล้ว'
+      : checkoutClosed ? closedNotices[checkoutClosed]
       : !sessionId && returned?.outcome === 'success' ? 'ตรวจสอบหมายเลขรายการชำระเงินไม่ได้' : '';
     const pending = !notice && sessionId ? 'กำลังรอระบบยืนยันการชำระเงิน กดตรวจสถานะอีกครั้งได้' : '';
     if (status.textContent !== pending) status.textContent = pending;
-    if (checkoutConfirmed || checkoutWorkspaceMissing) returned?.clear();
+    if (checkoutConfirmed || checkoutWorkspaceMissing || checkoutClosed || cancelledReturn) returned?.clear();
     if (notice === lastCheckoutNotice) return '';
     lastCheckoutNotice = notice;
     return notice;
@@ -161,7 +175,7 @@ export function bindBillingPanel(
       if (!active()) return;
       billing = result;
       notice = showBilling(result);
-      if (sessionId && !result.checkoutConfirmed && !result.checkoutWorkspaceMissing && ++attempts < 6) {
+      if (awaitingConfirmation(result) && ++attempts < 6) {
         timer = setTimeout(() => { if (active()) void loadBilling(false); }, 2000);
       }
     } catch (e) {

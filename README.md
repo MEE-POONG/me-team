@@ -63,6 +63,22 @@ docker compose up -d --build --wait
 - เปิด PromptPay และบัตรตามวิธีที่ต้องการรับใน Stripe Dashboard ตั้ง webhook แบบ snapshot เป็น `POST /api/billing/stripe/webhook` สำหรับ `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed` และ `checkout.session.expired` ร้านค้าสามารถเปิดใบเสร็จของ Stripe ได้จาก Dashboard
 - ก่อนเปิดใช้จริง ให้ทดสอบ Checkout และ webhook บน Stripe test mode ด้วยฐานข้อมูลแยกจาก production ทั้งโหมดทดสอบและใช้งานจริงจะบันทึกอายุแพ็กเกจลงฐานข้อมูลที่แอปเชื่อมอยู่ สถานะการชำระเงินและรหัสธุรกรรมสำหรับกระทบยอดอยู่ใน MongoDB collection `billing_orders` การคืนเงินและการตรวจสิทธิ์หลังคืนเงินจัดการโดยผู้ดูแล หากทีมถูกลบก่อนรับผลชำระเงิน รายการจะปรากฏในรายงานหลังบ้านเพื่อกระทบยอดโดยไม่มีวันหมดอายุของสิทธิ์
 
+#### MeCoin บน Staging
+
+ใช้ฐานข้อมูล Staging แยกและตั้ง `APP_BASE_URL` เป็น HTTPS ของ Staging ลงทะเบียนบริการ MeTeam ใน MeCoin ด้วย environment `SANDBOX` และให้โดเมนของบริการตรงกับ URL กลับจาก Checkout
+
+| ตัวแปร | ค่าและหน้าที่ |
+| --- | --- |
+| `ME_COIN_CHECKOUT_MODE` | `test` สำหรับเปิด Checkout ผ่าน MeCoin บน Staging หรือ `paused` เมื่อต้องการพักการเปิดรายการใหม่และรับ webhook ของรายการเดิม |
+| `ME_COIN_API_ORIGIN` | Origin HTTPS ของ MeCoin Partner API ฝั่ง UAT |
+| `ME_COIN_SERVICE_CODE` | รหัสบริการ MeTeam ของ environment SANDBOX |
+| `ME_COIN_CLIENT_ID`, `ME_COIN_CLIENT_SECRET` | ข้อมูลคู่ค้าฝั่งเซิร์ฟเวอร์ที่มีสิทธิ์ `service:read`, `payments:create` และ `payments:read` |
+| `ME_COIN_WEBHOOK_SECRET` | Secret ของ webhook บริการ SANDBOX |
+
+ตั้ง MeCoin webhook ให้ส่ง `payment.succeeded`, `payment.failed` และ `payment.expired` ไปที่ `/api/billing/mecoin/webhook` ของ Staging เก็บ secret ในการตั้งค่าฝั่งเซิร์ฟเวอร์ ระบบตรวจลายเซ็นและเทียบรายการชำระจาก Partner API ก่อนเปิดสิทธิ์ ใช้ `meCoinReference` และ `sessionId` ใน `billing_orders` เพื่อกระทบยอด
+
+บน Staging ให้ใช้การตั้งค่าชำระเงิน Test Mode ทั้งหมด เส้นทาง Stripe เดิมยังประมวลผลรายการ Stripe ที่ค้างด้วย webhook และคีย์ของเดิมใน environment เดียวกัน
+
 ### เชื่อม AI ผ่าน MCP
 
 เปิดใช้ด้วย `MCP_PROJECT_TOKENS_ENABLED=true` และ `APP_BASE_URL` แล้วเข้าโปรเจกต์และเลือก **เชื่อม AI** เพื่อสร้างโทเค็นอ่านข้อมูลสำหรับ Codex หรือไคลเอนต์ MCP ที่รองรับ Bearer token มีเส้นทาง OAuth รุ่นทดลองสำหรับผู้ดูแลที่ตั้งผู้ให้บริการไว้ ดูทั้งสองวิธีได้ใน [คู่มือ MCP สำหรับ MeTeam](docs/ai-mcp.md)

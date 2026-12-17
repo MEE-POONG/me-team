@@ -46,7 +46,8 @@ import { publicProjectPage } from '../shared/project-publication.ts';
 import { sendPublicProjectPage } from './public-project-page.ts';
 import { editWorkAccess, getWorkAccess, migrateWorkImages } from './work-access.ts';
 import { brandingImageDefaults, parseBrandingImagePath } from '../shared/branding.ts';
-import { beginCheckout, billingConfig, billingStatus, receiveStripeEvent } from './billing.ts';
+import { beginCheckout, billingConfig, billingStatus, receiveMeCoinBillingEvent, receiveStripeEvent } from './billing.ts';
+import { meCoinConfig } from './me-coin-billing.ts';
 import { handleMcp, mcpProjectTokenEndpoint } from './mcp.ts';
 import { createProjectMcpConnection, listProjectMcpConnections, revokeProjectMcpConnection } from './mcp-project-tokens.ts';
 import { acceptProjectInvite, findProjectInviteRecipients, inviteToProject, listAccountProjectInvites, listProjectShares, revokeProjectShare } from './project-invitations.ts';
@@ -355,7 +356,7 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
 }
 
 export function makeApiHandler(store: Store, service: ImageService = resource, getShareMail = taskShareMail, getBilling = billingConfig,
-  shutdown?:AbortSignal) {
+  shutdown?:AbortSignal, getMeCoin = meCoinConfig) {
   const throttle = rateLimiter();
   const streamFeedback = feedbackEvents(store.db,shutdown);
   return async (req: IncomingMessage, res: ServerResponse) => {
@@ -398,6 +399,10 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       }
       if (method === 'POST' && path === '/api/billing/stripe/webhook') {
         await receiveStripeEvent(store, req, getBilling());
+        return json(res, 200, { received: true });
+      }
+      if (method === 'POST' && path === '/api/billing/mecoin/webhook') {
+        await receiveMeCoinBillingEvent(store, req, getMeCoin());
         return json(res, 200, { received: true });
       }
       if (method !== 'GET') checkOrigin(req);
@@ -457,12 +462,13 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
         const user = await currentUser(store, req);
         if (!user) throw new ApiError(401, 'กรุณาเข้าสู่ระบบ');
         const config = getBilling();
+        const meCoin = getMeCoin();
         if (checkout) {
           throttle(req, `${path}/${user.id}`);
-          return json(res, 200, await beginCheckout(store, user, config, await readJson(req)));
+          return json(res, 200, await beginCheckout(store, user, config, await readJson(req), meCoin));
         }
         const result = await atomic(store, tx => billingStatus(tx, user, config,
-          url.searchParams.get('session_id'), url.searchParams.get('workspace_id')));
+          url.searchParams.get('session_id'), url.searchParams.get('workspace_id'), meCoin));
         return json(res, 200, result);
       }
       if (method === 'GET' && inviteRecipientPath.test(path)) throttle(req, '/api/tasks/invite-recipients', 150);

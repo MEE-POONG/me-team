@@ -38,6 +38,7 @@ export type BillingStatus = {
   joinedLimit: number | null;
   paidUntil: string | null;
   checkoutEnabled: boolean;
+  checkoutProvider?: 'mecoin';
   team?: {
     workspaceId: string;
     name: string;
@@ -48,6 +49,7 @@ export type BillingStatus = {
     canCheckout: boolean;
   };
   checkoutConfirmed?: boolean;
+  checkoutClosed?: 'failed' | 'expired' | 'cancelled';
   checkoutWorkspaceMissing?: boolean;
 };
 

@@ -1,12 +1,172 @@
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import test from 'node:test';
 import Stripe from 'stripe';
 import type { BillingConfig } from './billing.ts';
 import { makeApiHandler } from './main.ts';
+import type { MeCoinConfig, MeCoinPayment } from './me-coin-billing.ts';
 import { rows } from './mongo.ts';
 import { testStore } from './test-mongo.ts';
+
+test('MeCoin Test Mode checks service identity and opens billing rights only for verified orders', async t => {
+  const store = await testStore(t);
+  const clientId = 'partner_test';
+  const clientSecret = 'fixture-client';
+  const webhookSecret = 'fixture-webhook';
+  let environment = 'PRODUCTION';
+  let checkoutEnabled = true;
+  let loseFirstResponse = true;
+  const scopes = ['service:read', 'payments:read', 'payments:create'];
+  type PartnerPayment = Omit<MeCoinPayment, 'amountSatang'> & { amountSatang: string };
+  const payments = new Map<string, PartnerPayment>();
+  const submitted: Array<Record<string, unknown>> = [];
+  const partner = createServer(async (req, res) => {
+    const reply = (status: number, body: unknown) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(body));
+    };
+    if (req.headers.authorization !== 'Basic ' + Buffer.from(clientId + ':' + clientSecret).toString('base64')) {
+      return reply(401, {});
+    }
+    const prefix = '/v1/integrations';
+    if (req.url === prefix + '/service') {
+      return reply(200, { service: { code: 'METEAM_TEST', environment, status: 'ACTIVE' }, scopes });
+    }
+    if (req.method === 'POST' && req.url === prefix + '/checkout-sessions') {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const input = JSON.parse(Buffer.concat(chunks).toString());
+      const key = req.headers['idempotency-key'];
+      if (typeof key !== 'string' || key !== input.externalReference) return reply(400, {});
+      submitted.push(input);
+      let payment = payments.get(key);
+      if (!payment) {
+        const id = payments.size + 1;
+        payment = {
+          reference: `PAY_FIXTURE_${id}`, externalReference: key, amountSatang: String(input.amountSatang),
+          currency: 'thb', status: 'PROCESSING', checkoutSessionId: `cs_test_mecoin${id}`,
+          checkoutUrl: `https://checkout.stripe.com/pay/cs_test_mecoin${id}`,
+        };
+        payments.set(key, payment);
+      }
+      if (loseFirstResponse) {
+        loseFirstResponse = false;
+        res.destroy();
+        return;
+      }
+      return reply(201, { payment });
+    }
+    const lookup = req.url?.split('/').at(-1) ?? '';
+    const payment = req.url?.startsWith(prefix + '/checkout-sessions/by-idempotency/')
+      ? payments.get(lookup)
+      : [...payments.values()].find(item => item.reference === lookup);
+    return reply(payment ? 200 : 404, payment ? { payment } : {});
+  });
+
+  async function listen(server: ReturnType<typeof createServer>) {
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+    const address = server.address();
+    assert.ok(address && typeof address === 'object');
+    return `http://127.0.0.1:${address.port}`;
+  }
+  const config: MeCoinConfig = {
+    apiOrigin: await listen(partner), origin: 'https://meteam-uat.example.test', serviceCode: 'METEAM_TEST',
+    checkoutEnabled, clientId, clientSecret, webhookSecret,
+  };
+  const origin = await listen(createServer(makeApiHandler(store, undefined, undefined, () => null,
+    undefined, () => ({ ...config, checkoutEnabled }))));
+
+  async function request(path: string, expected: number, init?: RequestInit) {
+    const response = await fetch(origin + '/api/' + path, init);
+    const body = await response.json();
+    assert.equal(response.status, expected, `${path} ${JSON.stringify(body)}`);
+    return { body, response };
+  }
+  async function register(email: string) {
+    const result = await request('register', 200, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: email, email, password: 'test-billing-password' }),
+    });
+    return { id: result.body.id, Cookie: result.response.headers.get('set-cookie')!.split(';')[0] };
+  }
+  const owner = await register('mecoin-owner@example.test');
+  const other = await register('mecoin-other@example.test');
+  const post = (path: string, expected: number, input: Record<string, unknown>, Cookie = owner.Cookie) =>
+    request(path, expected, {
+      method: 'POST', headers: { Cookie, 'Content-Type': 'application/json' }, body: JSON.stringify(input),
+    });
+  const billing = async (sessionId: string, Cookie = owner.Cookie) =>
+    (await request('billing?session_id=' + sessionId, 200, { headers: { Cookie } })).body;
+  async function event(payment: PartnerPayment, type: string, id: string, expected = 200, stale = false) {
+    const body = JSON.stringify({ id, type, data: { payment: { reference: payment.reference, status: 'SUCCEEDED' } } });
+    const timestamp = String(Math.floor(Date.now() / 1000) - (stale ? 360 : 0));
+    const signature = createHmac('sha256', webhookSecret).update(timestamp + '.' + body).digest('hex');
+    return request('billing/mecoin/webhook', expected, {
+      method: 'POST', body,
+      headers: { 'Content-Type': 'application/json', 'X-Me-Event-Id': id, 'X-Me-Event-Type': type,
+        'X-Me-Webhook-Timestamp': timestamp, 'X-Me-Webhook-Signature': 'v1=' + signature },
+    });
+  }
+
+  await post('billing/checkout', 503, { plan: 'individual' });
+  assert.equal(submitted.length, 0);
+  environment = 'SANDBOX';
+  const opened = await post('billing/checkout', 200, { plan: 'individual', amountSatang: 1 });
+  const first = [...payments.values()][0];
+  assert.equal(opened.body.url, first.checkoutUrl);
+  assert.equal((await post('billing/checkout', 200, { plan: 'individual' })).body.url, first.checkoutUrl);
+  assert.equal(submitted.length, 1);
+  assert.equal(submitted[0].amountSatang, 5900);
+  assert.match(String(submitted[0].checkoutExpiresAt), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  assert.equal(submitted[0].successUrl, config.origin + '/workspace?billing=success&session_id={CHECKOUT_SESSION_ID}');
+  assert.equal((await billing(first.checkoutSessionId!)).checkoutProvider, 'mecoin');
+
+  await event(first, 'payment.succeeded', 'first_paid', 500);
+  assert.equal((await billing(first.checkoutSessionId!)).checkoutConfirmed, false);
+  first.status = 'SUCCEEDED';
+  await event(first, 'payment.succeeded', 'first_stale', 400, true);
+  first.amountSatang = '1';
+  await event(first, 'payment.succeeded', 'first_mismatch', 500);
+  assert.equal((await billing(first.checkoutSessionId!)).plan, 'free');
+  first.amountSatang = '5900';
+  await Promise.all([event(first, 'payment.succeeded', 'first_paid'), event(first, 'payment.succeeded', 'first_paid')]);
+  await event(first, 'payment.expired', 'first_late_expiry');
+  const initial = await billing(first.checkoutSessionId!);
+  assert.equal(initial.checkoutConfirmed, true);
+  assert.equal(initial.plan, 'individual');
+  assert.equal((await billing(first.checkoutSessionId!, other.Cookie)).checkoutConfirmed, false);
+
+  await post('billing/checkout', 200, { plan: 'individual' });
+  const renewal = [...payments.values()][1];
+  renewal.status = 'SUCCEEDED';
+  await event(renewal, 'payment.succeeded', 'renewal_paid');
+  const renewed = await billing(renewal.checkoutSessionId!);
+  const expectedExpiry = new Date(initial.paidUntil);
+  expectedExpiry.setUTCFullYear(expectedExpiry.getUTCFullYear() + 1);
+  assert.equal(renewed.paidUntil, expectedExpiry.toISOString());
+  assert.equal(await rows(store, 'billing_orders').countDocuments({ userId: owner.id, status: 'paid' }), 2);
+
+  const team = await post('workspaces', 201, { name: 'MeCoin fixture team', type: 'group' });
+  await post('billing/checkout', 403, { plan: 'team', workspaceId: team.body.id }, other.Cookie);
+  await post('billing/checkout', 200, { plan: 'team', workspaceId: team.body.id });
+  const teamOrder = [...payments.values()][2];
+  assert.equal(teamOrder.amountSatang, '29900');
+  teamOrder.status = 'EXPIRED';
+  await event(teamOrder, 'payment.expired', 'team_expired');
+  assert.equal((await billing(teamOrder.checkoutSessionId!)).checkoutClosed, 'expired');
+  await post('billing/checkout', 200, { plan: 'team', workspaceId: team.body.id });
+  const replacement = [...payments.values()][3];
+  replacement.status = 'SUCCEEDED';
+  checkoutEnabled = false;
+  await event(replacement, 'payment.succeeded', 'team_paid');
+  assert.equal((await billing(replacement.checkoutSessionId!)).checkoutConfirmed, true);
+  assert.equal((await billing(replacement.checkoutSessionId!)).checkoutEnabled, false);
+  assert.ok((await rows(store, 'workspaces').findOne({ _id: team.body.id }))?.paidUntil);
+});
 
 test('MeTeam billing verifies the payment, extends once, and isolates checkout state by account', async t => {
   const store = await testStore(t);
