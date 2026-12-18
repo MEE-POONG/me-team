@@ -6,7 +6,7 @@
   line-height: 1.55;
 }
 .mt-view *, .mt-view *::before, .mt-view *::after { box-sizing: border-box; }
-.mt-view button { font: inherit; color: inherit; cursor: pointer; }
+.mt-view button { font: inherit; }
 .mt-view button:focus-visible, .mt-view summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
@@ -173,7 +173,7 @@
 .mt-overflow { background: var(--surface-2); color: var(--muted); }
 .mt-date, .mt-dash, .mt-comment-count { color: var(--muted); }
 .mt-date { font-size: 12px; white-space: nowrap; }
-.mt-overdue { color: light-dark(#aa3c33, #f0a49a); }
+.mt-overdue { color: var(--danger-text); }
 .mt-priority { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--muted); font-size: 12px; }
 .mt-bars { display: inline-flex; gap: 2px; align-items: end; width: 12px; height: 12px; }
 .mt-bars i { flex: 1; background: currentColor; border-radius: 1px; }
@@ -181,7 +181,7 @@
 .mt-bars i:nth-child(2) { height: 7px; }
 .mt-bars i:nth-child(3) { height: 10px; }
 .mt-p-low .mt-bars i:not(:first-child), .mt-p-normal .mt-bars i:last-child { opacity: .28; }
-.mt-p-high { color: light-dark(#aa3c33, #f0a49a); font-weight: 580; }
+.mt-p-high { color: var(--danger-text); font-weight: 580; }
 .mt-p-normal .mt-bars { color: var(--tone-amber); }
 .mt-blocked {
   display: inline-grid;
@@ -254,7 +254,6 @@
 .mt-column-editor form { display: grid; gap: 6px; }
 .mt-column-editor input { min-width: 0; padding: 5px 6px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); }
 .mt-column-editor-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
-.mt-view :is(.mt-column-editor, .mt-board-add) .primary { color: #fff; }
 .mt-column-editor .primary { justify-content: center; min-height: 30px; padding: 3px 8px; }
 .mt-column-head .mt-status { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .mt-column-head { gap: 8px; font-weight: 600; margin-bottom: 10px; min-height: 26px; }
@@ -275,7 +274,7 @@
 }
 .mt-column-menu button { display: flex; align-items: center; gap: 8px; min-height: 34px; padding: 5px 9px; border: 0; border-radius: 5px; background: transparent; color: inherit; text-align: start; font-weight: 550; }
 .mt-column-menu button:is(:hover, :focus-visible) { background: var(--surface-2); }
-.mt-column-menu button.danger { margin-top: 4px; border-top: 1px solid var(--line); border-radius: 0 0 5px 5px; color: light-dark(#ae4140, #ec9893); }
+.mt-column-menu button.danger { margin-top: 4px; border-top: 1px solid var(--line); border-radius: 0 0 5px 5px; color: var(--danger-text); }
 .mt-card-list { display: grid; flex:1; align-content:start; gap: calc(8px * var(--theme-spacing-scale, 1)); }
 .mt-task-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: calc(14px * var(--theme-spacing-scale, 1)); }
 .mt-list-card[data-progress-phase="todo"] { --progress-color: light-dark(#c79717, #f2c85d); }
@@ -315,7 +314,7 @@
 .mt-view .mt-list-card .mt-folder-action { width: 31px; height: 31px; border-radius: 9px; color: var(--card-ink); background: var(--card-tint); }
 .mt-view .mt-list-card .mt-folder-action:hover { background: var(--card-edge); }
 .mt-view .mt-list-card .mt-delete-action:hover,
-.mt-view .mt-icon-button.mt-delete-action:hover { color: light-dark(#ae4140, #ec9893); background: color-mix(in srgb, #d14a47 14%, var(--surface)); }
+.mt-view .mt-icon-button.mt-delete-action:hover { color: var(--danger-text); background: color-mix(in srgb, #d14a47 14%, var(--surface)); }
 .mt-task-name .mt-card-actions { margin-inline-start: auto; }
 .mt-task-folder-tag { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; padding: 2px 6px; border-radius: 6px; background: var(--surface-2); color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .mt-list-card .mt-title-line { flex-wrap: wrap; }
@@ -438,7 +437,7 @@
 .mt-view .mt-day-number { display: grid; place-items: center; width: 24px; height: 24px; margin: 0 0 4px auto; border: 0; border-radius: 50%; background: transparent; font-size: 12px; }
 .mt-off-month .mt-day-number { color: var(--muted); }
 .mt-today .mt-day-number, .mt-day-number:hover { background: var(--accent-soft); color: var(--accent-strong); }
-.mt-view .mt-today .mt-day-number { color: white; background: var(--accent); }
+.mt-view .mt-today .mt-day-number { color: white; background: var(--primary); }
 .mt-view .mt-event { display: flex; align-items: center; gap: 5px; max-width: 100%; padding: 3px 5px; border: 0; border-radius: 4px; color: var(--text); background: color-mix(in srgb, var(--status-color) 11%, var(--surface)); font-size: 11px; text-align: left; }
 .mt-event > i { width: 5px; height: 5px; }
 .mt-event > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -148,7 +148,7 @@
   display:grid; place-items:center; width:33px; height:33px; color:#fff; border-radius:50%; border:1px solid var(--line);
   background:var(--swatch,var(--surface)); position:relative; cursor:pointer;
 }
-.theme-swatch svg { opacity:0; filter:drop-shadow(0 1px 2px #0008); }
+.theme-swatch svg { opacity:0; box-sizing:content-box; padding:1px; border-radius:50%; background:#172741; }
 .theme-swatch[aria-pressed="true"] { box-shadow:0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
 .theme-swatch[aria-pressed="true"] svg { opacity:1; }
 .theme-color-picker { color:var(--accent-strong); }

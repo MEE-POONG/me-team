@@ -1040,7 +1040,7 @@
   margin: 8px auto 48px;
   padding: clamp(26px, 4vw, 40px);
   border-radius: 20px;
-  background: linear-gradient(135deg, #1b49bd 0%, #2155d6 55%, #167a8a 100%);
+  background: #2155d6 linear-gradient(135deg, #1b49bd 0%, #2155d6 55%, #167a8a 100%);
   color: #fff;
   display: flex;
   flex-wrap: wrap;
@@ -1058,7 +1058,6 @@
 
 .ctaBanner p {
   margin-top: 6px;
-  color: rgb(255 255 255 / 88%);
   font-size: 15px;
   line-height: 1.6;
 }
@@ -1079,13 +1078,13 @@
 }
 
 .ctaOutline {
-  border-color: rgb(255 255 255 / 45%);
-  background: rgb(255 255 255 / 12%);
+  border-color: rgb(255 255 255 / 75%);
+  background: rgb(0 0 0 / 12%);
   color: #fff;
 }
 
 .ctaOutline:hover {
-  background: rgb(255 255 255 / 22%);
+  background: rgb(0 0 0 / 22%);
 }
 
 /* Footer */

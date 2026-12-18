@@ -58,12 +58,18 @@
 .td-comment-editor .tiptap { min-height: 100px; max-height: min(44dvh, 330px); }
 
 :is(.primary, .td-btn-primary) {
-  background-image: linear-gradient(180deg, #ffffff24, #0000000c);
+  background-image: linear-gradient(180deg, #ffffff0a, #0000000c);
   box-shadow: var(--control-edge), var(--control-glow);
-  transition: filter var(--control-ease), transform var(--control-ease), box-shadow var(--control-ease);
+  transition: transform var(--control-ease), box-shadow var(--control-ease);
 }
 
-:is(.primary, .td-btn-primary):hover:not(:disabled) { filter: brightness(1.05); }
+:is(.primary, .td-btn-primary):disabled {
+  color: var(--muted);
+  background: var(--surface-2);
+  border-color: var(--line);
+  box-shadow: none;
+  opacity: 1;
+}
 :is(.primary, .td-btn-primary):active:not(:disabled) { transform: translateY(1px); }
 
 :is(.secondary, .td-btn-secondary, .mt-dropdown-trigger, .mt-date-trigger, .entity-file-picker, .entity-file-button,
