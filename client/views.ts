@@ -466,7 +466,7 @@ function completionBoardCard({task,pending,complete}: NonNullable<ViewContext['c
     <div class="mt-card-tags">${icon('circle-check-big',16)}<span>การ์ดพิเศษ</span>${statusPill(task.status)}</div>
     <strong>${esc(task.title)}</strong>
     ${complete || pending ? `<div class="mt-board-completion-actions">
-      <button type="button" class="secondary" data-action="complete-empty-board"${pending ? ' disabled' : ''}>${pending ? 'กำลังบันทึก…' : 'ทำเครื่องหมายว่าเสร็จ'}</button>
+      <button type="button" class="secondary" data-action="complete-empty-board"${pending ? ' disabled' : ''}>${pending ? 'กำลังบันทึก…' : 'ย้ายไปเสร็จสิ้น'}</button>
       ${dragId ? `<span class="mt-touch-grip" data-touch-drag="${dragId}" aria-hidden="true">${icon('grip-vertical',19)}</span>` : ''}
     </div>` : ''}
   </article>`;

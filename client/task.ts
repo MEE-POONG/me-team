@@ -69,8 +69,8 @@ function statusChip(status: Status) {
   return `<span class="td-status td-status-${esc(status)}"><i></i>${esc(statusLabel[status] || status)}</span>`;
 }
 
-// Use the same move as dragging a card. A hidden lane or a shared root has no
-// equivalent move, so offer the normal workflow step in those cases.
+// The board handles completion where a card can move into the done column.
+// Keep reopening and workflow actions available from the details.
 export function statusControl(entry: Task, state: AppState) {
   if (entry.parentId && state.tasks.some(child => child.parentId === entry.id && !child.boardOnly)) {
     return {note:'สถานะเปลี่ยนตามงานย่อยด้านใน'};
@@ -84,14 +84,14 @@ export function statusControl(entry: Task, state: AppState) {
   if (!reopen && entry.hasUnfinishedSubtasks) return {note:'ทำงานย่อยให้เสร็จครบก่อนปิดงานนี้'};
   if (!reopen && entry.waitingFor?.length) return {};
   const target = reopen ? 'todo' : 'done';
-  const label = reopen ? 'เปิดงานอีกครั้ง' : 'ทำเครื่องหมายว่าเสร็จ';
+  const label = 'เปิดงานอีกครั้ง';
   if (!isDecisionStage(entry.status)) {
-    if (!entry.boardOnly && !entry.shared) return {kind:'main',target,label} as const;
+    if (!entry.boardOnly && !entry.shared) return reopen ? {kind:'main',target,label} as const : {};
     const parent = state.tasks.find(item => item.id === entry.parentId);
     if (entry.boardOnly && parent && canMoveCardsOnBoard(parent,state)) {
       const columns = taskBoardColumnIds(parent.board ?? {});
       const source = taskBoardColumn(entry,columns);
-      if (columns.includes(target) && source !== target) return {kind:'card',target,label,source} as const;
+      if (columns.includes(target) && source !== target) return reopen ? {kind:'card',target,label,source} as const : {};
     }
   }
   const next = reopen ? 'todo' : nextStatus(entry);
