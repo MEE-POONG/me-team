@@ -68,7 +68,7 @@ test('password recovery codes require an authenticated account, rotate after con
 
 test('email reset API waits for SMTP, suppresses duplicate sends, and accepts only the latest code',async t => {
   const {store,id} = await fixture(t);
-  const deliveries:{subject:string;text:string;to:{address:string}}[] = [];
+  const deliveries:{subject:string;text:string;html:string;to:{address:string}}[] = [];
   const received:typeof deliveries = [];
   const firstStarted = Promise.withResolvers<void>();
   const firstDelivery = Promise.withResolvers<void>();
@@ -117,6 +117,9 @@ test('email reset API waits for SMTP, suppresses duplicate sends, and accepts on
     assert.equal(deliveries.length,1);
     assert.equal(deliveries[0].to.address,email);
     const firstProof = readResetMessage(deliveries[0]);
+    assert.ok(deliveries[0].html.includes(`>${firstProof.code}<`));
+    assert.ok(deliveries[0].html.includes(`>${firstProof.reference}<`));
+    assert.match(deliveries[0].html,/src="cid:logo@meteam"/);
     assert.equal(received.length,0);
     const requests = rows(store,'password_reset_requests');
     const key = {_id:digest(email)};

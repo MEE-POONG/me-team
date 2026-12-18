@@ -3,6 +3,7 @@ import type { IncomingMessage } from 'node:http';
 import { workspacePath } from '../shared/routes.ts';
 import { normalizeUsername } from '../shared/account.ts';
 import { currentUser, digest, emailAddress, maskedEmail } from './accounts.ts';
+import { emailPresentation } from './email-presentation.ts';
 import { atomic, rows, type Store } from './mongo.ts';
 import { appMail } from './recovery-mail.ts';
 import { ApiError, choice, noAccess } from './task-validation.ts';
@@ -17,19 +18,25 @@ export type TaskShareMail = {
 export const inviteLifetime = 7 * 86400000;
 export const invalidInvite = () => new ApiError(400, 'ลิงก์เชิญใช้ไม่ได้หรือหมดอายุแล้ว');
 
-export function taskShareMail(): TaskShareMail | null {
+export function taskShareMail(store?:Store): TaskShareMail | null {
   const mail = appMail();
   if (!mail) return null;
   return {
-    base: mail.base, send: (email, link, kind) => {
-      const subject = kind === 'project' ? 'โปรเจกต์' : kind === 'team' ? 'ทีม' : 'งาน';
-      return mail.send(email, `คำเชิญเข้าถึง${subject}ใน MeTeam`,
-        `คุณได้รับคำเชิญให้เข้าถึง${subject}ใน MeTeam เปิดลิงก์ภายใน 7 วัน แล้วเข้าสู่ระบบด้วยอีเมลที่ได้รับคำเชิญ\n\n${link}`);
-    },
-    sendJoined(email, link, kind, title) {
+    base: mail.base, async send(email, link, kind) {
       const scope = kind === 'project' ? 'โปรเจกต์' : kind === 'team' ? 'ทีม' : 'งาน';
-      return mail.send(email, `ยืนยันการเข้าร่วม${scope}ใน MeTeam`,
-        `คุณเข้าร่วม${scope}${title ? ` “${title}”` : ''} ใน MeTeam แล้ว\n\n${link}`);
+      const title = kind === 'team' ? 'คำเชิญเข้าร่วมทีมใน MeTeam' : `คำเชิญเข้าถึง${scope}ใน MeTeam`;
+      const instruction = 'เปิดคำเชิญแล้วเข้าสู่ระบบด้วยอีเมลที่ได้รับคำเชิญ';
+      const note = `เปิดลิงก์ภายใน ${inviteLifetime / 86_400_000} วัน`;
+      const footer = 'หากไม่รู้จักคำเชิญนี้ สามารถละเว้นอีเมลฉบับนี้ได้';
+      return mail.send(email,title,`${title}\n\n${instruction}\n\n${link}\n\n${note}\n${footer}`,
+        await emailPresentation(store,{title,instruction,note,footer,action:{label:'เปิดคำเชิญ',url:link}}));
+    },
+    async sendJoined(email, link, kind, title) {
+      const scope = kind === 'project' ? 'โปรเจกต์' : kind === 'team' ? 'ทีม' : 'งาน';
+      const heading = `เข้าร่วม${scope}เรียบร้อยแล้ว`;
+      const instruction = `คุณเข้าร่วม${scope}${title ? ` “${title}”` : ''} ใน MeTeam แล้ว`;
+      return mail.send(email,`ยืนยันการเข้าร่วม${scope}ใน MeTeam`,`${instruction}\n\n${link}`,
+        await emailPresentation(store,{title:heading,instruction,action:{label:`เปิด${scope}`,url:link}}));
     },
   };
 }

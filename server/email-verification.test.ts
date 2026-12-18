@@ -10,6 +10,7 @@ import { beginEmailVerification, confirmEmailVerification, resendEmailVerificati
 import { makeServer } from './main.ts';
 import { appMail, verificationMail, type MailSender } from './recovery-mail.ts';
 import { rows, type Store } from './mongo.ts';
+import { taskShareMail } from './task-invitations.ts';
 import { testStore } from './test-mongo.ts';
 
 const account = {name:'ผู้ใช้สำหรับทดสอบ',email:'confirmation@example.test',passwordHash:'test-password-hash'};
@@ -271,4 +272,36 @@ test('email OTP accepts separate SMTP settings without a public URL and preserve
   assert.throws(() => verificationMail({...config,SMTP_PASS:''}),{status:503});
   assert.equal(appMail(config),null);
   assert.equal(appMail({...config,AUTH_URL:'https://team.example.test'})?.base.origin,'https://team.example.test');
+});
+
+test('each invitation and join confirmation includes the original link in text and HTML',async t => {
+  const messages:{subject:string; text:string; html:string}[] = [];
+  t.mock.method(nodemailer,'createTransport',() => ({
+    async sendMail(message:typeof messages[number]) { messages.push(message); },
+  }));
+  for (const [key,value] of Object.entries({APP_BASE_URL:'https://team.example.test',
+    SMTP_URL:'smtps://smtp.example.test',SMTP_FROM:'mailer@example.test'})) {
+    const original = process.env[key];
+    process.env[key] = value;
+    t.after(() => {
+      if (original === undefined) delete process.env[key];
+      else process.env[key] = original;
+    });
+  }
+  const mail = taskShareMail();
+  assert.ok(mail?.sendJoined);
+  const link = new URL('/workspace?invite=sample&source=email',mail.base).href;
+  const title = 'ชื่องาน <img src=x>';
+  for (const kind of ['task','project','team'] as const) {
+    await mail.send(account.email,link,kind);
+    await mail.sendJoined(account.email,link,kind,title);
+  }
+  assert.equal(messages.length,6);
+  for (const message of messages) {
+    assert.ok(message.text.includes(link));
+    assert.ok(message.html.includes(`href="${link.replace('&','&amp;')}"`));
+    assert.match(message.html,/src="cid:logo@meteam"/);
+    assert.doesNotMatch(message.html,/<img src=x>/);
+  }
+  assert.ok(messages[1].html.includes('ชื่องาน &lt;img src=x&gt;'));
 });

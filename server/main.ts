@@ -366,7 +366,7 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
   throw new ApiError(404, 'ไม่พบ API ที่เรียกใช้');
 }
 
-export function makeApiHandler(store: Store, service: ImageService = resource, getShareMail = taskShareMail, getBilling = billingConfig,
+export function makeApiHandler(store: Store, service: ImageService = resource, getShareMail = () => taskShareMail(store), getBilling = billingConfig,
   shutdown?:AbortSignal, getMeCoin = meCoinConfig) {
   const throttle = rateLimiter();
   const streamFeedback = feedbackEvents(store.db,shutdown);
@@ -670,6 +670,6 @@ export async function redirectSignedInHome(store: Store, req: IncomingMessage, r
   return true;
 }
 
-export function makeServer(store: Store, service: ImageService = resource, getShareMail = taskShareMail) {
+export function makeServer(store: Store, service: ImageService = resource, getShareMail = () => taskShareMail(store)) {
   return createServer({ requestTimeout: 30000, headersTimeout: 15000 }, makeApiHandler(store, service, getShareMail));
 }

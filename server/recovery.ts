@@ -90,7 +90,7 @@ export async function requestPasswordReset(store:Store,value:unknown,mail:MailSe
 
   const active = {...key,'challenge.reference':reference};
   try {
-    await sendPasswordResetCode(mail,email,reference,code);
+    await sendPasswordResetCode(store,mail,email,reference,code);
   } catch {
     console.error('MeTeam password recovery email delivery failed');
     if (sameAccount && !previous.deliveryPending && previous.expiresAt > new Date()) {

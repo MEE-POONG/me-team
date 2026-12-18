@@ -1,5 +1,7 @@
 import nodemailer, { type SendMailOptions } from 'nodemailer';
 import { resetCodeLifetimeMinutes } from '../shared/password-recovery.ts';
+import { emailPresentation } from './email-presentation.ts';
+import type { Store } from './mongo.ts';
 import { ApiError } from './task-validation.ts';
 
 type MailPresentation = {html:string;attachments?:SendMailOptions['attachments']};
@@ -72,9 +74,12 @@ export function recoveryMail(env:MailEnvironment = process.env):MailSender | nul
   return smtpMail(env);
 }
 
-export function sendPasswordResetCode(mail:MailSender,email:string,reference:string,code:string) {
-  return mail.send(email,`รหัสตั้งรหัสผ่าน MeTeam ใหม่ [${reference}]`,
-    `เลขอ้างอิง ${reference}\nรหัสตั้งรหัสผ่านใหม่ ${code}\n\n`+
-    `กรอกรหัส 8 หลักในหน้าลืมรหัสผ่านที่แสดงเลขอ้างอิงตรงกัน รหัสใช้ได้ ${resetCodeLifetimeMinutes} นาทีหลังจากส่งคำขอ\n\n`+
-    'หากคุณไม่ได้ส่งคำขอนี้ คุณสามารถละเว้นอีเมลฉบับนี้ได้');
+export async function sendPasswordResetCode(store:Store | undefined,mail:MailSender,email:string,reference:string,code:string) {
+  const instruction = 'กรอกรหัส 8 หลักในหน้าลืมรหัสผ่านที่แสดงเลขอ้างอิงตรงกัน';
+  const note = `รหัสใช้ได้ ${resetCodeLifetimeMinutes} นาทีหลังจากส่งคำขอ`;
+  const footer = 'กรุณาเก็บรหัสนี้ไว้เป็นความลับ หากคุณไม่ได้ส่งคำขอนี้ สามารถละเว้นอีเมลฉบับนี้ได้';
+  const text = `เลขอ้างอิง ${reference}\nรหัสตั้งรหัสผ่านใหม่ ${code}\n\n${instruction} ${note}\n\n${footer}`;
+  return mail.send(email,`รหัสตั้งรหัสผ่าน MeTeam ใหม่ [${reference}]`,text,await emailPresentation(store,{
+    title:'ตั้งรหัสผ่าน MeTeam ใหม่',instruction,note,footer,code,reference,codeLabel:'รหัสตั้งรหัสผ่านใหม่',
+  }));
 }

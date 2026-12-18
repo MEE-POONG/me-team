@@ -35,7 +35,8 @@ try {
   throw error;
 }
 const shutdown = new AbortController();
-const api = makeApiHandler(store,undefined,undefined,undefined,shutdown.signal);
+const getShareMail = () => taskShareMail(store);
+const api = makeApiHandler(store,undefined,getShareMail,undefined,shutdown.signal);
 const server = createServer((req,res) => {
   const path = req.url?.split('?',1)[0] ?? '';
   if (path.startsWith('/api/') || publicProjectPage.test(path) || isMcpPath(path)) return void api(req,res);
@@ -61,7 +62,7 @@ let processingMail = false;
 const mailTimer = setInterval(async () => {
   if (processingMail) return;
   processingMail = true;
-  try { await processCollaborationMail(store,taskShareMail); }
+  try { await processCollaborationMail(store,getShareMail); }
   catch { console.error('MeTeam collaboration mail check failed'); }
   finally { processingMail = false; }
 },15000);
