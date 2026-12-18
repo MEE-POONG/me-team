@@ -361,13 +361,15 @@ export async function detachMember(store:Store,workspaceId:string,userId:string,
   if (!removed.deletedCount) throw new ApiError(404,'ไม่พบสมาชิกในกลุ่มนี้');
   await rows(store,'project_join_requests').deleteMany({workspaceId,userId},options);
   await closeCollaborationGrants(store,{workspaceId,recipientId:userId,excludeId:excludeCollaborationId},actorId);
-  const projects = store.db.collection<{_id:string;name:string;workspaceId:string;memberIds?:string[];managerIds?:string[];assigneeIds?:string[]}>('projects');
+  const projects = store.db.collection<{
+    _id:string;name:string;workspaceId:string;memberIds?:string[];managerIds?:string[];assigneeIds?:string[];teamJoinQuotaExemptUserIds?:string[];
+  }>('projects');
   const affectedProjects = await projects.find(
     {workspaceId,$or:[{memberIds:userId},{managerIds:userId},{assigneeIds:userId}]},
     {...options,projection:{name:1,memberIds:1,managerIds:1,assigneeIds:1}},
   ).toArray();
-  await projects.updateMany({workspaceId,$or:[{memberIds:userId},{managerIds:userId},{assigneeIds:userId}]},
-    {$pull:{memberIds:userId,managerIds:userId,assigneeIds:userId}},options);
+  await projects.updateMany({workspaceId,$or:[{memberIds:userId},{managerIds:userId},{assigneeIds:userId},{teamJoinQuotaExemptUserIds:userId}]},
+    {$pull:{memberIds:userId,managerIds:userId,assigneeIds:userId,teamJoinQuotaExemptUserIds:userId}},options);
   for (const project of affectedProjects) {
     const previousRole = project.managerIds?.includes(userId) ? 'manager'
       : project.assigneeIds?.includes(userId) ? 'responsible'

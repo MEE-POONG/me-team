@@ -13,6 +13,13 @@ export type BillingReturn = {
 const currency = new Intl.NumberFormat('th-TH', { style: 'currency', currency: 'THB', minimumFractionDigits: 0 });
 const date = new Intl.DateTimeFormat('th-TH', { dateStyle: 'long', timeStyle: 'short', timeZone: 'Asia/Bangkok' });
 const { free, individual, team } = billingPlans;
+const meCoinMethods = 'ชำระเป็นเงินบาทผ่าน MeCoin แนะนำ PromptPay และรองรับบัตร';
+const closedNotices = {
+  failed: 'ชำระเงินไม่สำเร็จ สามารถเปิด Checkout ใหม่ได้',
+  expired: 'รายการชำระเงินหมดอายุ สามารถเปิด Checkout ใหม่ได้',
+  cancelled: 'รายการชำระเงินถูกยกเลิก',
+  refunded: 'รายการนี้คืนเงินเต็มจำนวนแล้ว ตรวจสิทธิ์ปัจจุบันได้ในหน้าแพ็กเกจ',
+};
 
 export const billingMarkup = `<div data-billing-panel>
   <p class="form-help" role="status" data-billing-status></p>
@@ -33,17 +40,19 @@ export const billingMarkup = `<div data-billing-panel>
       <h3>${individual.label} · ${currency.format(individual.priceBaht)} / ปี</h3>
       <p class="form-help">${creationLimitText('individual')}</p>
       <p class="form-help">${joinedLimitText('individual')}</p>
+      <p class="form-help" data-mecoin-payment-methods="individual" hidden>${meCoinMethods}</p>
       <button type="button" class="primary billing-checkout" data-checkout="individual" hidden>ซื้อแพ็กเกจรายบุคคล</button>
     </section>
     <section class="billing-plan">
       <h3>${team.label} · ${currency.format(team.priceBaht)} / ปี</h3>
       <p class="form-help">${creationLimitText('team')}</p>
-      <p class="form-help">การเข้าร่วมโปรเจกต์ใช้โควตาของบัญชีแต่ละคน</p>
+      <p class="form-help">สมาชิกใช้สิทธิ์ทีมในการเข้าร่วมโปรเจกต์ของพื้นที่ แพ็กเกจหมดอายุแล้ว สิทธิ์ทีมที่ใช้เข้าร่วมไปแล้วยังได้รับการยกเว้นโควตาส่วนตัว</p>
       <label class="field billing-team-picker" data-billing-team-picker hidden>พื้นที่ทีม
         <select data-billing-team><option value="">เลือกทีม</option></select>
       </label>
       <p class="form-help" data-team-status></p>
       <p class="form-help" data-team-expiry hidden></p>
+      <p class="form-help" data-mecoin-payment-methods="team" hidden>${meCoinMethods}</p>
       <button type="button" class="primary billing-checkout" data-checkout="team" hidden>ซื้อแพ็กเกจทีม</button>
     </section>
   </div>
@@ -71,6 +80,8 @@ export function bindBillingPanel(
   const teamSelect = panel.querySelector<HTMLSelectElement>('[data-billing-team]');
   const teamStatus = panel.querySelector<HTMLElement>('[data-team-status]');
   const teamExpiry = panel.querySelector<HTMLElement>('[data-team-expiry]');
+  const individualMethods = panel.querySelector<HTMLElement>('[data-mecoin-payment-methods="individual"]');
+  const teamMethods = panel.querySelector<HTMLElement>('[data-mecoin-payment-methods="team"]');
   const unavailable = panel.querySelector<HTMLElement>('[data-checkout-unavailable]');
   const individualCheckout = panel.querySelector<HTMLButtonElement>('[data-checkout="individual"]');
   const teamCheckout = panel.querySelector<HTMLButtonElement>('[data-checkout="team"]');
@@ -89,17 +100,21 @@ export function bindBillingPanel(
   if (teams.some(workspace => workspace.id === initialTeam)) teamSelect.value = initialTeam;
   teamPicker.hidden = !teams.length;
 
+  function awaitingConfirmation(result: BillingStatus | null) {
+    return Boolean(sessionId && !result?.checkoutConfirmed && !result?.checkoutWorkspaceMissing && !result?.checkoutClosed);
+  }
+
   function syncActions(busy = false) {
-    const pending = sessionId && !billing?.checkoutConfirmed && !billing?.checkoutWorkspaceMissing;
-    const disabled = busy || !billing?.checkoutEnabled || Boolean(pending);
-    individualCheckout.disabled = disabled;
+    const disabled = busy || awaitingConfirmation(billing);
+    individualCheckout.disabled = disabled || !billing?.checkoutEnabled;
     teamCheckout.disabled = disabled || !billing?.team?.canCheckout;
     refresh.disabled = busy;
     teamSelect.disabled = busy;
   }
 
   function showBilling(result: BillingStatus) {
-    const { plan, createdProjects, projectLimit, joinedProjects, joinedLimit, paidUntil, checkoutEnabled, checkoutConfirmed, checkoutWorkspaceMissing } = result;
+    const { plan, createdProjects, projectLimit, joinedProjects, joinedLimit, paidUntil, checkoutEnabled,
+      checkoutProvider, checkoutConfirmed, checkoutWorkspaceMissing, checkoutClosed } = result;
     const selectedTeam = result.team;
     const projectLabel = billingPlans[plan].excludesCompleted ? 'โปรเจกต์ของบัญชีที่ยังไม่เสร็จ' : 'โปรเจกต์ที่สร้างด้วยโควตาบัญชี';
     current.textContent = `แพ็กเกจบัญชี · ${billingPlans[plan].label}`;
@@ -107,8 +122,8 @@ export function bindBillingPanel(
       ? `${projectLabel} ${createdProjects} โปรเจกต์ · สร้างเพิ่มได้ไม่จำกัด`
       : `${projectLabel} ${createdProjects} จาก ${projectLimit} โปรเจกต์`;
     joined.textContent = joinedLimit === null
-      ? `เข้าร่วมแล้ว ${joinedProjects} โปรเจกต์ · เข้าร่วมเพิ่มได้ไม่จำกัด`
-      : `เข้าร่วมแล้ว ${joinedProjects} จาก ${joinedLimit} โปรเจกต์`;
+      ? `เข้าร่วมด้วยสิทธิ์บัญชี ${joinedProjects} โปรเจกต์ · เข้าร่วมเพิ่มได้ไม่จำกัด`
+      : `ใช้โควตาเข้าร่วมส่วนตัว ${joinedProjects} จาก ${joinedLimit} โปรเจกต์`;
     expiry.hidden = !paidUntil;
     if (paidUntil) expiry.textContent = `ใช้ได้ถึง ${date.format(new Date(paidUntil))} น.`;
     details.hidden = false;
@@ -126,19 +141,23 @@ export function bindBillingPanel(
     if (checkoutEnabled && selectedTeam && !selectedTeam.lifetime && !selectedTeam.canCheckout) {
       teamStatus.textContent += ' · เจ้าของทีมเป็นผู้จัดการแพ็กเกจ';
     }
-    unavailable.hidden = checkoutEnabled;
+    unavailable.hidden = checkoutEnabled || Boolean(selectedTeam?.canCheckout);
+    individualMethods.hidden = checkoutProvider !== 'mecoin' || plan === 'legacy_plus';
+    teamMethods.hidden = selectedTeam?.checkoutProvider !== 'mecoin';
     individualCheckout.hidden = !checkoutEnabled || plan === 'legacy_plus';
     individualCheckout.textContent = plan === 'individual' ? 'ต่ออายุแพ็กเกจรายบุคคล' : 'ซื้อแพ็กเกจรายบุคคล';
-    teamCheckout.hidden = !checkoutEnabled || !selectedTeam?.canCheckout;
+    teamCheckout.hidden = !selectedTeam?.canCheckout;
     teamCheckout.textContent = selectedTeam?.paidUntil ? 'ต่ออายุแพ็กเกจทีม' : 'ซื้อแพ็กเกจทีม';
 
-    const notice = returned?.outcome === 'cancelled' ? 'ยกเลิกการชำระเงินแล้ว'
+    const cancelledReturn = returned?.outcome === 'cancelled';
+    const notice = cancelledReturn ? 'ออกจากหน้าชำระเงินแล้ว'
       : checkoutWorkspaceMissing ? 'ยืนยันการชำระเงินแล้ว แต่พื้นที่ทีมถูกลบ กรุณาติดต่อทีมพัฒนา'
       : checkoutConfirmed ? 'ยืนยันการชำระเงินแล้ว'
+      : checkoutClosed ? closedNotices[checkoutClosed]
       : !sessionId && returned?.outcome === 'success' ? 'ตรวจสอบหมายเลขรายการชำระเงินไม่ได้' : '';
     const pending = !notice && sessionId ? 'กำลังรอระบบยืนยันการชำระเงิน กดตรวจสถานะอีกครั้งได้' : '';
     if (status.textContent !== pending) status.textContent = pending;
-    if (checkoutConfirmed || checkoutWorkspaceMissing) returned?.clear();
+    if (checkoutConfirmed || checkoutWorkspaceMissing || checkoutClosed || cancelledReturn) returned?.clear();
     if (notice === lastCheckoutNotice) return '';
     lastCheckoutNotice = notice;
     return notice;
@@ -161,7 +180,7 @@ export function bindBillingPanel(
       if (!active()) return;
       billing = result;
       notice = showBilling(result);
-      if (sessionId && !result.checkoutConfirmed && !result.checkoutWorkspaceMissing && ++attempts < 6) {
+      if (awaitingConfirmation(result) && ++attempts < 6) {
         timer = setTimeout(() => { if (active()) void loadBilling(false); }, 2000);
       }
     } catch (e) {
@@ -182,7 +201,8 @@ export function bindBillingPanel(
   }
 
   async function checkout(button: HTMLButtonElement, plan: CheckoutPlan) {
-    if (button.disabled || !billing?.checkoutEnabled) return;
+    const allowed = plan === 'team' ? billing?.team?.canCheckout : billing?.checkoutEnabled;
+    if (button.disabled || !allowed) return;
     clearTimeout(timer);
     syncActions(true);
     setLoadingNotice(dialog, 'กำลังเปิดหน้าชำระเงิน…');
@@ -207,6 +227,7 @@ export function bindBillingPanel(
     teamStatus.textContent = '';
     teamExpiry.hidden = true;
     teamCheckout.hidden = true;
+    teamMethods.hidden = true;
     void loadBilling();
   };
   individualCheckout.onclick = () => { void checkout(individualCheckout, 'individual'); };

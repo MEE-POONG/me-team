@@ -12,6 +12,14 @@ function hasTeamPlan(workspace:QuotaWorkspace, now:number) {
   return workspace.teamProLifetime === true || Boolean(activeBillingExpiry(workspace.paidUntil,now));
 }
 
+async function activeTeamWorkspaceIds(store:Store, workspaceIds:string[], now:number) {
+  if (!workspaceIds.length) return [];
+  const groups = await rows(store,'workspaces').find<QuotaWorkspace>({
+    _id:{$in:workspaceIds},type:'group',$or:[{teamProLifetime:true},{paidUntil:{$type:'string'}}],
+  },{session:store.session,projection:{teamProLifetime:1,paidUntil:1}}).toArray();
+  return groups.filter(group => hasTeamPlan(group,now)).map(group => group._id);
+}
+
 async function projectAccount(store:Store, userId:string, lock = false) {
   const users = store.db.collection<ProjectAccount>('users');
   const filter = {_id:userId};
@@ -34,10 +42,7 @@ async function ownProjectFilter(store:Store, userId:string, demo:ProjectAccount[
   const options = {session:store.session};
   const owned = await ownedWorkspaceIds(store,userId);
   const createdIn = await rows(store,'projects').distinct<string>('workspaceId',{creatorId:userId,demoSeed:{$ne:true}},options);
-  const groups = await rows(store,'workspaces').find<QuotaWorkspace>({
-    _id:{$in:[...new Set([...owned,...createdIn])]},type:'group',$or:[{teamProLifetime:true},{paidUntil:{$type:'string'}}],
-  },{...options,projection:{teamProLifetime:1,paidUntil:1}}).toArray();
-  const teamIds = groups.filter(group => hasTeamPlan(group,now)).map(group => group._id);
+  const teamIds = await activeTeamWorkspaceIds(store,[...new Set([...owned,...createdIn])],now);
   return {
     demoSeed:{$ne:true},
     workspaceId:{$nin:teamIds},
@@ -67,17 +72,19 @@ async function countProjects(store:Store, filter:Document, excludesCompleted:boo
   return count;
 }
 
-async function joinedProjects(store:Store, userId:string, limit?:number) {
+async function joinedProjects(store:Store, userId:string, now:number, limit?:number) {
   const owned = await ownedWorkspaceIds(store,userId);
   const shared = await projectShareScopes(store,userId);
   const options = {session:store.session};
   const memberWorkspaceIds = await rows(store,'members').distinct<string>('workspaceId',{userId},options);
+  const teamIds = await activeTeamWorkspaceIds(store,memberWorkspaceIds,now);
   const collaborations = await rows(store,'collaboration_invitations').find<{workspaceId:string;scopeId:string}>({
     scopeType:'project',recipientId:userId,status:'accepted',role:{$in:['helper','responsible']},
     $expr:{$eq:['$scopeId','$projectId']},$or:[{requiresMembership:false},{workspaceId:{$in:memberWorkspaceIds}}],
   },{...options,projection:{scopeId:1,workspaceId:1}}).toArray();
   return rows(store,'projects').countDocuments({
-    creatorId:{$ne:userId},demoSeed:{$ne:true},
+    creatorId:{$ne:userId},demoSeed:{$ne:true},workspaceId:{$nin:teamIds},
+    $nor:[{workspaceId:{$in:memberWorkspaceIds},teamJoinQuotaExemptUserIds:userId}],
     $and:[
       {$or:[{memberIds:userId},...shared.map(scope=>({workspaceId:scope.workspaceId,_id:{$in:scope.projectIds}})),
         ...collaborations.map(scope=>({workspaceId:scope.workspaceId,_id:scope.scopeId}))]},
@@ -95,7 +102,7 @@ export async function projectQuota(store:Store, userId:string) {
   return {
     plan,projectLimit,joinedLimit,paidUntil,
     createdProjects:await countProjects(store,filter,excludesCompleted),
-    joinedProjects:await joinedProjects(store,userId),
+    joinedProjects:await joinedProjects(store,userId,now),
   };
 }
 
@@ -151,16 +158,26 @@ export async function requireProjectSlot(
 
 export async function requireJoinedProjectSlot(store:Store, userId:string, project:{_id:string;creatorId?:string;workspaceId:string}) {
   if (project.creatorId === userId) return;
-  if (!project.creatorId && await rows(store,'members').findOne({workspaceId:project.workspaceId,userId,role:'owner'},
-    {session:store.session,projection:{_id:1}})) return;
+  const options = {session:store.session};
+  const membership = await rows(store,'members').findOne({workspaceId:project.workspaceId,userId},
+    {...options,projection:{role:1}});
+  if (!project.creatorId && membership?.role === 'owner') return;
   const account = await projectAccount(store,userId,true);
-  const {joinedLimit} = billingPlans[accountBillingPlan(account).plan];
-  const member = Boolean(await rows(store,'members').findOne({workspaceId:project.workspaceId,userId},
-    {session:store.session,projection:{_id:1}}));
-  if (joinedLimit !== null &&
-      !await projectShareAccess(store,userId,project._id,project.workspaceId) &&
-      !await hasCollaborationProjectGrant(store,userId,project.workspaceId,project._id,member) &&
-      await joinedProjects(store,userId,joinedLimit) >= joinedLimit) {
-    throw new ApiError(409,`บัญชีฟรีเข้าร่วมโปรเจกต์ของผู้อื่นได้สูงสุด ${joinedLimit} โปรเจกต์`);
+  const now = Date.now();
+  const projectKey = {_id:project._id,workspaceId:project.workspaceId};
+  const projects = store.db.collection<{_id:string;workspaceId:string;teamJoinQuotaExemptUserIds?:string[]}>('projects');
+  if (membership && (await activeTeamWorkspaceIds(store,[project.workspaceId],now)).length) {
+    // Store the waiver with the join so a later expiration does not consume a personal slot.
+    await projects.updateOne(projectKey,{$addToSet:{teamJoinQuotaExemptUserIds:userId}},options);
+    return;
   }
+  if (await projectShareAccess(store,userId,project._id,project.workspaceId) ||
+      await hasCollaborationProjectGrant(store,userId,project.workspaceId,project._id,Boolean(membership))) return;
+  const {joinedLimit} = billingPlans[accountBillingPlan(account,now).plan];
+  if (joinedLimit !== null && await joinedProjects(store,userId,now,joinedLimit) >= joinedLimit) {
+    throw new ApiError(409,`บัญชีฟรีใช้โควตาเข้าร่วมส่วนตัวได้สูงสุด ${joinedLimit} โปรเจกต์`);
+  }
+  // A fresh join after all previous grants ended uses the current plan.
+  await projects.updateOne({...projectKey,teamJoinQuotaExemptUserIds:userId},
+    {$pull:{teamJoinQuotaExemptUserIds:userId}},options);
 }

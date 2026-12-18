@@ -225,3 +225,20 @@ test('project invitations count once against the account join quota and a move r
   assert.equal(await rows(store,'project_shares').countDocuments({projectId:projects[3]}),0);
   assert.equal((await guest.call('GET','billing')).joinedProjects,2);
 });
+
+test('outside recipients of paid-team shares still use their personal join quota',async t => {
+  const {store,client} = await fixture(t);
+  const owner = client(), guest = client();
+  const email = 'paid-team-outside-reader@example.test';
+  await owner.register('paid-team-sharer@example.test');
+  await guest.register(email);
+  const {id:workspaceId} = await owner.call('POST','workspaces',{name:'Paid team',type:'group'},201);
+  await rows(store,'workspaces').updateOne({_id:workspaceId},{$set:{paidUntil:new Date(Date.now()+86400000).toISOString()}});
+  for (let index = 0; index < 4; index++) {
+    const {id} = await owner.call('POST','projects',{workspaceId,name:`Paid team share ${index}`},201);
+    await owner.call('POST',`projects/${id}/shares`,{delivery:'account',identifier:email});
+    const [invite] = (await guest.state()).projectInvites;
+    await guest.call('POST','project-shares/accept',{inviteId:invite.id},index === 3 ? 409 : 200);
+  }
+  assert.equal((await guest.call('GET','billing')).joinedProjects,3);
+});
