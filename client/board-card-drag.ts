@@ -2,6 +2,8 @@ import Sortable, { type SortableEvent } from 'sortablejs';
 
 export const boardCardControls = 'button:not(.mt-board-open),a,input,select,textarea,summary,[popover],[contenteditable]';
 const dragItem = '[data-board-drag-card]';
+const cardSelector = '[data-board-card], [data-board-completion-card]';
+const dragTolerance = 5;
 const placementLane = (element:Element) => element.closest<HTMLElement>('[data-lane]')?.dataset.lane;
 
 type Options = {
@@ -20,9 +22,34 @@ function releaseLane(event:Event | undefined) {
 }
 
 export function bindBoardCardDrag(board:HTMLElement, options:Options) {
-  const lists = Array.from(board.querySelectorAll<HTMLElement>('.mt-card-list'));
+  const lists = board.querySelector(dragItem) ? Array.from(board.querySelectorAll<HTMLElement>('.mt-card-list')) : [];
   const listeners = new AbortController();
+  const capture = {capture:true,signal:listeners.signal};
   let disposed = false;
+  let press: {id:number; x:number; y:number; moved:boolean} | undefined;
+
+  board.addEventListener('pointerdown',event=>{
+    if (!event.isPrimary || event.button !== 0) return;
+    const target = event.target instanceof Element ? event.target : null;
+    press = target?.closest(cardSelector) && !target.closest(boardCardControls)
+      ? {id:event.pointerId,x:event.clientX,y:event.clientY,moved:false}
+      : undefined;
+  },capture);
+  function trackPress(event:PointerEvent) {
+    if (!press || press.id !== event.pointerId || (event.type === 'pointermove' && !(event.buttons & 1))) return;
+    if (event.type === 'pointercancel' ||
+        Math.max(Math.abs(event.clientX - press.x),Math.abs(event.clientY - press.y)) >= dragTolerance) press.moved = true;
+  }
+  for (const name of ['pointermove','pointerup','pointercancel'] as const) document.addEventListener(name,trackPress,capture);
+  board.addEventListener('click',event=>{
+    if (event.detail === 0) return;
+    // Releasing a fallback drag over the original card can still produce a click.
+    const moved = press?.moved;
+    press = undefined;
+    if (!moved) return;
+    event.preventDefault();
+    event.stopPropagation();
+  },capture);
 
   function canPlace(list:HTMLElement,card:HTMLElement) {
     const column = placementLane(list);
@@ -54,13 +81,13 @@ export function bindBoardCardDrag(board:HTMLElement, options:Options) {
 
   const instances = lists.map(list=>Sortable.create(list,{
     group:{name:'me-team-board-cards',put:(target,source,card)=>board.contains(source.el) && canPlace(target.el,card)},
-    draggable:'[data-board-card], [data-board-completion-card]',
+    draggable:cardSelector,
     filter:(_event,target)=>Boolean(target.closest(boardCardControls)) || !target.closest(dragItem),
     preventOnFilter:false,
     direction:'vertical',
     forceFallback:true,
     fallbackOnBody:true,
-    fallbackTolerance:5,
+    fallbackTolerance:dragTolerance,
     delay:150,
     delayOnTouchOnly:true,
     touchStartThreshold:4,
@@ -69,6 +96,7 @@ export function bindBoardCardDrag(board:HTMLElement, options:Options) {
     scrollSensitivity:44,
     onMove:({to,dragged})=>canPlace(to,dragged),
     onStart() {
+      if (press) press.moved = true;
       board.dataset.boardDragging = '';
       const preview = Sortable.ghost;
       if (!preview) return;

@@ -481,7 +481,7 @@ function boardCard(task: Task, env: ViewEnv) {
     && (env.taskBoard ? env.onMoveBoardCard && env.visibleBoardIds.length > 1 : !task.boardOnly);
   const people = boardPeople(task,env);
   return `<article class="mt-card mt-board-card" data-board-card="${id}"${canPlace ? ` data-board-drag-card="${id}"` : ''}>
-    <button type="button" class="mt-board-open" title="ดับเบิลคลิกเพื่อดูรายละเอียด · ${title}" aria-haspopup="dialog"${membershipNotice ? ` aria-describedby="mt-move-membership-${id}"` : ''} data-action="board-open" data-id="${id}">
+    <button type="button" class="mt-board-open" title="คลิกเพื่อดูรายละเอียด${canPlace ? ' · กดค้างแล้วลากเพื่อย้าย' : ''} · ${title}" aria-haspopup="dialog"${membershipNotice ? ` aria-describedby="mt-move-membership-${id}"` : ''} data-action="board-open" data-id="${id}">
       ${taskCover(task,'mt-card-cover')}<span class="mt-card-tags">${env.showProject && task.projectId ? projectTag(task, env) : ''}${priority(task)}</span>
       <span><strong>${title}${task.blocked ? ' <span class="mt-blocked" title="ติดปัญหา">!</span>' : ''}</strong>${workspaceRef(task, env)}</span>
       ${checklistProgress(task)}
@@ -661,17 +661,11 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
       el.dataset.key === button.dataset.key && el.dataset.status === button.dataset.status);
     target?.focus({ preventScroll: true });
   }
-  container.ondblclick = event => {
-    const card = closest(event.target,'[data-board-card]');
-    if (!card || closest(event.target,boardCardControls) || closest(event.target,'[data-touch-drag]')) return;
-    ctx.onOpen(card.dataset.boardCard);
-  };
   container.onclick = event => {
-    const touch = event instanceof PointerEvent && event.pointerType === 'touch';
     const button = closest(event.target, '[data-action]');
     if (!button) {
-      if (closest(event.target, 'button, a, input, select, textarea, [popover], [data-touch-drag]')) return;
-      const row = closest(event.target,touch ? '[data-row], [data-board-card]' : '[data-row]');
+      if (closest(event.target, `${boardCardControls}, [data-touch-drag]`)) return;
+      const row = closest(event.target,'[data-row], [data-board-card]');
       if (row) ctx.onOpen(row.dataset.row ?? row.dataset.boardCard);
       return;
     }
@@ -685,8 +679,6 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
     switch (action) {
       case 'complete-empty-board': ctx.completionCard?.complete?.(); return;
       case 'board-open':
-        if (event.detail === 0 || touch) ctx.onOpen(id);
-        return;
       case 'open-parent':
       case 'open': ctx.onOpen(id); return;
       case 'task-details': ctx.onDetails(id); return;
@@ -782,7 +774,7 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
     return completion?.id === id ? completion : ctx.tasks.find(task => task.id === id);
   }
   if (!board) return;
-  if (board.querySelector('[data-board-drag-card]')) {
+  if (board.querySelector('[data-board-card], [data-board-drag-card]')) {
     disposeBoardCardDrag = bindBoardCardDrag(board,{
       canPlace(id,column) {
         const task = draggableTask(id);

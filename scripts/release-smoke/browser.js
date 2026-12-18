@@ -181,9 +181,20 @@ async (sessionPage, staging) => {
       assert(!await detail.locator('[data-act="open-board"]').count(),'Board cards must not offer another board');
     }
     const card = member.locator(`[data-board-card="${cardId}"]`);
-    await card.locator('.mt-board-open').click();
-    assert(member.url() === boardUrl && !await detail.count(), 'A single pointer click opened card details');
-    await card.locator('.mt-board-open').dblclick();
+    const opener = card.locator('.mt-board-open');
+    if (await card.getAttribute('data-board-drag-card')) {
+      const bounds = await opener.boundingBox();
+      assert(bounds,'The draggable card opener is not visible');
+      const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2;
+      await member.mouse.move(x,y);
+      await member.mouse.down();
+      try {
+        await member.mouse.move(x + 12,y,{steps:4});
+        await member.locator('.mt-board-drag-preview').waitFor();
+      } finally { await member.mouse.up(); }
+      assert(member.url() === boardUrl && !await detail.count(),'Releasing a drag over the same card opened its details');
+    }
+    await opener.click();
     await expectCardDetails();
     await detail.getByRole('button',{name:'ปิดหน้าต่าง',exact:true}).click();
     for (const selector of ['.mt-card-id','[data-action="task-details"]']) {
@@ -1219,7 +1230,7 @@ async (sessionPage, staging) => {
     assert(cardReply.status() === 201, 'Could not save board card');
     const cardId = (await cardReply.json()).id;
     await settleNotice(member,'สร้างการ์ดแล้ว');
-    await member.locator(`[data-board-card="${cardId}"] .mt-board-open`).dblclick();
+    await member.locator(`[data-board-card="${cardId}"] .mt-board-open`).click();
     const cardDetail = member.getByRole('dialog',{name:cardTitle,exact:true});
     await cardDetail.getByRole('button',{name:'เพิ่มงานย่อย',exact:true}).click();
     const child = member.getByRole('dialog',{name:'สร้างงานย่อย',exact:true});
