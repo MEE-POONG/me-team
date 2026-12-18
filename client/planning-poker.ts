@@ -163,6 +163,7 @@ export function openPlanningPoker(options: Options) {
 
   const timer = window.setInterval(refresh, 4500);
   document.addEventListener('visibilitychange', refresh, { signal: listeners.signal });
+  document.addEventListener('planning-poker-changed',refresh,{signal:listeners.signal});
   dialog.addEventListener('close', () => {
     clearInterval(timer);
     listeners.abort();

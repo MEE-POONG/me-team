@@ -5,7 +5,7 @@ import { currentUser, startSession, signOut, authenticate, createAccount, regist
 import { editProjectSequence } from './project-sequence.ts';
 import { decideProjectMembership, readProjectDiscovery, requestProjectMembership, saveProjectDiscovery } from './project-discovery.ts';
 import { listOwnFeedback, readFeedbackReceipt, readOwnFeedback, replyToOwnFeedback, setOwnFeedbackRead, submitFeedback } from './feedback.ts';
-import { feedbackEvents } from './feedback-events.ts';
+import { workspaceEvents, workspaceEventVisible } from './workspace-events.ts';
 import { commitProjectImport, previewProjectImport } from './project-import.ts';
 import { projectImportCommitPath, projectImportPreviewPath } from '../shared/project-import.ts';
 import { applyTrackedBoardMove, readBoardMoveReceipt } from './board-move-receipts.ts';
@@ -369,7 +369,7 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
 export function makeApiHandler(store: Store, service: ImageService = resource, getShareMail = () => taskShareMail(store), getBilling = billingConfig,
   shutdown?:AbortSignal, getMeCoin = meCoinConfig) {
   const throttle = rateLimiter();
-  const streamFeedback = feedbackEvents(store.db,shutdown);
+  const streamWorkspace = workspaceEvents(store,shutdown);
   return async (req: IncomingMessage, res: ServerResponse) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'same-origin');
@@ -423,20 +423,25 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       const feedbackReceipt = method === 'GET' && /^\/api\/feedback\/submissions\/([\w-]+)$/.exec(path);
       const feedbackThread = /^\/api\/feedback\/threads\/([\w-]{1,128})(\/replies)?$/.exec(path);
       const feedbackStream = method === 'GET' && path === '/api/feedback/events';
-      if (feedbackReceipt || feedbackThread || feedbackStream || path === '/api/feedback') {
+      const workspaceStream = method === 'GET' && path === '/api/workspace/events';
+      if (feedbackReceipt || feedbackThread || feedbackStream || workspaceStream || path === '/api/feedback') {
         const user = await currentUser(store, req);
         if (!user) throw new ApiError(401, 'กรุณาเข้าสู่ระบบ');
         if (user.demo) throw new ApiError(403, 'กรุณาเข้าสู่ระบบด้วยบัญชีจริงเพื่อส่งข้อเสนอแนะ');
         if (feedbackReceipt) return json(res,200,await readFeedbackReceipt(store,user.id,feedbackReceipt[1]));
-        if (feedbackStream) {
+        if (feedbackStream || workspaceStream) {
           checkOrigin(req);
           if (url.searchParams.has('account') && url.searchParams.get('account') !== user.id)
             throw new ApiError(409,'บัญชีที่เปิดอยู่ในแท็บนี้เปลี่ยนแล้ว กรุณาโหลดหน้าล่าสุด');
           throttle(req,`${path}/${user.id}`,90);
-          return streamFeedback(res,async ()=>{
-            const viewer = await currentUser(store,req);
-            return Boolean(viewer && !viewer.demo && viewer.id === user.id);
-          },user.id);
+          return streamWorkspace(res,{
+            initial:feedbackStream ? 'feedback' : 'sync',
+            authorized:async ()=>{
+              const viewer = await currentUser(store,req);
+              return Boolean(viewer && !viewer.demo && viewer.id === user.id);
+            },
+            accepts:(topic,change)=>(!feedbackStream || topic === 'feedback') && workspaceEventVisible(store,user.id,topic,change),
+          });
         }
         if (feedbackThread) {
           const [,id,replies] = feedbackThread;

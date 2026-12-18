@@ -82,6 +82,64 @@ async function fixture(t, getShareMail?:()=>TaskShareMail | null) {
   };
 }
 
+test('workspace events refresh real accounts without signaling private work to other members', {timeout:30000}, async t => {
+  const client = await fixture(t);
+  const owner = client(), member = client();
+  const {id:ownerId} = await owner.register('stream-owner@example.test');
+  const {id:memberId} = await member.register('stream-member@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมทดสอบ'},201);
+  const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
+  await member.call('POST','join',{token});
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์ทดสอบ'},201);
+  const {id:taskId} = await owner.call('POST','tasks',{workspaceId,projectId,title:'งานส่วนตัวในทีม',workflow:'easy'},201);
+  const path = 'workspace/events';
+  await client().call('GET',path,undefined,401);
+  await member.call('GET',path + '?account=' + ownerId,undefined,409);
+  await member.call('GET',`tasks/${taskId}`,undefined,404);
+
+  const streams = await Promise.all([owner.request('GET',path),member.request('GET',path)]);
+  const readers = streams.map(response=>response.body!.getReader());
+  function events(reader:typeof readers[number]) {
+    let buffer = '';
+    let event:RegExpExecArray | null;
+    const utf8 = new TextDecoder();
+    return async function next() {
+      while (!(event = /event: ([\w-]+)\ndata: \{\}\n\n/.exec(buffer))) {
+        const result = await reader.read();
+        assert.equal(result.done,false,'stream closed before next event');
+        buffer += utf8.decode(result.value,{stream:true});
+      }
+      buffer = buffer.slice(event.index + event[0].length);
+      return event[1];
+    };
+  }
+  const [ownerEvent,memberEvent] = readers.map(events);
+  const deadline = setTimeout(()=>void Promise.allSettled(readers.map(reader=>reader.cancel())),10000);
+  try {
+    for (const response of streams) assert.match(response.headers.get('content-type')!,/^text\/event-stream/);
+    async function ready(read:()=>Promise<string>) {
+      while (await read() !== 'sync') {}
+    }
+    await Promise.all([ready(ownerEvent),ready(memberEvent)]);
+    await owner.call('PATCH',`tasks/${taskId}`,{title:'เปลี่ยนชื่อแล้ว',status:'doing',version:1});
+    await rows(owner.store,'access_notifications').insertOne({_id:randomUUID(),userId:memberId});
+    async function nextChange(read:()=>Promise<string>) {
+      let topic:string;
+      do { topic = await read(); } while (topic === 'sync');
+      return topic;
+    }
+    assert.equal(await nextChange(ownerEvent),'work');
+    assert.equal(await nextChange(memberEvent),'inbox');
+    await owner.call('POST',`tasks/${taskId}/comments`,{body:'ความคิดเห็นใหม่'},201);
+    assert.equal(await nextChange(ownerEvent),'detail');
+    await owner.call('POST',`tasks/${taskId}/planning-poker`,{action:'start',roundId:null});
+    assert.equal(await nextChange(ownerEvent),'poker');
+  } finally {
+    clearTimeout(deadline);
+    await Promise.all(readers.map(reader=>reader.cancel()));
+  }
+});
+
 test('team work report saves reusable project summaries and checks work visibility on each read', async t => {
   const client = await fixture(t);
   const owner = client(), member = client(), outsider = client();

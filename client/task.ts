@@ -57,6 +57,10 @@ export function closeTaskDialog() {
   activeDialog?.close();
 }
 
+export function refreshOpenTaskComments() {
+  activeDialog?.dispatchEvent(new Event('task-comments-changed'));
+}
+
 function action(name: string, label: string, symbol: string | null, style = '', extra = '') {
   return `<button type="button" class="td-btn ${style}" data-act="${name}" ${extra}>${symbol ? icon(symbol, 16) : ''}<span>${esc(label)}</span></button>`;
 }
@@ -1923,6 +1927,35 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       return;
     }
     if (mode === 'detail') dismiss(); else cancel();
+  });
+  let readingComments = false;
+  let commentsChanged = false;
+  async function readLiveComments() {
+    const thread = $('.td-comments');
+    if (readingComments || !thread || !details || mode !== 'detail' || authorizedId !== taskId || busy ||
+        tab !== 'comments' || thread.contains(document.activeElement)) return;
+    commentsChanged = false;
+    readingComments = true;
+    const epoch = loadEpoch;
+    try {
+      const result = await request<TaskDetail>(endpoint() + '?includeDraftContext=1');
+      if (!current() || epoch !== loadEpoch || !details || $('.td-comments') !== thread ||
+          thread.contains(document.activeElement) || result.accountId !== accountId || tab !== 'comments' || busy) return;
+      if (JSON.stringify(details.comments) === JSON.stringify(result.comments)) return;
+      details.comments = result.comments;
+      thread.innerHTML = details.comments.length
+        ? threadHtml(details.comments,taskId,ctx.getState().people,task.canEdit !== false)
+        : '<p class="td-empty-mini">ยังไม่มีความคิดเห็น</p>';
+    } catch (error) {
+      if (current() && epoch === loadEpoch) accessDenied(error);
+    } finally {
+      readingComments = false;
+      if (commentsChanged && current()) void readLiveComments();
+    }
+  }
+  dialog.addEventListener('task-comments-changed',()=>{
+    commentsChanged = true;
+    void readLiveComments();
   });
   dialog.addEventListener('close', () => {
     closeShares?.();

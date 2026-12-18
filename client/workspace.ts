@@ -3,7 +3,7 @@ import { BoardMoveUnconfirmed, createBoardMove, sendBoardMove, type BoardMoveReq
 import { readWorkspaceData, readWorkspaceNotifications, readWorkspaceSnapshot, readWorkspaceState } from './workspace-state';
 import { projectScopeForRoute, sharedOverviewScope, type WorkspaceScope } from '../shared/workspace-state';
 import { readResetToken } from './recovery';
-import { closeTaskDialog, openTask, syncTaskAccess } from './task';
+import { closeTaskDialog, openTask, refreshOpenTaskComments, syncTaskAccess } from './task';
 import { clearQuickCreateDrafts, quickCreateDraftKey, quickCreateRequestLifetime, readQuickCreateDrafts, writeQuickCreateDraft,
   type QuickCreateDraft, type QuickCreatePayload, type QuickCreateScope } from './quick-create-drafts';
 import { copyTaskLink, copyTaskLinkButton, taskCardId } from './task-links';
@@ -156,7 +156,9 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
   let notificationsReady = false;
   let notificationsFailed = false;
   let feedbackNotificationsPending = false;
-  let feedbackConnection: {accountId:string; source:EventSource} | undefined;
+  let workspaceConnection: {accountId:string; source:EventSource} | undefined;
+  let liveStatePending = false;
+  let liveStateTimer: ReturnType<typeof setTimeout> | undefined;
   let feedbackPage:ReturnType<typeof createFeedbackPage> | undefined;
   let notifications: NotificationFeed = { preferences: defaultNotificationPreferences, items: [] };
   const inboxFilters = { ...initialInboxFilters };
@@ -1717,8 +1719,11 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     if (badge) { badge.hidden = count === 0; badge.textContent = count > 99 ? '99+' : String(count); }
   }
   function resetNotifications() {
-    feedbackConnection?.source.close();
-    feedbackConnection = undefined;
+    workspaceConnection?.source.close();
+    workspaceConnection = undefined;
+    clearTimeout(liveStateTimer);
+    liveStateTimer = undefined;
+    liveStatePending = false;
     clearFeedbackPage();
     clearTeamReportPage();
     feedbackNotificationsPending = false;
@@ -1772,18 +1777,54 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     teamReportPage?.dispose();
     teamReportPage = undefined;
   }
-  function connectFeedback(accountId:string) {
-    if (feedbackConnection?.accountId === accountId || typeof EventSource === 'undefined') return;
-    feedbackConnection?.source.close();
-    const source = new EventSource('/api/feedback/events?' + new URLSearchParams({account:accountId}));
-    feedbackConnection = {accountId,source};
-    source.addEventListener('feedback',()=>{
-      if (feedbackConnection?.source !== source || state?.user.id !== accountId || accountContextInvalid) return;
+  function connectWorkspaceEvents(accountId:string) {
+    if (workspaceConnection?.accountId === accountId || typeof EventSource === 'undefined') return;
+    workspaceConnection?.source.close();
+    const source = new EventSource('/api/workspace/events?' + new URLSearchParams({account:accountId}));
+    workspaceConnection = {accountId,source};
+    const current = () => workspaceConnection?.source === source && state?.user.id === accountId && !accountContextInvalid;
+    function inbox() {
       if (notificationsLoading) feedbackNotificationsPending = true;
       else void loadNotifications();
-      void feedbackPage?.refresh();
+    }
+    function work() {
+      liveStatePending = true;
+      if (!liveStateTimer && !document.hidden) void checkChanges();
+      if (!document.hidden) teamReportPage?.invalidate();
+    }
+    const subscribe = (name:string, callback:()=>void) => source.addEventListener(name,()=>{
+      if (current()) callback();
     });
-    source.addEventListener('session-ended',()=>source.close());
+    subscribe('inbox',()=>{
+      inbox();
+      if (!changingInvitations.size && !document.hidden) void loadCollaborations();
+    });
+    subscribe('work',work);
+    subscribe('detail',()=>{
+      if (!document.hidden) {
+        refreshOpenTaskComments();
+        teamReportPage?.invalidate();
+      }
+    });
+    subscribe('poker',()=>document.dispatchEvent(new Event('planning-poker-changed')));
+    subscribe('feedback',()=>{
+      inbox();
+      if (!document.hidden) void feedbackPage?.refresh();
+    });
+    subscribe('sync',()=>{
+      inbox();
+      work();
+      if (!document.hidden) {
+        refreshOpenTaskComments();
+        void feedbackPage?.refresh();
+        if (!changingInvitations.size) void loadCollaborations();
+      }
+      document.dispatchEvent(new Event('planning-poker-changed'));
+    });
+    subscribe('session-ended',()=>{
+      source.close();
+      if (!document.hidden) void recoverAccount(accountId);
+    });
   }
   function projectOperationEntry() {
     const count = !state || state.user.demo ? 0 : pendingProjectOperations(state.user.id).length;
@@ -2072,7 +2113,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     }
     if (!ui.workspaceId) ui.workspaceId = preferredWorkspace(next);
     if (next.user.demo && (ui.page === 'shared' || ui.page === 'profile' || ui.page === 'feedback')) ui.page = 'overview';
-    if (!next.user.demo) connectFeedback(next.user.id);
+    if (!next.user.demo) connectWorkspaceEvents(next.user.id);
     const hasProject = ui.page === 'shared' ? Boolean(sharedProject())
       : next.projects.some(p => p.id === ui.projectId && p.workspaceId === ui.workspaceId);
     if (ui.projectId && !hasProject) {
@@ -2755,6 +2796,13 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     if (e.key === 'Escape' && ui.menu && !document.querySelector('dialog[open]')) { ui.menu = false; render(); app.querySelector<HTMLElement>('.mobile-menu')?.focus(); }
   }, listeners);
   // Discard background results if a newer interactive operation has started.
+  function retryLiveState() {
+    if (!liveStatePending || liveStateTimer || !state || document.hidden || lifetime.signal.aborted) return;
+    liveStateTimer = setTimeout(()=>{
+      liveStateTimer = undefined;
+      if (liveStatePending) void checkChanges();
+    },400);
+  }
   async function checkChanges() {
     const ticket = generation;
     const boardTicket = boardMoveRevision;
@@ -2764,8 +2812,10 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
       quickCreatePollDeferred = true;
       return true;
     };
-    if (document.hidden || loading || checking || busy()) return;
-    void loadRecentWorkspaceProjects();
+    if (document.hidden || loading || checking || busy()) { retryLiveState(); return; }
+    const liveRead = liveStatePending;
+    liveStatePending = false;
+    void loadRecentWorkspaceProjects(liveRead);
     const savedMoves = boardMoves.filter(move => move.saved);
     checking = true;
     try {
@@ -2774,7 +2824,10 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
       if (snapshot.scope && snapshot.next && mustLoadFullSnapshot(snapshot.next)) {
         snapshot = await readWorkspaceSnapshot(null,null,lifetime.signal);
       }
-      if (ticket !== generation || boardTicket !== boardMoveRevision || busy()) return;
+      if (ticket !== generation || boardTicket !== boardMoveRevision || busy()) {
+        liveStatePending ||= liveRead;
+        return;
+      }
       const next = snapshot.next ?? state;
       requireWorkspaceAccess(next);
       savedMoves.forEach(discardBoardMove);
@@ -2793,6 +2846,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
       if (e.status === 401 && ticket === generation && boardTicket === boardMoveRevision && !busy()) await loginPage();
     } finally {
       checking = false;
+      retryLiveState();
       if (boardTicket !== boardMoveRevision) void checkChanges();
     }
   }
@@ -2800,6 +2854,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     if (lifetime.signal.aborted || document.hidden || !state) return;
     // Inbox feeds can finish while the board is still loading or reconciling an edit.
     void loadNotifications();
+    refreshOpenTaskComments();
     if (ui.page === 'feedback') void feedbackPage?.refresh();
     if (ui.page === 'team-report') void teamReportPage?.refresh();
     if (!changingInvitations.size) void loadCollaborations();

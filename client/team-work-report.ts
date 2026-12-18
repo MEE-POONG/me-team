@@ -280,6 +280,7 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
   let loadedQuery = '';
   let active:{query:string;controller:AbortController} | undefined;
   let checkedAt = 0;
+  let invalidated = false;
 
   function showPresetDates(today:string) {
     const {from,to} = latestReportRange(today,preset);
@@ -309,11 +310,17 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
     select.value = choices.some(choice=>choice.id === selected) ? selected : '';
     select.disabled = !choices.length;
   }
+  function invalidate() {
+    invalidated = true;
+    if (!active) void refresh();
+  }
+
   async function refresh(force = false) {
     const range = selectPeriod.value === 'custom' ? requestedRange
       : preset === reportDays ? undefined : latestReportRange(reportDate(Date.now()),preset);
     const query = range ? `?${new URLSearchParams(range)}` : '';
-    if (active?.query === query || lifetime.signal.aborted || !force && Date.now() - checkedAt < 60_000) return;
+    if (active?.query === query || lifetime.signal.aborted || !force && !invalidated && Date.now() - checkedAt < 60_000) return;
+    invalidated = false;
     active?.controller.abort();
     const request = {query,controller:new AbortController()};
     active = request;
@@ -377,6 +384,7 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
         active = undefined;
         body.setAttribute('aria-busy','false');
         refreshButton.removeAttribute('aria-disabled');
+        if (invalidated) void refresh();
       }
     }
   }
@@ -414,6 +422,6 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
     selectMember.value = selectMember.value === button.dataset.reportPerson ? '' : button.dataset.reportPerson!;
     selectMember.dispatchEvent(new Event('change',{bubbles:true}));
   },listeners);
-  return {element,workspaceId,accountId,refresh,dispose:()=>lifetime.abort(),
+  return {element,workspaceId,accountId,refresh,invalidate,dispose:()=>lifetime.abort(),
     updateName:(name:string)=>{ element.querySelector<HTMLElement>('[data-report-workspace]')!.textContent = name; }};
 }
