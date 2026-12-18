@@ -145,8 +145,11 @@ test('team work report saves reusable project summaries and checks work visibili
   assert.deepEqual(cacheFor(after,emptyProjectId),cacheFor(before,emptyProjectId));
   assert.notEqual(cacheFor(after,projectId)?.revision,cacheFor(before,projectId)?.revision);
   const updatedData = await updated.json();
-  assert.ok(updatedData.projects.find(project=>project.id === projectId).members
-    .find(person=>person.id === memberId).recent.some(event=>event.kind === 'comment'));
+  const activeAssignee = updatedData.projects.find(project=>project.id === projectId).members.find(person=>person.id === memberId);
+  assert.ok(activeAssignee.recent.some(event=>event.kind === 'comment'));
+  assert.equal(activeAssignee.activityTaskCount,1);
+  assert.equal(activeAssignee.relatedWork.done,1);
+  assert.deepEqual(activeAssignee.activityTasks.map(task=>task.id),[taskId]);
   assert.ok(!JSON.stringify(updatedData).includes('ข้อความที่ไม่ส่งมากับรายงาน'));
 
   const limited = await member.call('GET',path);
@@ -296,6 +299,9 @@ test('a project responsible who closes an unassigned card appears in the board r
   const firstMember = initial.members.find(person=>person.id === firstId);
   assert.equal(firstMember.assigned.done,0);
   assert.deepEqual(firstMember.tasks,[]);
+  assert.equal(firstMember.relatedWork.done,1);
+  assert.equal(firstMember.activityTaskCount,1);
+  assert.deepEqual(firstMember.activityTasks.map(task=>[task.id,task.status]),[[taskId,'done']]);
   assert.deepEqual(firstMember.completions.map(task=>task.taskId),[taskId]);
   assert.deepEqual(Object.values(firstMember.completionDays),[1]);
   const state = await owner.call('GET',`state?projectId=${projectId}&view=summary`);
@@ -310,6 +316,11 @@ test('a project responsible who closes an unassigned card appears in the board r
   const reclosed = await report();
   assert.deepEqual(reclosed.members.find(person=>person.id === firstId).completions,[]);
   assert.deepEqual(reclosed.members.find(person=>person.id === secondId).completions.map(task=>task.taskId),[taskId]);
+  for (const personId of [firstId,secondId]) {
+    const member = reclosed.members.find(item=>item.id === personId);
+    assert.equal(member.relatedWork.done,1);
+    assert.equal(member.activityTaskCount,1);
+  }
   assert.equal(await rows(owner.store,'assignments').countDocuments({taskId}),0);
   assert.ok((await report('?from=2000-01-01&to=2000-01-02')).members.every(person=>person.completions.length === 0));
 });
@@ -343,6 +354,8 @@ test('team report custom activity ranges include both Bangkok dates and reuse th
   assert.deepEqual(data.projects[0].work,recent.projects[0].work);
   assert.deepEqual(data.projects[0].members[0].daily,{'2025-04-07':1,'2025-04-08':1});
   assert.deepEqual(data.projects[0].members[0].recent.map(event=>event.id),['range-last','range-start']);
+  assert.equal(data.projects[0].members[0].activityTaskCount,1);
+  assert.deepEqual(data.projects[0].members[0].activityTasks.map(task=>[task.id,task.at]),[[taskId,'2025-04-08T16:59:59.999Z']]);
   const snapshots = rows(owner.store,'team_work_report_snapshots');
   const readCache = () => snapshots.find().sort({_id:1}).toArray();
   const before = await readCache();

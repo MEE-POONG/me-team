@@ -2,7 +2,8 @@ import { taskLinkPath, workspaceRoutePath } from '../shared/routes';
 import { participationTag, participationTagLabels, type ParticipationTag } from '../shared/collaboration';
 import { emptyWorkCounts, latestReportRange, reportAssignmentLimit, reportDate, reportDateBounds, reportDays, reportDayOffset,
   reportDayStart, reportPresets, reportRecentLimit, validReportRange, workCountTotal,
-  type ReportActivity, type ReportCompletion, type ReportDateRange, type ReportProject, type ReportTask, type TeamWorkReport, type WorkCounts } from '../shared/team-work-report';
+  type ReportActivity, type ReportCompletion, type ReportDateRange, type ReportProject, type ReportTask, type ReportTaskActivity,
+  type TeamWorkReport, type WorkCounts } from '../shared/team-work-report';
 import { expectedAccountConflictCode, expectedAccountHeader } from '../shared/request-account';
 import type { TeamReportIcon } from '../app/team-report-icons';
 import { apiJson, ApiError, avatar, esc, statusLabel } from './ui';
@@ -66,8 +67,11 @@ export function teamReportUnavailable() {
 
 type ProjectActivity = ReportActivity & { project:string; person:string };
 type AssignedTask = ReportTask & { project:string };
+type ActiveTask = ReportTaskActivity & {project:string};
 type CompletedTask = ReportCompletion & {project:string};
-type PersonReport = TeamWorkReport['people'][number] & {assigned:WorkCounts; activity:number; completed:number; tag?:ParticipationTag};
+type PersonReport = TeamWorkReport['people'][number] & {
+  assigned:WorkCounts; relatedWork:WorkCounts; activityTaskCount:number; activity:number; completed:number; tag?:ParticipationTag;
+};
 
 function addCounts(target:WorkCounts, counts:WorkCounts) {
   for (const [key] of categories) target[key] += counts[key];
@@ -108,10 +112,10 @@ function activityChart(daily:Map<string,number>, range:ReportDateRange) {
 }
 
 function personChart(people:Map<string,PersonReport>, selected:string) {
-  const peak = Math.max(1,...[...people.values()].map(person=>workCountTotal(person.assigned)));
+  const peak = Math.max(1,...[...people.values()].map(person=>workCountTotal(person.relatedWork)));
   return `<section class="summary-panel team-report-people" aria-labelledby="report-people-title">
     ${reportHeading('report-people-title','people','งานที่รับผิดชอบและกิจกรรมรายคน',
-      'ป้ายแสดงบทบาทปัจจุบัน ยอดงานนับจากการมอบหมายของแต่ละงาน เลือกชื่อเพื่อดูงานและกิจกรรม')}
+      'แถบแสดงสถานะปัจจุบันของงานที่มอบหมายหรือมีกิจกรรมในช่วงที่เลือก เลือกชื่อเพื่อดูรายการ')}
     ${people.size ? `<ul class="team-report-legend" aria-label="สถานะงาน">${categories.map(([key,label])=>
       `<li><span data-report-status="${key}"></span>${label}</li>`).join('')}</ul>
       <ul class="team-report-person-list">${[...people].map(([id,person])=>`<li>
@@ -120,10 +124,13 @@ function personChart(people:Map<string,PersonReport>, selected:string) {
             <span class="team-report-person-name"><strong>${esc(person.name)}</strong>${person.tag
               ? `<small data-participation-tag="${person.tag}">${participationTagLabels[person.tag]}${person.tag === 'responsible' && !workCountTotal(person.assigned) ? ' · ระดับโปรเจกต์' : ''}</small>` : ''}</span></span>
           <span><span class="team-report-person-track" aria-hidden="true">${categories.map(([key])=>
-            `<span data-report-status="${key}" style="width:${person.assigned[key] / peak * 100}%"></span>`).join('')}</span>
-          <span class="team-report-person-counts">${categories.filter(([key])=>person.assigned[key]).map(([key,label])=>
-            `${label} ${person.assigned[key]}`).join(' · ') || 'ยังไม่มีงานที่มอบหมาย'}${person.completed
-              ? ` · ปิดงาน ${countFormat.format(person.completed)}` : ''}</span></span>
+            `<span data-report-status="${key}" style="width:${person.relatedWork[key] / peak * 100}%"></span>`).join('')}</span>
+          <span class="team-report-person-counts">${[
+            ...categories.filter(([key])=>person.relatedWork[key]).map(([key,label])=>`${label} ${countFormat.format(person.relatedWork[key])}`),
+            `มอบหมาย ${countFormat.format(workCountTotal(person.assigned))} งาน`,
+            ...(person.activityTaskCount ? [`มีกิจกรรมใน ${countFormat.format(person.activityTaskCount)} งาน`] : []),
+            ...(person.completed ? [`ปิดงาน ${countFormat.format(person.completed)}`] : []),
+          ].join(' · ')}</span></span>
           <span class="team-report-activity-count"><strong>${countFormat.format(person.activity)}</strong> กิจกรรม</span>${reportIcon('next',15)}
         </button></li>`).join('')}</ul>` : '<p class="summary-empty">ยังไม่มีสมาชิกที่จะแสดง</p>'}
     </section>`;
@@ -137,10 +144,11 @@ function renderReport(report:TeamWorkReport, selectedProject:ReportProject | und
   const {since,before} = reportDateBounds(range);
   const work = emptyWorkCounts();
   const people = new Map<string,PersonReport>(report.people.map(person=>
-    [person.id,{...person,assigned:emptyWorkCounts(),activity:0,completed:0}]));
+    [person.id,{...person,assigned:emptyWorkCounts(),relatedWork:emptyWorkCounts(),activityTaskCount:0,activity:0,completed:0}]));
   const daily = new Map<string,number>();
   const recent:ProjectActivity[] = [];
   const selectedTasks:AssignedTask[] = [];
+  const selectedActivityTasks:ActiveTask[] = [];
   const selectedCompletions:CompletedTask[] = [];
   let activityCount = 0;
   let unassigned = 0;
@@ -151,6 +159,8 @@ function renderReport(report:TeamWorkReport, selectedProject:ReportProject | und
       const person = people.get(member.id);
       if (!person) continue;
       addCounts(person.assigned,member.assigned);
+      addCounts(person.relatedWork,member.relatedWork ?? member.assigned);
+      person.activityTaskCount += member.activityTaskCount ?? 0;
       const names = {project:project.name,person:person.name};
       const withinFilter = !personId || member.id === personId;
       for (const [day,total] of Object.entries(member.daily)) {
@@ -167,6 +177,7 @@ function renderReport(report:TeamWorkReport, selectedProject:ReportProject | und
       if (withinFilter) recent.push(...member.recent.filter(event=>event.at >= since && event.at < before).map(event=>({...event,...names})));
       if (personId === member.id) {
         selectedTasks.push(...member.tasks.map(task=>({...task,project:project.name})));
+        selectedActivityTasks.push(...(member.activityTasks ?? []).map(task=>({...task,project:project.name})));
         selectedCompletions.push(...(member.completions ?? []).filter(task=>task.at >= since && task.at < before)
           .map(task=>({...task,project:project.name})));
       }
@@ -181,12 +192,22 @@ function renderReport(report:TeamWorkReport, selectedProject:ReportProject | und
   const events = recent.sort((left,right)=>right.at.localeCompare(left.at) || right.id.localeCompare(left.id)).slice(0,reportRecentLimit);
   const completed = selectedCompletions.sort((left,right)=>right.at.localeCompare(left.at) || left.taskId.localeCompare(right.taskId))
     .slice(0,reportAssignmentLimit);
+  const activityTasks = selectedActivityTasks.sort((left,right)=>right.at.localeCompare(left.at) || left.id.localeCompare(right.id))
+    .slice(0,reportAssignmentLimit);
   return `${personChart(people,personId)}
-    ${statsMarkup([[personId ? 'งานที่รับผิดชอบ' : 'งานทั้งหมด',workCountTotal(counts)],
+    ${statsMarkup([[personId ? 'งานที่มอบหมาย' : 'งานทั้งหมด',workCountTotal(counts)],
     [personId ? 'งานมอบหมายที่เสร็จสิ้น' : 'เสร็จสิ้น',counts.done],
-    [personId ? 'งานที่ยังเปิด' : 'ยังไม่มอบหมาย',personId ? counts.waiting + counts.active : unassigned],
+    [personId ? 'งานมอบหมายที่ยังเปิด' : 'ยังไม่มอบหมาย',personId ? counts.waiting + counts.active : unassigned],
     ['กิจกรรมในช่วงที่เลือก',activityCount]])}
     ${activityChart(daily,range)}
+    ${selected && activityTasks.length ? `<section class="summary-panel" aria-labelledby="report-activity-tasks-title">
+      ${reportHeading('report-activity-tasks-title','activity',`งานที่ ${esc(selected.name)} มีกิจกรรมในช่วงที่เลือก`,
+        `มีกิจกรรมใน ${countFormat.format(selected.activityTaskCount)} งาน · แสดงสูงสุด ${reportAssignmentLimit} งานล่าสุด`)}
+      <ul class="team-report-items">${activityTasks.map(task=>`<li><a href="${taskLinkPath(task.id)}">
+        <span class="team-report-item-main">${reportIcon('task')}<span class="team-report-item-copy">
+          <strong>${esc(task.title)}</strong><small>${esc(task.project)} · ${esc(statusLabel[task.status] ?? task.status)}</small></span></span>
+        <time datetime="${esc(task.at)}">${timeFormat.format(new Date(task.at))}</time>${reportIcon('next',15)}</a></li>`).join('')}</ul>
+    </section>` : ''}
     ${selected ? `<section class="summary-panel" aria-labelledby="report-assignment-title">
       ${reportHeading('report-assignment-title','assignments',`งานที่ ${esc(selected.name)} รับผิดชอบ`,
         `แสดงสูงสุด ${reportAssignmentLimit} งานจากโปรเจกต์ที่เลือก`)}
@@ -212,9 +233,9 @@ function renderReport(report:TeamWorkReport, selectedProject:ReportProject | und
         ${event.status ? `เป็น ${esc(statusLabel[event.status] ?? event.status)}` : ''} · ${esc(event.project)}</small></span></span>
         <time datetime="${esc(event.at)}">${timeFormat.format(new Date(event.at))}</time>${reportIcon('next',15)}</a></li>`).join('')}</ul>`
         : '<p class="summary-empty">ไม่มีกิจกรรมในช่วงที่เลือก</p>'}</section>
-    <p class="team-report-note">ยอดงานอ้างอิงการมอบหมายปัจจุบัน ยอดปิดงานอ้างอิงผู้เปลี่ยนสถานะเป็นเสร็จสิ้นจากประวัติของงานที่ยังเสร็จสิ้นอยู่
+    <p class="team-report-note">ยอดมอบหมายอ้างอิงการมอบหมายปัจจุบัน ยอดปิดงานอ้างอิงผู้เปลี่ยนสถานะเป็นเสร็จสิ้นจากประวัติของงานที่ยังเสร็จสิ้นอยู่
       กิจกรรมอ้างอิงประวัติและความคิดเห็นในงานที่ยังอยู่ในโปรเจกต์
-      ยอดงานนับงานและงานย่อย ส่วนกิจกรรมและยอดปิดงานรวมการ์ดด้วย รายการในถังขยะอยู่นอกขอบเขตรายงาน</p>`;
+      ยอดงานมอบหมายนับงานและงานย่อย ส่วนงานที่มีกิจกรรมและยอดปิดงานรวมการ์ดด้วย รายการในถังขยะอยู่นอกขอบเขตรายงาน</p>`;
 }
 
 export function createTeamWorkReportPage(accountId:string, workspaceId:string, workspaceName:string, recover:()=>Promise<void>) {
@@ -271,7 +292,7 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
     const focused = document.activeElement instanceof HTMLElement && body.contains(document.activeElement) ? document.activeElement : null;
     const person = focused?.dataset.reportPerson;
     const href = focused?.closest('a')?.getAttribute('href');
-    const range = loadedQuery ? report.range : latestReportRange(report.today,preset);
+    const range = report.range;
     const project = report.projects.find(item=>item.id === selectProject.value);
     const participants = project && new Set(project.participantIds);
     const people = participants ? report.people.filter(person=>participants.has(person.id)) : report.people;
@@ -289,7 +310,9 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
     select.disabled = !choices.length;
   }
   async function refresh(force = false) {
-    const query = requestedRange ? `?${new URLSearchParams(requestedRange)}` : '';
+    const range = selectPeriod.value === 'custom' ? requestedRange
+      : preset === reportDays ? undefined : latestReportRange(reportDate(Date.now()),preset);
+    const query = range ? `?${new URLSearchParams(range)}` : '';
     if (active?.query === query || lifetime.signal.aborted || !force && Date.now() - checkedAt < 60_000) return;
     active?.controller.abort();
     const request = {query,controller:new AbortController()};
@@ -320,7 +343,10 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
         replaceOptions(selectProject,'ทุกโปรเจกต์',report.projects);
         selectPeriod.disabled = fromInput.disabled = toInput.disabled = !report.projects.length;
         fromInput.max = toInput.max = report.today;
-        if (selectPeriod.value !== 'custom') showPresetDates(report.today);
+        if (selectPeriod.value !== 'custom') {
+          fromInput.value = report.range.from;
+          toInput.value = report.range.to;
+        }
         draw(true);
         if (firstRead) status.textContent = 'โหลดรายงานแล้ว';
       }
@@ -375,11 +401,7 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
     preset = Number(selectPeriod.value);
     requestedRange = undefined;
     showPresetDates(report.today);
-    if (!loadedQuery) {
-      error.hidden = true;
-      draw();
-    }
-    if (loadedQuery || active?.query) void refresh(true);
+    void refresh(true);
   },listeners);
   for (const input of [fromInput,toInput]) input.addEventListener('change',()=>{
     selectPeriod.value = 'custom';

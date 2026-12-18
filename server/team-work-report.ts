@@ -11,7 +11,7 @@ import { ApiError, idField, noAccess } from './task-validation.ts';
 import { collaborationGrantScopes } from './collaboration-access.ts';
 import { canReadProjectWork, projectAudience } from './project-permissions.ts';
 
-const reportVersion = 4;
+const reportVersion = 5;
 const snapshotLifetime = 14 * 86_400_000;
 const taskBatchSize = 250;
 
@@ -20,6 +20,7 @@ type ProjectSnapshot = Pick<ReportProject,'work'|'unassigned'|'members'|'contrib
 };
 type Project = Parameters<typeof projectAudience>[0] & {_id:string; name:string; boardRevision?:string};
 type VisibleTask = {_id:string; boardOnly?:boolean; title:string; status:Status; assigneeIds:string[]; contributorIds:string[]};
+type BatchTask = ReportTask & {countedAssignees:string[]};
 type ReportEvent = {
   _id:string; taskId:string; authorId:string; createdAt:string; seq?:number;
   body?:string; checklist?:boolean; role?:boolean; transition?:Status;
@@ -44,7 +45,8 @@ async function summarizeProject(store:Store, projectId:string, workspaceId:strin
   function forPerson(id:string) {
     let member = members.get(id);
     if (!member) {
-      member = {id,assigned:emptyWorkCounts(),tasks:[],daily:{},recent:[],completionDays:{},completions:[]};
+      member = {id,assigned:emptyWorkCounts(),tasks:[],relatedWork:emptyWorkCounts(),activityTaskCount:0,activityTasks:[],
+        daily:{},recent:[],completionDays:{},completions:[]};
       members.set(id,member);
     }
     return member;
@@ -70,9 +72,10 @@ async function summarizeProject(store:Store, projectId:string, workspaceId:strin
     ]}}},
   ],options);
 
-  async function readActivity(batch:Map<string,ReportTask>) {
+  async function readActivity(batch:Map<string,BatchTask>) {
     if (!batch.size) return;
     const latestTransitions = new Map<string,ReportEvent>();
+    const latestActivity = new Map<string,Map<string,string>>();
     const scope = {taskId:{$in:[...batch.keys()]},createdAt:{$gte:since,$lt:before},authorId:{$type:'string'}};
     const visibleHistory = {$or:[{workScope:{$exists:false}},
       {'workScope.workspaceId':workspaceId,...(roots && {'workScope.workAccessRootId':{$in:roots}})}]};
@@ -96,12 +99,29 @@ async function summarizeProject(store:Store, projectId:string, workspaceId:strin
         const day = reportDate(timestamp);
         const member = forPerson(event.authorId);
         member.daily[day] = (member.daily[day] ?? 0) + 1;
+        let authors = latestActivity.get(task.id);
+        if (!authors) {
+          authors = new Map();
+          latestActivity.set(task.id,authors);
+        }
+        if (event.createdAt > (authors.get(event.authorId) ?? '')) authors.set(event.authorId,event.createdAt);
         const recent = member.recent;
         if (recent.length === reportRecentLimit && event.createdAt < recent.at(-1)!.at) continue;
         recent.push({id:event._id,taskId:task.id,title:task.title,at:event.createdAt,
           kind:eventKind(event,collection === 'comments'),...(event.transition && {status:event.transition})});
         recent.sort((left,right)=>right.at.localeCompare(left.at) || right.id.localeCompare(left.id));
         if (recent.length > reportRecentLimit) recent.pop();
+      }
+    }
+    for (const [taskId,authors] of latestActivity) {
+      const {id,title,status,countedAssignees} = batch.get(taskId)!;
+      for (const [authorId,at] of authors) {
+        const member = forPerson(authorId);
+        member.activityTaskCount++;
+        if (!countedAssignees.includes(authorId)) member.relatedWork[workCountCategory(status)]++;
+        member.activityTasks.push({id,title,status,at});
+        member.activityTasks.sort((left,right)=>right.at.localeCompare(left.at) || left.id.localeCompare(right.id));
+        if (member.activityTasks.length > reportAssignmentLimit) member.activityTasks.pop();
       }
     }
     for (const [taskId,event] of latestTransitions) {
@@ -117,10 +137,10 @@ async function summarizeProject(store:Store, projectId:string, workspaceId:strin
 
   // Finish the task cursor before reading history on the same transaction session.
   const visible = await tasks.toArray();
-  const batch = new Map<string,ReportTask>();
+  const batch = new Map<string,BatchTask>();
   for (const {_id:id,title,status,boardOnly,assigneeIds,contributorIds} of visible) {
     const task = {id,title,status};
-    // Board activity belongs in the timeline. Only tasks count towards project workload.
+    // Only tasks count towards project workload. Board cards contribute through activity.
     if (!boardOnly) {
       const category = workCountCategory(status);
       work[category]++;
@@ -128,11 +148,12 @@ async function summarizeProject(store:Store, projectId:string, workspaceId:strin
       for (const memberId of assigneeIds) {
         const member = forPerson(memberId);
         member.assigned[category]++;
+        member.relatedWork[category]++;
         if (member.tasks.length < reportAssignmentLimit) member.tasks.push(task);
       }
       for (const userId of contributorIds) taskContributors.add(userId);
     }
-    batch.set(id,task);
+    batch.set(id,{...task,countedAssignees:boardOnly ? [] : assigneeIds});
     if (batch.size === taskBatchSize) {
       await readActivity(batch);
       batch.clear();

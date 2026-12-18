@@ -39,6 +39,7 @@ export function workCountCategory(status:Status):keyof WorkCounts {
 }
 
 export type ReportTask = {id:string; title:string; status:Status};
+export type ReportTaskActivity = ReportTask & {at:string};
 export type ReportActivity = {
   id:string;
   taskId:string;
@@ -52,6 +53,9 @@ export type ReportMember = {
   id:string;
   assigned:WorkCounts;
   tasks:ReportTask[];
+  relatedWork:WorkCounts;
+  activityTaskCount:number;
+  activityTasks:ReportTaskActivity[];
   daily:Record<string,number>;
   recent:ReportActivity[];
   completionDays:Record<string,number>;
