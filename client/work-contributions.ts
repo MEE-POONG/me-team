@@ -1,4 +1,5 @@
 import { workContributionRevision, type WorkContribution } from '../shared/work-access';
+import { participationTag, participationTagLabels } from '../shared/collaboration';
 import type { Person } from './types';
 import { bindPersonPicker, personPicker } from './person-picker';
 import { type api, avatar, esc, icon, setButtonLoading } from './ui';
@@ -7,6 +8,10 @@ type Context = {
   request:typeof api;
   people:Person[];
   participants:Person[];
+  responsible:ReadonlySet<string>;
+  projectResponsible:ReadonlySet<string>;
+  teamMembers:ReadonlySet<string>;
+  invitedContributors:ReadonlySet<string>;
   editable:boolean;
   changed:(items:WorkContribution[],version:number)=>Promise<void>;
   refresh:()=>Promise<WorkContribution[]|undefined>;
@@ -24,12 +29,17 @@ export function drawWorkContributions(host:HTMLElement, taskId:string, items:Wor
   const visible = new Map(items.filter(item=>roster.has(item.userId)).map(item=>[item.userId,item]));
   const existing = new Set(visible.keys());
   const available = context.people.filter(person=>!existing.has(person.id));
-  host.innerHTML = `<div class="td-section-head"><h3 id="work-contribution-title">${icon('users',18)}ผู้ร่วมงาน</h3>
-      ${context.editable ? `<button type="button" class="td-btn td-btn-plain" data-contributor-add aria-controls="work-contribution-form" aria-expanded="${Boolean(editor.draft)}"${available.length ? '' : ' disabled'}>${icon('plus',16)} เพิ่มผู้ร่วมงาน</button>` : ''}</div>
-    ${roster.size ? `<ul class="work-contribution-list">${[...roster.values()].map(person=>`<li><div class="work-contribution-person">${avatar(person)}<div><strong>${esc(person.name)}</strong>
+  host.innerHTML = `<div class="td-section-head"><h3 id="work-contribution-title">${icon('users',18)}รายชื่อและสิทธิ์ในงาน</h3>
+      ${context.editable ? `<button type="button" class="td-btn td-btn-plain" data-contributor-add aria-controls="work-contribution-form" aria-expanded="${Boolean(editor.draft)}"${available.length ? '' : ' disabled'}>${icon('plus',16)} ระบุหน้าที่ในทีม</button>` : ''}</div>
+    ${roster.size ? `<ul class="work-contribution-list">${[...roster.values()].map(person=>{
+      const direct = context.responsible.has(person.id);
+      const tag = participationTag(direct || context.projectResponsible.has(person.id),context.teamMembers.has(person.id),context.invitedContributors.has(person.id));
+      const level = tag === 'contributor' ? ' · แก้ไขงานที่ได้รับเชิญ' : tag === 'responsible' && !direct ? ' · ระดับโปรเจกต์' : '';
+      return `<li><div class="work-contribution-person">${avatar(person)}<div><strong>${esc(person.name)}</strong>
+      ${tag ? `<small class="work-person-role" data-participation-tag="${tag}">${participationTagLabels[tag]}${level}</small>` : ''}
       ${visible.get(person.id)?.responsibility ? `<p>${esc(visible.get(person.id).responsibility)}</p>` : ''}</div></div>
-      ${context.editable && people.has(person.id) ? `<button type="button" class="secondary" data-contributor-edit="${esc(person.id)}" aria-label="${visible.has(person.id) ? 'แก้ไข' : 'ระบุ'}หน้าที่ ${esc(person.name)}">${visible.has(person.id) ? 'แก้ไข' : 'ระบุหน้าที่'}</button>` : ''}</li>`).join('')}</ul>` :
-      '<p class="form-help">ยังไม่มีผู้ร่วมงาน</p>'}
+      ${context.editable && people.has(person.id) ? `<button type="button" class="secondary" data-contributor-edit="${esc(person.id)}" aria-label="${visible.has(person.id) ? 'แก้ไข' : 'ระบุ'}หน้าที่ ${esc(person.name)}">${visible.has(person.id) ? 'แก้ไข' : 'ระบุหน้าที่'}</button>` : ''}</li>`;
+    }).join('')}</ul>` : '<p class="form-help">ยังไม่มีรายชื่อในงาน</p>'}
     <div id="work-contribution-form" data-contributor-form></div><p class="form-help" role="status"></p><p class="collaboration-error" role="alert"></p>
     <button type="button" class="secondary" data-contributor-refresh hidden>โหลดข้อมูลล่าสุด</button>`;
   const formHost = host.querySelector<HTMLElement>('[data-contributor-form]');
@@ -68,8 +78,8 @@ export function drawWorkContributions(host:HTMLElement, taskId:string, items:Wor
       ${latest ? `<p class="form-help">หน้าที่ล่าสุด · ${esc(latest.responsibility || 'ยังไม่ได้ระบุ')}</p>` : ''}
       <label class="td-field">หน้าที่<textarea name="responsibility" maxlength="500" rows="2">${esc(draft?.responsibility)}</textarea></label>
       <div class="form-footer">${draft ? '<button type="button" class="secondary" data-contributor-cancel>ยกเลิก</button>' : ''}
-        <button type="submit" class="primary" value="set">${editing ? 'บันทึกหน้าที่' : 'เพิ่มผู้ร่วมงาน'}</button>
-        ${editing && saved ? '<button type="submit" class="text-btn danger" value="remove">นำผู้ร่วมออก</button>' : ''}</div></form>` : '';
+        <button type="submit" class="primary" value="set">บันทึกหน้าที่</button>
+        ${editing && saved ? '<button type="submit" class="text-btn danger" value="remove">ลบบันทึกหน้าที่</button>' : ''}</div></form>` : '';
     if (draft && !editing) {
       const picker = formHost.querySelector<HTMLElement>('[data-person-picker]');
       bindPersonPicker(picker,candidates);
@@ -104,7 +114,7 @@ export function drawWorkContributions(host:HTMLElement, taskId:string, items:Wor
       if (draft) {
         const item = current.find(candidate=>candidate.userId === draft.userId);
         editor.draft = {...draft,editing:Boolean(item),expected:workContributionRevision(item),reviewed:true};
-        editor.status = item ? 'ตรวจหน้าที่ล่าสุดก่อนบันทึกอีกครั้ง' : 'ตรวจรายชื่อก่อนเพิ่มผู้ร่วมงานอีกครั้ง';
+        editor.status = item ? 'ตรวจหน้าที่ล่าสุดก่อนบันทึกอีกครั้ง' : 'ตรวจรายชื่อก่อนระบุหน้าที่อีกครั้ง';
       }
       editor.review = false;
     } catch (failure) {
@@ -152,9 +162,9 @@ export function drawWorkContributions(host:HTMLElement, taskId:string, items:Wor
         action:button.value,userId:draft.userId,responsibility:draft.responsibility,expectedContribution:draft.expected,
       });
       editor.draft = undefined;
-      editor.status = 'บันทึกผู้ร่วมงานแล้ว';
+      editor.status = 'บันทึกหน้าที่แล้ว';
       try { await context.changed(result.workContributions,result.version); }
-      catch { editor.status = 'บันทึกผู้ร่วมงานแล้ว · โหลดบอร์ดล่าสุดไม่สำเร็จ'; }
+      catch { editor.status = 'บันทึกหน้าที่แล้ว · โหลดบอร์ดล่าสุดไม่สำเร็จ'; }
     } catch (failure) {
       if (!host.isConnected || context.accessDenied(failure)) return;
       editor.error = failure.message;

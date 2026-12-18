@@ -1,7 +1,7 @@
 import { cleanTaskDescription, commentMentionIds } from './task-description.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDecisionStage, nextStatus, statusLabel, statusOrder, workflowNames } from '../shared/workflow.ts';
-import { boardCardPositionChangedCode, boardColumnDeleteReviewChangedCode, boardColumnOrderChangedCode, boardColumnRenameConflictCode, boardMoveMembershipMessage, boardMoveNeedsProjectMembership, boardPositionRevisionForMove, taskBoardColumn, taskBoardColumnIds, taskBoardColumnTitle, taskBoardDisplayOrder, type BoardColumnDeleteReview, type BoardPlacement, type TaskBoard } from '../shared/task-board.ts';
+import { boardCardPositionChangedCode, boardColumnDeleteReviewChangedCode, boardColumnOrderChangedCode, boardColumnRenameConflictCode, boardMoveMembershipMessage, boardMoveNeedsProjectMembership, boardNoLongerEmptyCode, boardPositionRevisionForMove, canCompleteEmptyTaskBoard, taskBoardColumn, taskBoardColumnIds, taskBoardColumnTitle, taskBoardDisplayOrder, type BoardColumnDeleteReview, type BoardPlacement, type TaskBoard } from '../shared/task-board.ts';
 import type { Plan, Status } from '../shared/workflow.ts';
 import { ApiError, choice, stringField, resolvePlan, idField, noAccess, noDelete, checkVersion, checkTaskFieldExpectation, taskDescriptionRevision,
   derivedStatus, terminal, validateFields, validateRange, fieldLabels, reversibleFields, fieldValue } from './task-validation.ts';
@@ -377,6 +377,7 @@ export async function deleteProject(s:Store, actorId:string, id:string, confirma
     action:'delete',title:project.name,before:{deleted:false},after:{deleted:true}});
   await rows(s,'project_shares').deleteMany({projectId},opt(s));
   await rows(s,'project_join_codes').deleteMany({projectId},opt(s));
+  await rows(s,'project_join_requests').deleteMany({projectId},opt(s));
   await rows(s,'project_notifications').deleteMany({projectId},opt(s));
   await rows(s,'publication_receipts').deleteMany({projectId},opt(s));
   const tasks = rows(s,'tasks');
@@ -500,6 +501,7 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
   checkProjectRoleExpectation(input.expectedRole,previousRole);
   const wasManager = managerIds.includes(userId);
   await closeCollaborationGrants(s,{workspaceId:project.workspaceId,projectId,recipientId:userId},actorId);
+  await rows(s,'project_join_requests').deleteOne({workspaceId:project.workspaceId,projectId,userId},opt(s));
   await projects.updateOne({_id:projectId},{$set:{memberIds:memberIds.filter(id=>id!==userId),
     ...(wasManager ? {managerIds:managerIds.filter(id=>id!==userId)} : {}),
   },$pull:{assigneeIds:userId}},opt(s));
@@ -611,6 +613,12 @@ export async function getTask(s:Store, actorId:string, id:unknown, deleted = fal
       (task.projectId && await projectShareAccess(s,actorId,task.projectId,task.workspaceId) ? 'view' : null)
     : null;
   if (!member && !grant && !legacy) throw noAccess();
+  // Project visitors can act on a card explicitly assigned to them via its parent board.
+  // Resolving that parent for a move does not grant access to read its details.
+  const canUseBoardParent = access === 'board-parent' && member && project?.memberIds?.includes(actorId);
+  const createdOwnTask = task.creatorId === actorId && !task.advisorCreated;
+  if (member && project && !canWorkInProject(project,actorId,member) &&
+      !assigned && !contributes && !createdOwnTask && !grant && !canUseBoardParent) throw noAccess();
   const unassigned = Boolean(team && member && task.parentId && !assigned &&
     !await rows(s,'assignments').findOne({taskId:task.id},opt(s)) &&
     !await rows(s,'collaboration_invitations').findOne({scopeType:'task',scopeId:task.id,workspaceId:task.workspaceId,
@@ -620,8 +628,6 @@ export async function getTask(s:Store, actorId:string, id:unknown, deleted = fal
   });
   const canEdit = permissions.canEdit || legacy === 'edit';
   const canManageStructure = permissions.canManageStructure || legacy === 'edit';
-  // A project member can move a card they have permission to edit on a board they can only view.
-  const canUseBoardParent = access === 'board-parent' && member && project?.memberIds?.includes(actorId);
   if (access === 'advisor-details') {
     if (!project || !task.advisorCreated || task.creatorId !== actorId ||
         !await hasCollaborationProjectGrant(s,actorId,task.workspaceId,project.id,Boolean(member),['advisor'])) {
@@ -849,9 +855,13 @@ export async function createTask(s:Store, actorId:string, input:Input,
   const quick = options.quick;
   const parentId = quick ? quick.parentId : input.parentId;
   const parent = parentId ? await checkedQuickCreateTarget(getTask(s,actorId,parentId,false,'child'),quick) : null;
-  const boardOnly = input.boardOnly === true;
-  if (input.boardOnly !== undefined && typeof input.boardOnly !== 'boolean' || boardOnly && !parent) {
-    throw new ApiError(400,'การ์ดบนบอร์ดต้องมีงานหลัก');
+  // Parent type determines the only legal child. Older clients may omit the hint.
+  const boardOnly = Boolean(parent && !parent.boardOnly);
+  if (input.boardOnly !== undefined && input.boardOnly !== boardOnly) {
+    throw new ApiError(400,boardOnly ? 'สร้างงานย่อยได้จากการ์ดเท่านั้น' : 'สร้างการ์ดได้จากงานหรืองานย่อยเท่านั้น');
+  }
+  if (parent?.boardOnly && (quick || input.boardColumn != null)) {
+    throw new ApiError(400,'การ์ดไม่มีบอร์ดซ้อน');
   }
   if (quick) checkQuickCreateScope(quick,parent);
   if (parent && !parent.workAccessRootId && !parent.canCreateSubtasks) requireTaskStructure(parent);
@@ -905,7 +915,8 @@ export async function createTask(s:Store, actorId:string, input:Input,
   for (const userId of consentRequired ? selected.filter(userId=>userId !== actorId) : []) {
     await queueCollaborationForMember(s,actorId,'task',id,userId,'responsible');
   }
-  await recordEvent(s,id,actorId,boardOnly ? 'สร้างการ์ดบนบอร์ด' : 'สร้างงาน');
+  await recordEvent(s,id,actorId,boardOnly ? 'สร้างการ์ดบนบอร์ด' : parent ? 'สร้างงานย่อย' : 'สร้างงาน');
+  if (parent?.boardOnly) await recordEvent(s,parent.id,actorId,'เพิ่มงานย่อยในเช็กลิสต์');
   if (!options.demoSeed) await recordWorkAudit(s,{id,projectId,workspaceId,parentId:parent?.id,title:fields.title,workAccessRootId:parent?.workAccessRootId},actorId,'create',{},
     {title:fields.title,status:fields.status,assigneeIds:ids});
   await recordTaskActivity(s,id,actorId,ids,{kind:'assigned'});
@@ -986,17 +997,19 @@ async function propagate(s:Store, task:Task, actorId:string, fields:Input, messa
 }
 
 async function requireCompletedSubtasks(s:Store, taskIds:string[], target:unknown) {
-  if (target === 'done' && taskIds.length && await rows(s,'tasks').findOne({
-    parentId:{$in:taskIds},deletedBatch:null,boardOnly:{$ne:true},status:{$ne:'done'},
+  if (target !== 'done' || !taskIds.length) return;
+  const cards = await rows(s,'tasks').distinct('_id',{parentId:{$in:taskIds},deletedBatch:null,boardOnly:true},opt(s));
+  if (await rows(s,'tasks').findOne({
+    parentId:{$in:[...taskIds,...cards]},deletedBatch:null,boardOnly:{$ne:true},status:{$ne:'done'},
   },{...opt(s),projection:{_id:1}})) {
     throw new ApiError(409,unfinishedSubtasksMessage,'unfinished_subtasks');
   }
 }
 
-export async function editTask(s:Store, actorId:string, id:string, input:Input, undoOf:string | null = null, fromMainBoard = false,
+export async function editTask(s:Store, actorId:string, id:string, input:Input, undoOf:string | null = null, boardMove:false | 'main' | 'empty' = false,
   advisorDetails = false, projectMove?:TaskProjectMoveExpectation) {
   if (advisorDetails) requireAdvisorFields(input,true);
-  const task = await getTask(s,actorId,id,false,advisorDetails ? 'advisor-details' : fromMainBoard ? 'board' : 'write');
+  const task = await getTask(s,actorId,id,false,advisorDetails ? 'advisor-details' : boardMove ? 'board' : 'write');
   checkTaskDraftScope(task,input.expectedDraftScope);
   if (projectMove) {
     requireRootTaskProjectMove(task,projectMove.workspaceId);
@@ -1009,9 +1022,17 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
       throw new ApiError(409,'โปรเจกต์ของงานเปลี่ยนแล้ว กรุณาตรวจสอบก่อนย้ายอีกครั้ง',taskProjectMoveSourceChangedCode);
     }
   } else if (input.expectedField === undefined) checkVersion(task,input.version);
-  if (fromMainBoard && (task.parentId || task.shared)) throw noAccess();
-  if (fromMainBoard && !task.canMoveProjectCards) requireTaskStructure(task);
-  if (fromMainBoard) requireTeamStatusAuthority(task,input.status);
+  if (boardMove === 'main' && (task.boardOnly || task.shared)) throw noAccess();
+  if (boardMove && !task.canMoveProjectCards) requireTaskStructure(task);
+  if (boardMove) requireTeamStatusAuthority(task,input.status);
+  if (boardMove === 'empty') {
+    if (task.boardOnly || !canCompleteEmptyTaskBoard({...task,requiresTest:Boolean(task.requiresTest)})) {
+      throw new ApiError(409,'สถานะนี้ยังปิดงานจากการ์ดพิเศษไม่ได้');
+    }
+    if (await rows(s,'tasks').findOne({parentId:id,deletedBatch:null},{...opt(s),projection:{_id:1}})) {
+      throw new ApiError(409,'บอร์ดนี้มีการ์ดงานแล้ว กรุณาโหลดบอร์ดล่าสุด',boardNoLongerEmptyCode);
+    }
+  }
   if (task.shared) {
     checkGuestFields(input);
     if (input.parentId != null) throw new ApiError(403,'ผู้รับเชิญไม่มีสิทธิ์เปลี่ยนงานแม่');
@@ -1027,7 +1048,8 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
     parentId:task.parentId,status:task.status,shared:task.shared,actorId},fields.status);
   if (fields.status !== task.status) await requireCompletedSubtasks(s,[id],fields.status);
   const plan = await planChange(s,actorId,task,input);
-  const decision = fromMainBoard ? null : await transitionDecision(s,task,plan ?? resolvePlan({},task),fields.status,input);
+  const useWorkflow = !boardMove || boardMove === 'empty' && isDecisionStage(task.status);
+  const decision = useWorkflow ? await transitionDecision(s,task,plan ?? resolvePlan({},task),fields.status,input) : null;
   let movedDescendants:string[] = [];
   if (!task.shared && 'projectId' in input) {
     const project = await checkedProject(s,task.workspaceId,input.projectId);
@@ -1047,7 +1069,7 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
   }
   const formattingChanged = descriptionHtml !== undefined && descriptionHtml !== (task.descriptionHtml ?? null);
   const changes = Object.entries(fields).filter(([key,value]) => task[key] !== value || (key === 'description' && formattingChanged));
-  const assignOnMove = (fromMainBoard || input.boardMove === true) && fields.status && fields.status!==task.status
+  const assignOnMove = (boardMove || input.boardMove === true) && fields.status && fields.status!==task.status
     && !task.canMoveProjectCards
     && task.canManageStructure
     && await confirmBoardResponsibility(s,actorId,task,input.confirmResponsibility);
@@ -1170,60 +1192,84 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
   if (moved) await updateProjectActivity(s,fields.projectId,true);
 }
 
-export async function moveTaskCard(s:Store, actorId:string, id:string, input:Input) {
-  const card = await getTask(s,actorId,id,false,'write');
-  checkTaskDraftScope(card,input.expectedDraftScope);
-  checkVersion(card,input.version);
-  requireTaskStructure(card);
-  const attaching = Object.hasOwn(input,'expectedParentId');
-  const sourceId = card.parentId ?? null;
-  const projectId = card.projectId ?? null;
-  const boardOnly = input.boardOnly === true;
-  if (card.shared || !attaching && (!projectId || !sourceId)) throw noAccess();
-  if (input.boardOnly !== undefined && (!boardOnly || !attaching || !sourceId || input.parentId !== sourceId)) {
-    throw new ApiError(400,'เปลี่ยนการ์ดให้แสดงเฉพาะบนบอร์ดเดิมได้เท่านั้น');
+// A card's subtask row is keyed by the child's id and backed by parentId. Detaching
+// only changes the edge. Descendants, comments, files and status keep their ids.
+async function unlinkSubtask(s:Store, actorId:string, task:AuthorizedTask, source:AuthorizedTask) {
+  const {id,workspaceId,projectId,workAccessRootId} = task;
+  if (source.workspaceId !== workspaceId || source.projectId !== projectId ||
+      (source.workAccessRootId ?? null) !== (workAccessRootId ?? null)) throw noAccess();
+  if (workAccessRootId) {
+    if (task.role !== 'owner' || !task.workPolicy) throw new ApiError(403,'เฉพาะเจ้าของทีมแยกงานที่จำกัดสิทธิ์ได้');
+  } else if (task.team && projectId && !canWorkInProject(await checkedProject(s,workspaceId,projectId),actorId,task.role)) {
+    throw new ApiError(403,'คุณไม่มีสิทธิ์สร้างงานในโปรเจกต์นี้');
   }
+  const tasks = rows(s,'tasks');
+  const changed = await tasks.updateOne({_id:id,parentId:source.id,version:task.version,deletedBatch:null},{
+    $set:{parentId:null,boardPositionRevision:randomUUID(),...(workAccessRootId ? {
+      workAccessRootId:id,workAccess:{memberIds:task.workPolicy.memberIds,revision:randomUUID()},
+    } : {})},
+    $unset:{boardPlacement:''},$inc:{version:1},
+  },opt(s));
+  if (!changed.matchedCount) throw new ApiError(409,'การเชื่อมโยงเปลี่ยนแล้ว กรุณาโหลดข้อมูลล่าสุด');
+  if (workAccessRootId) {
+    const descendants = await descendantIds(s,workspaceId,id);
+    await tasks.updateMany({_id:{$in:descendants},workspaceId},{$set:{workAccessRootId:id},$inc:{version:1}},opt(s));
+  }
+  await closeCollaborationGrants(s,{workspaceId,scopeType:'task',scopeId:id},actorId);
+  await recordEvent(s,source.id,actorId,'ตัดการเชื่อมโยงงานย่อย');
+  await recordEvent(s,id,actorId,'ตัดการเชื่อมโยงและเปลี่ยนเป็นงานอิสระ');
+  await recordWorkAudit(s,task,actorId,'move',{parent:source.title},{parent:null});
+  await recalculateAncestors(s,workspaceId,source.id,true);
+  await updateProjectActivity(s,projectId,true);
+  return {ok:true};
+}
+
+export async function moveTaskCard(s:Store, actorId:string, id:string, input:Input) {
+  const entry = await getTask(s,actorId,id,false,'write');
+  checkTaskDraftScope(entry,input.expectedDraftScope);
+  checkVersion(entry,input.version);
+  requireTaskStructure(entry);
+  const attaching = Object.hasOwn(input,'expectedParentId');
+  const sourceId = entry.parentId ?? null;
+  const projectId = entry.projectId ?? null;
+  if (entry.shared || !attaching && (!projectId || !sourceId)) throw noAccess();
+  if (input.boardOnly !== undefined) throw new ApiError(400,'เปลี่ยนประเภทการ์ดไม่ได้');
   if (attaching && (input.expectedParentId === null ? null : idField(input.expectedParentId)) !== sourceId) {
-    throw new ApiError(409,'งานหลักของการ์ดเปลี่ยนแล้ว กรุณาเลือกการ์ดจากข้อมูลล่าสุด');
+    throw new ApiError(409,'การเชื่อมโยงเปลี่ยนแล้ว กรุณาโหลดข้อมูลล่าสุด');
   }
   const source = sourceId ? await getTask(s,actorId,sourceId,false,'write') : null;
-  const destination = await getTask(s,actorId,idField(input.parentId),false,'write');
   if (source) requireTaskStructure(source);
-  requireTaskStructure(destination);
-  if ((!attaching && (source?.parentId || destination.parentId)) || destination.shared || destination.workspaceId !== card.workspaceId ||
-    (destination.projectId ?? null) !== projectId) throw new ApiError(400,'เลือกงานหลักปลายทางในโปรเจกต์เดียวกัน','task_parent_incompatible');
-  if (source?.id === destination.id) {
-    if (!attaching || Boolean(card.boardOnly) === boardOnly) return {ok:true};
-    if (!boardOnly) {
-      await requireProjectPredecessors(s,{id:card.id,workspaceId:card.workspaceId,projectId,parentId:destination.id,status:'todo',actorId},card.status);
+  if (input.parentId === null) {
+    if (!attaching || !source || entry.boardOnly || source.shared) {
+      throw new ApiError(400,'ตัดการเชื่อมโยงได้เฉพาะงานย่อย');
     }
-    const display = boardOnly ? {$set:{boardOnly:true}} : {$unset:{boardOnly:''}};
-    const changed = await rows(s,'tasks').updateOne({_id:id,version:card.version}, {...display,$inc:{version:1}},opt(s));
-    if (!changed.matchedCount) throw new ApiError(409,'การ์ดมีการเปลี่ยนแปลง กรุณาโหลดข้อมูลล่าสุด');
-    await recordEvent(s,id,actorId,boardOnly ? `แสดงการ์ดเฉพาะบนบอร์ด “${destination.title}”` : `เชื่อมการ์ดเป็นงานย่อยของ “${destination.title}”`);
-    await recordWorkAudit(s,card,actorId,'move',{boardOnly:!boardOnly},{boardOnly});
-    await recalculateAncestors(s,card.workspaceId,destination.id,true);
-    await updateProjectActivity(s,card.projectId,true);
-    return {ok:true};
+    return unlinkSubtask(s,actorId,entry,source);
   }
-  if (destination.workflow !== card.workflow || Boolean(destination.requiresTest) !== Boolean(card.requiresTest)) {
-    throw new ApiError(409,'กระบวนการของการ์ดต้องตรงกับงานหลักปลายทาง');
+  const destination = await getTask(s,actorId,idField(input.parentId),false,'write');
+  requireTaskStructure(destination);
+  if (destination.shared || destination.workspaceId !== entry.workspaceId || (destination.projectId ?? null) !== projectId ||
+      Boolean(destination.boardOnly) === Boolean(entry.boardOnly) || !entry.boardOnly && !attaching) {
+    throw new ApiError(400,entry.boardOnly ? 'เลือกงานหรืองานย่อยในโปรเจกต์เดียวกัน' : 'เชื่อมงานย่อยกับการ์ดในโปรเจกต์เดียวกันเท่านั้น','task_parent_incompatible');
+  }
+  if (source?.id === destination.id) return {ok:true};
+  if (destination.workflow !== entry.workflow || Boolean(destination.requiresTest) !== Boolean(entry.requiresTest)) {
+    throw new ApiError(409,'กระบวนการของรายการต้องตรงกับปลายทาง');
   }
   const collection = rows(s,'tasks');
-  let targetStatus:Status = card.status;
+  let targetStatus:Status = entry.status;
+  const descendants = await descendantIds(s,entry.workspaceId,id);
+  if (id === destination.id || descendants.includes(destination.id)) {
+    throw new ApiError(400,'ย้ายรายการไว้ใต้ตัวเองไม่ได้','task_parent_cycle');
+  }
   if (attaching) {
-    if ((card.workAccessRootId ?? null) !== (destination.workAccessRootId ?? null)) {
-      throw new ApiError(409,'เชื่อมได้เฉพาะการ์ดที่อยู่ในขอบเขตสิทธิ์เดียวกัน');
-    }
-    const descendants = await descendantIds(s,card.workspaceId,id);
-    if (id === destination.id || descendants.includes(destination.id)) {
-      throw new ApiError(400,'เชื่อมการ์ดใต้ตัวเองหรืองานย่อยของตัวเองไม่ได้','task_parent_cycle');
+    if ((entry.workAccessRootId ?? null) !== (destination.workAccessRootId ?? null)) {
+      throw new ApiError(409,'เชื่อมได้เฉพาะรายการที่อยู่ในขอบเขตสิทธิ์เดียวกัน');
     }
     if (!source) {
-      if (card.dependencyIds?.length || await collection.findOne({
-        workspaceId:card.workspaceId,projectId,parentId:null,dependencyIds:id,
+      if (entry.dependencyIds?.length || await collection.findOne({
+        workspaceId:entry.workspaceId,projectId,parentId:null,dependencyIds:id,
       },{...opt(s),projection:{_id:1}})) {
-        throw new ApiError(409,'การ์ดนี้อยู่ในลำดับงานหลัก กรุณาปรับลำดับงานก่อนเชื่อมเป็นงานย่อย');
+        throw new ApiError(409,'งานนี้อยู่ในลำดับงานหลัก กรุณาปรับลำดับงานก่อนเชื่อมเป็นงานย่อย');
       }
       const started = descendants.length && await collection.findOne({
         _id:{$in:descendants},deletedBatch:null,status:{$nin:['todo','cancelled','closed']},
@@ -1231,37 +1277,38 @@ export async function moveTaskCard(s:Store, actorId:string, id:string, input:Inp
       if (started) targetStatus = started.status;
     }
   }
-  await requireProjectPredecessors(s,{id:card.id,workspaceId:card.workspaceId,projectId,parentId:destination.id,status:'todo',actorId},targetStatus);
-  const moved = await collection.updateOne({_id:id,parentId:sourceId,version:card.version},
-    {$set:{parentId:destination.id,boardPositionRevision:randomUUID()},$unset:{boardPlacement:'',...(attaching ? {boardOnly:''} : {})},$inc:{version:1}},opt(s));
+  await requireProjectPredecessors(s,{id:entry.id,workspaceId:entry.workspaceId,projectId,parentId:destination.id,status:'todo',actorId},targetStatus);
+  const moved = await collection.updateOne({_id:id,parentId:sourceId,version:entry.version},
+    {$set:{parentId:destination.id,boardPositionRevision:randomUUID()},$unset:{boardPlacement:''},$inc:{version:1}},opt(s));
   if (!moved.matchedCount) throw new ApiError(409,'ตำแหน่งการ์ดเปลี่ยนแล้ว กรุณาโหลดข้อมูลล่าสุด');
   if (source?.workAccessRootId || destination.workAccessRootId) {
-    const ids = [id,...await descendantIds(s,card.workspaceId,id)];
-    const scope = {_id:{$in:ids},workspaceId:card.workspaceId};
+    const ids = [id,...descendants];
+    const scope = {_id:{$in:ids},workspaceId:entry.workspaceId};
     await restrictWorkAudit(s,ids,source?.workAccessRootId ?? destination.workAccessRootId);
-    await closeCollaborationGrants(s,{workspaceId:card.workspaceId,scopeType:'task',scopeIds:ids},actorId);
+    await closeCollaborationGrants(s,{workspaceId:entry.workspaceId,scopeType:'task',scopeIds:ids},actorId);
     if (destination.workAccessRootId) {
-      const allowed = [...await allowedWorkPeople(s,card.workspaceId,destination.workPolicy)];
+      const allowed = [...await allowedWorkPeople(s,entry.workspaceId,destination.workPolicy)];
       await s.db.collection<WorkAccessFields>('tasks').updateMany(scope,{$set:{workAccessRootId:destination.workAccessRootId},
         $pull:{workContributions:{userId:{$nin:allowed}}},$inc:{version:1}},opt(s));
       await rows(s,'assignments').deleteMany({taskId:{$in:ids},userId:{$nin:allowed}},opt(s));
       await rows(s,'task_shares').deleteMany({taskId:{$in:ids}},opt(s));
       await rows(s,'task_invite_codes').deleteMany({taskId:{$in:ids}},opt(s));
-      await restrictChecklistHistory(s,ids,card.workspaceId,destination.workAccessRootId);
+      await restrictChecklistHistory(s,ids,entry.workspaceId,destination.workAccessRootId);
     } else {
       await collection.updateMany(scope,{$unset:{workAccessRootId:'',workContributions:''},$inc:{version:1}},opt(s));
     }
     await recordEvent(s,id,actorId,'ย้ายการ์ดไปยังงานหลักอื่น');
-    await recordWorkAudit(s,{...card,workAccessRootId:destination.workAccessRootId ?? source?.workAccessRootId},actorId,'move',{},{});
+    await recordWorkAudit(s,{...entry,workAccessRootId:destination.workAccessRootId ?? source?.workAccessRootId},actorId,'move',{},{});
   } else {
-    await closeCollaborationGrants(s,{workspaceId:card.workspaceId,scopeType:'task',scopeId:id},actorId);
-    await recordEvent(s,id,actorId,source ? `ย้ายการ์ดจาก “${source.title}” ไป “${destination.title}”`
-      : `เชื่อมการ์ดเป็นงานย่อยของ “${destination.title}”`);
-    await recordWorkAudit(s,card,actorId,'move',{parent:source?.title ?? null},{parent:destination.title});
+    await closeCollaborationGrants(s,{workspaceId:entry.workspaceId,scopeType:'task',scopeId:id},actorId);
+    await recordEvent(s,id,actorId,source ? `ย้ายรายการจาก “${source.title}” ไป “${destination.title}”`
+      : `เชื่อมงานเป็นงานย่อยของการ์ด “${destination.title}”`);
+    await recordWorkAudit(s,entry,actorId,'move',{parent:source?.title ?? null},{parent:destination.title});
   }
-  if (source) await recalculateAncestors(s,card.workspaceId,source.id,true);
-  await recalculateAncestors(s,card.workspaceId,source ? destination.id : id,true);
-  await updateProjectActivity(s,card.projectId,true);
+  if (!entry.boardOnly) await recordEvent(s,destination.id,actorId,'เชื่อมงานย่อยในเช็กลิสต์');
+  if (source) await recalculateAncestors(s,entry.workspaceId,source.id,true);
+  await recalculateAncestors(s,entry.workspaceId,source ? destination.id : id,true);
+  await updateProjectActivity(s,entry.projectId,true);
   return {ok:true};
 }
 
@@ -1292,6 +1339,7 @@ function boardColumnDeletionReview(parent:AuthorizedTask,board:TaskBoard,columnI
 
 async function boardForReview(s:Store,actorId:string,parentId:string) {
   const parent = await getTask(s,actorId,parentId,false,'edit');
+  if (parent.boardOnly) throw new ApiError(400,'การ์ดไม่มีบอร์ดซ้อน');
   requireTaskStructure(parent);
   const board:TaskBoard = parent.board ?? {};
   return {parent,board};
@@ -1315,6 +1363,7 @@ export async function reviewBoardColumnDeletion(s:Store,actorId:string,parentId:
 export async function editTaskBoard(s:Store, actorId:string, parentId:string, input:Input) {
   const trackedMove = input.action === 'place' || input.action === 'move';
   const parent = await getTask(s,actorId,parentId,false,trackedMove ? 'board-parent' : 'board');
+  if (parent.boardOnly) throw new ApiError(400,'การ์ดไม่มีบอร์ดซ้อน');
   const board:TaskBoard = parent.board ?? {};
   const columns = board.columns ?? [];
   const collection = rows(s,'tasks');
@@ -1643,12 +1692,16 @@ function requireChecklistRequestId(value:unknown) {
 }
 
 async function visibleChecklist(s:Store,actorId:string,task:AuthorizedTask,items:ChecklistItem[]):Promise<ChecklistItem[]> {
-  const ids = [...new Set(items.flatMap(item=>item.linkedTaskId ? [item.linkedTaskId] : []))];
-  if (!ids.length) return items;
-  const visible = new Set<string>(await rows(s,'tasks').distinct('_id',{
-    _id:{$in:ids},parentId:task.id,workspaceId:task.workspaceId,projectId:task.projectId,deletedBatch:null,boardOnly:{$ne:true},
+  // Derive one link per active child, so retries, edits, trash/restore and
+  // reparenting cannot leave a second checklist entry or a stale status.
+  const ids = items.flatMap(item=>item.linkedTaskId ? [item.linkedTaskId] : []);
+  if (!task.boardOnly && ids.length === 0) return items;
+  const children = await rows(s,'tasks').find({
+    ...(!task.boardOnly ? {_id:{$in:ids}} : {}),
+    parentId:task.id,workspaceId:task.workspaceId,projectId:task.projectId,deletedBatch:null,boardOnly:{$ne:true},
     workAccessRootId:task.workAccessRootId ?? null,
-  },opt(s)));
+  },{...opt(s),projection:{_id:1,title:1,status:1}}).sort({seq:1,_id:1}).toArray();
+  const visible = new Set(children.map(child=>child._id));
   if (task.shared) {
     for (const id of visible) {
       try { await getTask(s,actorId,id); }
@@ -1658,7 +1711,12 @@ async function visibleChecklist(s:Store,actorId:string,task:AuthorizedTask,items
       }
     }
   }
-  return items.map(({linkedTaskId,...item})=>linkedTaskId && visible.has(linkedTaskId) ? {...item,linkedTaskId} : item);
+  const manual = items.map(({linkedTaskId,...item})=>linkedTaskId && visible.has(linkedTaskId) ? {...item,linkedTaskId} : item);
+  if (!task.boardOnly) return manual;
+  const annotated = new Set(ids);
+  const links = children.filter(child=>visible.has(child._id) && !annotated.has(child._id))
+    .map(child=>({id:child._id,title:child.title,done:child.status === 'done',linkedTaskId:child._id}));
+  return [...manual,...links];
 }
 
 export async function readChecklistSubmission(s:Store,actorId:string,taskId:string,request:unknown,expectedDraftScope?:unknown) {
@@ -1702,18 +1760,17 @@ export async function editChecklist(s:Store, actorId:string, taskId:string, inpu
       }
       receipt = {_id,taskId,requestHash,expiresAt:new Date(Date.now() + 24 * 60 * 60 * 1000)};
     }
+    if (!task.boardOnly) throw new ApiError(400,'เพิ่มเช็กลิสต์ได้จากการ์ดเท่านั้น');
+    if (linkedTaskId) throw new ApiError(409,'เมื่อสร้างงานย่อย ระบบจะเพิ่มรายการเชื่อมให้โดยอัตโนมัติ');
     if (checklist.length >= 100) throw new ApiError(400,'เพิ่มเช็กลิสต์ได้สูงสุด 100 รายการ');
     const id = randomUUID();
-    const item:ChecklistItem = {id,title,done:false,...(description ? {description} : {}),...(linkedTaskId ? {linkedTaskId} : {})};
-    if (linkedTaskId && !(await visibleChecklist(s,actorId,task,[item]))[0].linkedTaskId) {
-      throw new ApiError(409,'การ์ดนี้ไม่อยู่ใต้งานนี้แล้ว กรุณาเลือกการ์ดใหม่หรือเว้นว่าง');
-    }
+    const item:ChecklistItem = {id,title,done:false,...(description ? {description} : {})};
     checklist.push(item);
     checklistChange = {itemId:id,title,before:null,after:false};
   } else {
     const id = idField(input.itemId);
     const index = checklist.findIndex(item=>item.id===id);
-    if (index === -1) throw new ApiError(409,'รายการนี้ถูกลบแล้ว',checklistChangedCode);
+    if (index === -1) throw new ApiError(409,'รายการถูกลบแล้ว หรือเป็นรายการเชื่อมที่ต้องแก้ผ่านงานย่อย',checklistChangedCode);
     const item = checklist[index];
     if (action === 'remove') {
       if (input.expectedDone !== undefined && typeof input.expectedDone !== 'boolean') {
@@ -1824,12 +1881,12 @@ export async function editWorkContribution(s:Store,actorId:string,id:string,inpu
   const result = await rows(s,'tasks').updateOne({_id:id,version:task.version},{$set:{workContributions},$inc:{version:1}},opt(s));
   if (!result.matchedCount) throw new ApiError(409,'งานมีการเปลี่ยนแปลง กรุณาโหลดข้อมูลล่าสุดก่อนลองอีกครั้ง');
   const contribution:WorkContributionChange = {userId,before:previous?.responsibility ?? null,after:responsibility ?? null};
-  await recordEvent(s,id,actorId,'ปรับผู้ร่วมงานและหน้าที่',{
+  await recordEvent(s,id,actorId,'อัปเดตบันทึกหน้าที่',{
     contribution,...(task.workAccessRootId ? {workScope:{workspaceId:task.workspaceId,workAccessRootId:task.workAccessRootId}} : {}),
   });
   await recordWorkAudit(s,task,actorId,'role',{contributorIds:current.map(row=>row.userId)},
     {contributorIds:workContributions.map(row=>row.userId),contributionEdited:true},{contribution});
-  if (!previous && action === 'set') await recordTaskActivity(s,id,actorId,[userId],{kind:'assigned'});
+  if (!previous && action === 'set') await recordTaskActivity(s,id,actorId,[userId],{kind:'duty'});
   await updateProjectActivity(s,task.projectId);
   return {workContributions,version:task.version+1};
 }

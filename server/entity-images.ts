@@ -17,6 +17,7 @@ import { checkProjectWorkspace } from './project-details.ts';
 import { canCreateWorkspaceProject } from '../shared/workspace-permissions.ts';
 import { pendingProjectInvitationImagePath } from '../shared/collaboration.ts';
 import { readPendingProjectInvitationImage } from './collaboration-invitations.ts';
+import { projectAudience } from './project-permissions.ts';
 
 const models = {users:'User', workspaces:'Workspace', projects:'Project', tasks:'Task'} as const;
 type Kind = keyof typeof models;
@@ -53,7 +54,8 @@ async function imageState(store:Store, target:Target, userId:string, method:Imag
     if (!await memberships.findOne({userId:id,workspaceId:{$in:shared.map(row => row.workspaceId)}},options)) throw missing();
   }
   const document = await rows(store,kind).findOne({_id:id}, {
-    ...options, projection:{image:1,imageRevision:1,workspaceId:1,creatorId:1},
+    ...options, projection:{image:1,imageRevision:1,workspaceId:1,creatorId:1,
+      ...(kind === 'projects' && !edit && {memberIds:1,managerIds:1,assigneeIds:1,discovery:1})},
   });
   if (!document) throw missing();
   if (kind !== 'users') {
@@ -64,6 +66,11 @@ async function imageState(store:Store, target:Target, userId:string, method:Imag
       return {image:document.image,shared:true};
     }
     if (!member) throw missing();
+    if (!edit && kind === 'projects' && document.discovery) {
+      const workspace = await rows(store,'workspaces').findOne({_id:workspaceId}, {...options,projection:{type:1}});
+      const audience = projectAudience(document,userId,member.role,workspace?.type);
+      if (audience === 'hidden' && !await hasCollaborationProjectGrant(store,userId,workspaceId,id,true)) throw missing();
+    }
     if (edit && member.role !== 'owner') {
       const addingFirstCover = kind === 'projects' && method === 'PUT' && document.creatorId === userId &&
         !document.image && !document.imageRevision;

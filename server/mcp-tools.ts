@@ -3,6 +3,8 @@ import { z } from 'zod';
 import type { McpSubject } from './mcp.ts';
 import { atomic, rows, type Store } from './mongo.ts';
 import { deniedWorkRoots } from './work-visibility.ts';
+import { canWorkInProject } from './project-permissions.ts';
+import { hasCollaborationProjectGrant } from './collaboration-access.ts';
 
 type Grant = { _id: string; userId: string; projectId: string; workspaceId: string };
 export const projectReadScope = 'meteam:project:read';
@@ -12,11 +14,18 @@ export async function accessibleMcpProject(store: Store, userId: string, project
   const account = await rows(store, 'users').findOne({ _id: userId }, { session, projection: { demo: 1 } });
   if (!account || account.demo) return null;
   const project = await rows(store, 'projects').findOne<{
-    _id: string; workspaceId: string; name: string; memberIds?: string[];
-  }>({ _id: projectId, demoSeed: { $ne: true } }, { session, projection: { workspaceId: 1, name: 1, memberIds: 1 } });
+    _id: string; workspaceId: string; name: string; memberIds?: string[]; managerIds?: string[]; assigneeIds?: string[]; creatorId?: string;
+  }>({ _id: projectId, demoSeed: { $ne: true } }, { session, projection: {
+    workspaceId: 1, name: 1, memberIds: 1, managerIds: 1, assigneeIds: 1, creatorId: 1,
+  } });
   if (!project) return null;
   const member = await rows(store, 'members').findOne({ userId, workspaceId: project.workspaceId }, { session, projection: { role: 1 } });
   if (!member || (member.role !== 'owner' && !project.memberIds?.includes(userId))) return null;
+  if (member.role === 'member') {
+    const workspace = await rows(store,'workspaces').findOne({_id:project.workspaceId},{session,projection:{type:1}});
+    if (workspace?.type === 'group' && !canWorkInProject(project,userId,member.role)
+        && !await hasCollaborationProjectGrant(store,userId,project.workspaceId,projectId,true)) return null;
+  }
   return { id: project._id, workspaceId: project.workspaceId, name: project.name };
 }
 

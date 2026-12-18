@@ -5,7 +5,9 @@ import { shareWorkspaceTypes, taskShareRoles } from './task-shares.ts';
 import { listAccountTaskInvites } from './task-invitations.ts';
 import { listAccountProjectInvites } from './project-invitations.ts';
 import { projectShareScopes } from './project-share-access.ts';
-import { canWorkInProject, isProjectVisitor, projectManagementAccess } from './project-permissions.ts';
+import { canReadProjectWork, canWorkInProject, isProjectVisitor, projectAudience, projectManagementAccess } from './project-permissions.ts';
+import { ownProjectJoinRequests, pendingProjectJoinRequests } from './project-discovery.ts';
+import { defaultProjectDiscovery } from '../shared/project-discovery.ts';
 import { protectedWorkspaceId, workspaceOrder } from './workspace-deletion.ts';
 import { collaborationGrantScopes, taskCollaborationPermissions, type CollaborationAccess, type ProjectCollaborationGrant } from './collaboration-access.ts';
 
@@ -129,7 +131,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   const projectRows = await rows(store, 'projects').find(inWorkspace, {
     ...options, projection: { _id: 0, id: 1, workspaceId: 1, name: 1, color: 1, workflow: 1, requiresTest: 1,
       creatorId:1, memberIds:1, managerIds:1, assigneeIds:1, creatorResponsibilityWithdrawn:1, executionMode:1, imageUrl:imageUrlFor('projects'),
-      'publication.status':1,'publication.revisionRequest.status':1,
+      'publication.status':1,'publication.revisionRequest.status':1,discovery:1,
       ...(!projectId && !sharedProjectId && !sharedOverview && {descriptionPreview:{$let:{
         vars:{text:{$trim:{input:{$ifNull:['$description','']}}}},
         in:{$switch:{branches:[
@@ -212,17 +214,41 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   const workspaces = available.map(row => ({ ...row, canDelete: !user.demo && row.role === 'owner' && row.id !== protectedId }));
   const workspaceTypes = new Map(workspaces.map(workspace => [workspace.id, workspace.type]));
   const shareWorkspaces = new Set(workspaces.filter(row => shareWorkspaceTypes.includes(row.type)).map(row => row.id));
-  const projects = projectRows.map(({boardRevision,lastActivityAt,publication,taskFolders,...row}) => {
+  const audienceByProject = new Map(projectRows.map(row=>[row.id,projectAudience(row,user.id,roles.get(row.workspaceId),
+    workspaceTypes.get(row.workspaceId),projectGrants.get(row.id)?.workspaceId === row.workspaceId)]));
+  const configuredProjects = new Set(projectRows.filter(row=>row.discovery).map(row=>row.id));
+  if (projectId && audienceByProject.get(projectId) === 'hidden') throw noAccess();
+  const teamIds = workspaces.filter(item=>item.type === 'group').map(item=>item.id);
+  const ownRequests = !user.demo && configuredProjects.size && teamIds.length ? await ownProjectJoinRequests(store,user.id,teamIds) : undefined;
+  const pendingRequests = selected?.discovery && !user.demo && workspaceTypes.get(selected.workspaceId) === 'group' &&
+    projectManagementAccess(selected,user.id,roles.get(selected.workspaceId)).canManage
+    ? await pendingProjectJoinRequests(store,selected.id,selected.workspaceId,
+      [...(memberIdsByWorkspace.get(selected.workspaceId) ?? [])].filter(id=>!selected.memberIds?.includes(id))) : undefined;
+  const projects = projectRows.map(({boardRevision,lastActivityAt,publication,taskFolders,discovery = defaultProjectDiscovery,...row}) => {
     const role = roles.get(row.workspaceId);
     const memberIds:string[] = row.memberIds ?? [];
     const managers = new Set<string>(row.managerIds ?? []);
     const assigneeIds:string[] = row.assigneeIds ?? [];
     const group = workspaceTypes.get(row.workspaceId) === 'group';
+    const projectGrant = projectGrants.get(row.id);
+    const audience = audienceByProject.get(row.id);
+    const ownRequest = ownRequests?.get(row.id);
+    const canOpenTasks = canReadProjectWork(row,user.id,role,workspaceTypes.get(row.workspaceId),
+      projectGrant?.workspaceId === row.workspaceId ? projectGrant : undefined);
+    const management = projectManagementAccess(row,user.id,role);
     const creator = row.creatorId === user.id && memberIds.includes(user.id);
     const guestAssigneeIds = collaborationPeople('responsible','project',row.id,row.workspaceId,row.id,null);
     return { ...row, requiresTest:Boolean(row.requiresTest), memberIds, assigneeIds, managerIds:memberIds.filter(id=>managers.has(id)),
-      ...(!user.demo && group && row.id === projectId ? {taskFolders:taskFolders ?? []} : {}),
-      ...projectManagementAccess(row,user.id,role),
+      canOpenTasks,
+      ...(!user.demo && group && canOpenTasks && row.id === projectId ? {taskFolders:taskFolders ?? []} : {}),
+      ...management,
+      ...(!user.demo && group && management.canManage ? {canManageDiscovery:true} : {}),
+      ...(row.id === projectId && pendingRequests !== undefined ? {pendingJoinRequestCount:pendingRequests} : {}),
+      ...(!user.demo && group && audience === 'details' && {
+        ...(discovery.allowRequests ? {canRequestJoin:true} : {}),
+        ...(ownRequest && {joinRequestStatus:ownRequest.status,
+          ...(ownRequest.status === 'pending' ? {joinRequestId:ownRequest.requestId} : {})}),
+      }),
       canInvite:!user.demo && group && !isProjectVisitor(row,user.id,role),
       ...(!user.demo && group && publication?.status ? {publicationStatus:publication.status} : {}),
       ...(!user.demo && group && publication?.revisionRequest?.status === 'pending' ? {publicationRevisionPending:true} : {}),
@@ -240,17 +266,24 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   const policies = await workPolicies(store,scopedRows);
   const hidden = new Map<string,Document>();
   const data = loaded.filter(row=>{
-    if (canReadWork({workspaceId:row.workspaceId,workAccessRootId:row.workAccessRootId},user.id,roles.get(row.workspaceId),policies)) return true;
+    const project = projectsById.get(row.projectId);
+    const canReadTask = project?.canOpenTasks !== false || row.workAccessRootId || taskGrants.has(row.id)
+      || row.assigneeIds.includes(user.id) || row.contributorIds?.includes(user.id)
+      || row.creatorId === user.id && !row.advisorCreated;
+    if (canReadTask && canReadWork(row as {workspaceId:string;workAccessRootId?:string},user.id,roles.get(row.workspaceId),policies)) return true;
     hidden.set(row.id,row);
     return false;
   });
   const activeCards = new Map(data.filter(task=>!task.deletedBatch).map(task=>[task.id,task]));
   const childStates = new Map<string,Map<string,string>>();
+  const unfinishedParents = new Set<string>();
   for (const task of activeCards.values()) {
     if (task.boardOnly || !task.parentId || !activeCards.has(task.parentId)) continue;
     const children = childStates.get(task.parentId) ?? new Map();
     children.set(task.id,task.status);
     childStates.set(task.parentId,children);
+    const parent = activeCards.get(task.parentId);
+    if (task.status !== 'done' && parent?.boardOnly && parent.parentId) unfinishedParents.add(parent.parentId);
   }
   const blockers = new Map<string,TaskDependency[]>();
   for (const task of activeCards.values()) {
@@ -309,7 +342,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
       requiresTest: Boolean(row.requiresTest),
       checklistProgress:{total:checklistProgress.total + (children?.size ?? 0) - linked.length,
         done:checklistProgress.done + doneChildren - linked.filter(item=>item.done).length},
-      ...(children && doneChildren < children.size ? {hasUnfinishedSubtasks:true} : {}),
+      ...(unfinishedParents.has(row.id) || children && doneChildren < children.size ? {hasUnfinishedSubtasks:true} : {}),
     };
     const share = shareRoles.get(row.id);
     const projectShare = externalProjectWorkspaces.has(row.projectId) && externalProjectWorkspaces.get(row.projectId) === row.workspaceId;
@@ -343,6 +376,8 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
       ? collaborationPeople('helper','task',row.id,row.workspaceId,row.projectId ?? null,row.parentId ?? null) : [];
     helpers.forEach(id => guestIds.add(id));
     const memberIds = memberIdsByWorkspace.get(row.workspaceId);
+    const responsibleIds = new Set([...assigneeIds,...responsible,...project?.assigneeIds ?? [],...project?.guestAssigneeIds ?? []]);
+    const guestContributorIds = helpers.filter(id=>!memberIds?.has(id) && !responsibleIds.has(id));
     const workParticipantIds = [...new Set([
       ...(contributorIds ?? []).filter((id:string)=>memberIds?.has(id)),
       ...helpers,
@@ -374,6 +409,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
       ...(canMoveProjectCards ? {canMoveProjectCards:true,canManageBoardCards:true} : {}),
       ...(restricted && !row.parentId ? {workMemberIds:policies.get(row.id)?.workAccess.memberIds ?? []} : {}),
       ...(!deletedBatch && workParticipantIds.length ? {workParticipantIds} : {}),
+      ...(guestContributorIds.length ? {guestContributorIds} : {}),
       assigneeIds, ...(!restricted ? attachGuestAssignees(responsible) : {}),
     };
     if (!deletedBatch) {
@@ -417,5 +453,17 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
       ...(sharedOverview && (grant?.access === 'edit' || editableSharedProjects.has(project._id)) ? {canEdit:true} : {}),
     };
   });
-  return { user, workspaces, projects, sharedProjects, people, tasks, trash, taskFolders, taskFolderIds, taskInvites, projectInvites };
+  const visibleProjects = projects.flatMap(project=>{
+    const audience = audienceByProject.get(project.id);
+    if (audience === 'hidden') return [];
+    // Projects without custom settings keep the existing reader payload.
+    if (audience === 'member' || !configuredProjects.has(project.id)) return [project];
+    const {id,workspaceId,name,canRequestJoin,joinRequestStatus,joinRequestId} = project;
+    return [{id,workspaceId,name,color:project.color,canRequestJoin,joinRequestStatus,joinRequestId,
+      canOpenTasks:false,canReadDetails:true,canManage:false,canManageManagers:false,canShare:false,
+      canInvite:false,canCreateTask:false,canWithdrawResponsibility:false,memberIds:[],assigneeIds:[],
+      description:project.description,descriptionPreview:project.descriptionPreview,
+      repositoryUrls:project.repositoryUrls,imageUrl:project.imageUrl}];
+  });
+  return { user, workspaces, projects:visibleProjects, sharedProjects, people, tasks, trash, taskFolders, taskFolderIds, taskInvites, projectInvites };
 }

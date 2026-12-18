@@ -79,7 +79,7 @@ type Scope = {
   project:Project|null; task:Task|null;
 };
 type Input = { scopeType?:unknown; scopeId?:unknown; identifier?:unknown; recipientId?:unknown; expectedRecipientId?:unknown;
-  role?:unknown; includeDescendants?:unknown; sourceProjectId?:unknown; delivery?:unknown; requestId?:unknown };
+  role?:unknown; includeDescendants?:unknown; sourceProjectId?:unknown; delivery?:unknown; requestId?:unknown; externalOnly?:unknown };
 type Target = { id?:string; email:string; emailAddressSelected?:boolean; requireTeamMember?:boolean };
 type InvitationResult = CollaborationEmailFeedback & { id:string; status:CollaborationStatus; link?:string; sendEmail?:boolean };
 type InvitationUpdate = {action?:unknown;reason?:unknown;expectedStatus?:unknown;emailAttemptId?:unknown;confirmUnconfirmed?:unknown};
@@ -733,7 +733,10 @@ export async function listProjectPeopleRoster(store:Store, actorId:string, proje
     ...projectMembershipInvitation,workspaceId:scope.workspaceId,scopeId:projectId,projectId,parentId:null,
     recipientId:{$in:scope.project.memberIds ?? []},
   },opt(store));
-  return {acceptedMemberIds,guests:await readProjectGuests(store,access)};
+  const approvedRequests = await rows(store,'project_join_requests').distinct<string>('userId',{
+    workspaceId:scope.workspaceId,projectId,status:'approved',userId:{$in:scope.project.memberIds ?? []},
+  },opt(store));
+  return {acceptedMemberIds:[...new Set([...acceptedMemberIds,...approvedRequests])],guests:await readProjectGuests(store,access)};
 }
 
 export function acceptedProjectGuests(workspaceId:string):Filter<CollaborationInvitation> {
@@ -746,24 +749,30 @@ async function readProjectGuests(store:Store, {scope,leadership,canRemove}:Await
   const grants = await invitations(store).find({...acceptedProjectGuests(scope.workspaceId),scopeId:projectId,projectId},
     opt(store)).sort({createdAt:1,_id:1}).toArray();
   if (!grants.length) return [];
-  const people = await rows(store,'users').find<{_id:string;name:string}>({_id:{$in:grants.map(grant=>grant.recipientId)}},
-    {...opt(store),projection:{name:1}}).toArray();
+  const ids = grants.map(grant=>grant.recipientId);
+  const [people,memberIds] = await Promise.all([
+    rows(store,'users').find<{_id:string;name:string}>({_id:{$in:ids}},{...opt(store),projection:{name:1}}).toArray(),
+    rows(store,'members').distinct('userId',{workspaceId:scope.workspaceId,userId:{$in:ids}},opt(store)),
+  ]);
   const names = new Map(people.map(person=>[person._id,person.name]));
+  const members = new Set(memberIds);
+  const active = grants.filter(grant=>!grant.requiresMembership || members.has(grant.recipientId));
   const byAssistRecipient = new Map<string,CollaborationInvitation[]>();
-  for (const grant of grants) {
+  for (const grant of active) {
     if (!isProjectAssistRole(grant.role)) continue;
     const group = byAssistRecipient.get(grant.recipientId) ?? [];
     group.push(grant);
     byAssistRecipient.set(grant.recipientId,group);
   }
-  return grants.flatMap(grant=>{
+  return active.flatMap(grant=>{
     const name = names.get(grant.recipientId);
     if (name === undefined) return [];
     const group = isProjectAssistRole(grant.role) ? byAssistRecipient.get(grant.recipientId) : undefined;
     const assistRoles = group && projectAssistRoles.filter(role=>group.some(item=>item.role === role));
     const paired = assistRoles && assistRoles.length > 1;
     if (paired && group[0] !== grant) return [];
-    return [{id:grant._id,recipientId:grant.recipientId,name,role:grant.role as ProjectGuestRole,teamMember:grant.requiresMembership,
+    return [{id:grant._id,recipientId:grant.recipientId,name,role:grant.role as ProjectGuestRole,
+      teamMember:members.has(grant.recipientId),requiresMembership:grant.requiresMembership,
       canManage:leadership || canRemove && (paired ? group.every(item=>item.requiresMembership) : grant.requiresMembership),
       canRemove:canRemove && !paired,...(paired ? {assistRoles,assistRevision:projectAssistRevision(group)} : {}),
     }];
@@ -979,6 +988,9 @@ async function changeInvitation(store:Store, actor:Actor, id:string, input:Invit
     ...(!openStatuses.includes(status) && status !== 'accepted' ? {$unset:{activeKey:''}} : {}),
   },opt(store));
   if (result.modifiedCount) {
+    if (scope && invite.scopeType === 'task' && !invite.requiresMembership && (status === 'accepted' || status === 'revoked' && !invite.applied)) {
+      await updateProjectActivity(store,scope.project?._id);
+    }
     await recordCollaborationDecision(store,invite,actor.id,status,reason || undefined);
     if (action === 'approve' || action === 'override') {
       await recordAccessNotification(store,invite.recipientId,actor.id,{kind:'access-approved',invitationId:id});
@@ -1090,6 +1102,11 @@ export async function createCollaborationInvitation(store:Store, req:IncomingMes
   const scopeId = idField(input.scopeId);
   const role = choice(input.role,collaborationRoles);
   const delivery = choice(input.delivery ?? 'account',['account','link','email'] as const);
+  const externalOnly = input.externalOnly === true;
+  if ((input.externalOnly !== undefined && typeof input.externalOnly !== 'boolean') ||
+      (externalOnly && (scopeType !== 'project' || !isProjectAssistRole(role)))) {
+    throw new ApiError(400,'คำเชิญผู้มีส่วนร่วมใช้กับผู้ช่วยหรือที่ปรึกษาโปรเจกต์');
+  }
   const sourceProjectId = input.sourceProjectId === undefined ? undefined : idField(input.sourceProjectId);
   const recipientId = input.recipientId === undefined ? undefined : idField(input.recipientId);
   if (recipientId && (scopeType !== 'project' || input.identifier !== undefined)) throw new ApiError(400,'ผู้รับที่เลือกใช้กับคำเชิญโปรเจกต์เท่านั้น');
@@ -1103,6 +1120,7 @@ export async function createCollaborationInvitation(store:Store, req:IncomingMes
   const includeDescendants = scopeType === 'project' || (scopeType === 'task' && input.includeDescendants === true);
   const hashFields = [scopeType,scopeId,role,delivery,sourceProjectId,recipientId,identifier,includeDescendants];
   if (expectedRecipientId) hashFields.push(expectedRecipientId);
+  if (externalOnly) hashFields.push('external-only');
   const hash = requestId ? creationRequestHash(hashFields) : '';
   const result = await atomic(store,async tx => {
     const actor = await currentUser(tx,req);
@@ -1127,6 +1145,9 @@ export async function createCollaborationInvitation(store:Store, req:IncomingMes
       if (!email) throw new ApiError(400,'เลือกผู้รับคำเชิญจากสมาชิกในทีม');
       target = {id:recipientId,email,requireTeamMember:true};
     } else target = await lookupRecipient(tx,identifier,expectedRecipientId);
+    if (externalOnly && target.id && await memberRole(tx,scope.workspaceId,target.id)) {
+      throw new ApiError(400,'บัญชีนี้เป็นสมาชิกพื้นที่ทำงานแล้ว เลือกบทบาทจากรายชื่อสมาชิก');
+    }
     if (delivery === 'email' && !getMail()) throw new ApiError(503,'ระบบส่งอีเมลยังไม่พร้อม กรุณาใช้คำเชิญในแอปหรือลิงก์');
     const invitation = await queue(tx,actor,scope,role,target,includeDescendants,delivery,sourceProjectId);
     if (receiptId) {

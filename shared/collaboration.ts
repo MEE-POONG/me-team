@@ -18,7 +18,16 @@ export function readCollaborationId(url:URL) {
 export type ProjectGuestRole = typeof projectGuestRoles[number];
 export type ProjectAssistRole = typeof projectAssistRoles[number];
 export type ProjectGuest = { id:string; recipientId?:string; name:string; role:ProjectGuestRole; canManage:boolean; canRemove:boolean; teamMember:boolean;
-  assistRoles?:ProjectAssistRole[]; assistRevision?:string };
+  requiresMembership:boolean; assistRoles?:ProjectAssistRole[]; assistRevision?:string };
+export type ParticipationTag = 'responsible' | 'contributor' | 'member';
+export function participationTag(responsible:boolean, teamMember:boolean, invitedContributor:boolean):ParticipationTag|undefined {
+  if (responsible) return 'responsible';
+  if (teamMember) return 'member';
+  if (invitedContributor) return 'contributor';
+}
+export const participationTagLabels:Record<ParticipationTag,string> = {
+  responsible:'ผู้รับผิดชอบ', contributor:'ผู้มีส่วนร่วม', member:'สมาชิกพื้นที่ทำงาน',
+};
 export type ProjectPeopleRoster = {acceptedMemberIds:string[]; guests:ProjectGuest[]};
 export const collaborationActions = ['review', 'object', 'approve', 'override', 'deny', 'accept', 'decline', 'cancel', 'revoke', 'resend'] as const;
 export const collaborationStatuses = ['pending_review','pending_approval','objected','pending_acceptance','accepted',

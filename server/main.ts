@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { atomic, readSnapshot, rows, type Store } from './mongo.ts';
 import { currentUser, startSession, signOut, authenticate, createAccount, registrationCredentials, checkRegistrationAvailability, invite, joinGroup, removeMember, leaveTeam, editProfile, changePassword } from './accounts.ts';
 import { editProjectSequence } from './project-sequence.ts';
+import { decideProjectMembership, readProjectDiscovery, requestProjectMembership, saveProjectDiscovery } from './project-discovery.ts';
 import { listOwnFeedback, readFeedbackReceipt, readOwnFeedback, replyToOwnFeedback, setOwnFeedbackRead, submitFeedback } from './feedback.ts';
 import { feedbackEvents } from './feedback-events.ts';
 import { commitProjectImport, previewProjectImport } from './project-import.ts';
@@ -197,6 +198,12 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
   if (donate && method === 'PATCH') return editProjectDonate(store,user,donate[1],body);
   const sequence = /^\/api\/projects\/([\w-]+)\/sequence$/.exec(path);
   if (sequence && method === 'PATCH') return editProjectSequence(store,user.id,sequence[1],body);
+  const discovery = /^\/api\/projects\/([\w-]+)\/discovery$/.exec(path);
+  if (discovery && method === 'GET') return readProjectDiscovery(store,user,discovery[1]);
+  if (discovery && method === 'PATCH') return saveProjectDiscovery(store,user,discovery[1],body);
+  const joinRequests = /^\/api\/projects\/([\w-]+)\/join-requests$/.exec(path);
+  if (joinRequests && method === 'POST') return requestProjectMembership(store,user,joinRequests[1],body);
+  if (joinRequests && method === 'PATCH') return decideProjectMembership(store,user,joinRequests[1],body);
   const projectAssignees = /^\/api\/projects\/([\w-]+)\/assignees$/.exec(path);
   if (projectAssignees && method === 'GET' && url.searchParams.get('withdrawalReview') === '1') return reviewProjectWithdrawal(store,user.id,projectAssignees[1]);
   if (projectAssignees && method === 'PATCH') return editProjectAssignees(store, user.id, projectAssignees[1], body);
@@ -325,6 +332,10 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
       if (change === 'place' || change === 'move') {
         await applyTrackedBoardMove(store,user.id,id,moveId,
           {change,columnId,sourceColumnId,taskId,taskIds,anchorId,after,confirmResponsibility,expectedPosition},apply);
+      } else if (change === 'complete-empty-board') {
+        const {version} = body;
+        await applyTrackedBoardMove(store,user.id,id,moveId,{change,version,confirmResponsibility},
+          () => editTask(store,user.id,id,{status:'done',version,confirmResponsibility},null,'empty'));
       } else await apply();
       return {ok:true};
     }
@@ -337,7 +348,7 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
     if (method === 'PATCH' && action === 'board-status') {
       const {status,version,confirmResponsibility,moveId} = body;
       await applyTrackedBoardMove(store,user.id,id,moveId,{change:'board-status',status,version,confirmResponsibility},
-        () => editTask(store,user.id,id,{status,version,confirmResponsibility},null,true));
+        () => editTask(store,user.id,id,{status,version,confirmResponsibility},null,'main'));
       return { ok: true };
     }
     if (method === 'PATCH' && action === 'folder') {
@@ -525,6 +536,7 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
         return json(res,200,await redeemProjectJoinCode(store,req,body.token,getShareMail));
       }
       if (method === 'POST' && /^\/api\/projects\/[\w-]+\/join-code$/.test(path)) throttle(req,'/api/projects/join-code');
+      if (method === 'POST' && /^\/api\/projects\/[\w-]+\/join-requests$/.test(path)) throttle(req,'/api/projects/join-requests',90);
       if (method === 'POST' && path === '/api/project-join-code/preview') throttle(req,path);
       if (method === 'POST' && path === '/api/join') {
         const code = typeof body.token === 'string' ? body.token.trim() : '';

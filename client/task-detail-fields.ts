@@ -25,15 +25,25 @@ export function canEditTaskDetailField(field: TaskDetailField, task: Task): bool
   if (task.canEdit === false) return field === 'title' && task.canEditAsAdvisor === true;
   if (field === 'workflow') return !task.shared && !task.parentId && Boolean(task.canEditWorkflow);
   if (field === 'projectId') return !task.shared && !task.parentId && task.canManageStructure !== false;
-  if (field === 'parentId') return !task.shared && !task.boardOnly && Boolean(task.parentId && task.projectId) && task.canManageStructure !== false;
+  if (field === 'parentId') return !task.shared && task.boardOnly && Boolean(task.parentId && task.projectId) && task.canManageStructure !== false;
   if (field === 'assigneeIds') return !task.shared && task.canManageStructure !== false;
   return true;
 }
 
 export function taskParentChoices(task: Task, state: AppState) {
   const parent = state.tasks.find(item=>item.id === task.parentId);
-  if (!parent || parent.parentId || !parent.canEdit || parent.canManageStructure === false) return [];
-  return state.tasks.filter(item=>item.id !== parent.id && !item.shared && !item.parentId &&
+  if (!task.boardOnly || !parent || parent.boardOnly || !parent.canEdit || parent.canManageStructure === false) return [];
+  const parents = new Map(state.tasks.map(item=>[item.id,item.parentId]));
+  const outsideCard = (id:string) => {
+    const seen = new Set<string>();
+    while (id) {
+      if (id === task.id || seen.has(id)) return false;
+      seen.add(id);
+      id = parents.get(id);
+    }
+    return true;
+  };
+  return state.tasks.filter(item=>item.id !== parent.id && !item.shared && !item.boardOnly && outsideCard(item.id) &&
     item.projectId === task.projectId && item.workspaceId === task.workspaceId && item.canEdit &&
     item.canManageStructure !== false && item.workflow === task.workflow && item.requiresTest === task.requiresTest);
 }
@@ -65,7 +75,7 @@ export function taskDetailFieldInput(field: TaskDetailField, task: Task, state: 
     case 'title':
       return labelled(`<input name="title" required maxlength="200" value="${esc(task.title)}" autocomplete="off">`);
     case 'parentId':
-      return labelled(`<select name="parentId" required><option value="">เลือกงานหลักปลายทาง</option>
+      return labelled(`<select name="parentId" required><option value="">เลือกงานหรืองานย่อยปลายทาง</option>
         ${taskParentChoices(task,state).map(item=>`<option value="${esc(item.id)}">${esc(item.title)}</option>`).join('')}</select>`) +
         '<p class="form-help">การ์ดจะย้ายพร้อมงานย่อยและประวัติ คำเชิญที่ผูกกับงานหลักเดิมจะหมดผล</p>';
     case 'startDate':

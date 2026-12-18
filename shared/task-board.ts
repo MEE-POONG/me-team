@@ -20,6 +20,12 @@ export const boardColumnDeleteReviewChangedCode = 'board_column_delete_review_ch
 export const boardColumnRenameConflictCode = 'board_column_rename_conflict';
 export const boardColumnOrderChangedCode = 'board_column_order_changed';
 export const boardCardPositionChangedCode = 'board_card_position_changed';
+export const boardNoLongerEmptyCode = 'board_no_longer_empty';
+
+export function canCompleteEmptyTaskBoard(task: {status:Status} & Plan) {
+  return !['done','cancelled','closed','mixed'].includes(task.status)
+    && (!isDecisionStage(task.status) || nextStatus(task) === 'done');
+}
 
 export function boardPositionRevisionForMove(actorId: string, moveId: string) {
   return `${actorId}:${moveId}`;
@@ -54,5 +60,5 @@ export function taskBoardColumn(task: {status:Status;boardPlacement?:BoardPlacem
   if (['rework','review','testing','approval'].includes(task.status) && visible.includes('doing')) return 'doing';
   return visible.includes('todo') ? 'todo' : visible[0];
 }
-import { statusLabel, type Status } from './workflow.ts';
+import { isDecisionStage, nextStatus, statusLabel, type Plan, type Status } from './workflow.ts';
 

@@ -50,7 +50,21 @@ export async function copyTeamPlan(store:Store,actorId:string,taskId:string,requ
 
   const tasks = rows(store,'tasks');
   const copies = new Map([[taskId,result.id]]);
-  const checklists = new Map<string,ChecklistItem[]>([[result.id,task.checklist ?? []]]);
+  const checklists = new Map<string,ChecklistItem[]>();
+  const copiedCards = new Set<string>();
+  const legacyCards = new Map<string,string>();
+  // Older plans allowed checklist items and tasks directly under a task. Group
+  // those items on one card in the new copy, without touching the source.
+  async function checklistCard(parentId:string) {
+    if (copiedCards.has(parentId)) return parentId;
+    let card = legacyCards.get(parentId);
+    if (!card) {
+      card = await createTask(store,actorId,{workspaceId:personal._id,parentId,boardOnly:true,title:'รายการจากแผนเดิม'});
+      legacyCards.set(parentId,card);
+    }
+    return card;
+  }
+  if (task.checklist?.length) checklists.set(await checklistCard(result.id),task.checklist);
   let parents = [taskId];
   while (parents.length) {
     const children = await tasks.find<PlanSource>({
@@ -61,12 +75,14 @@ export async function copyTeamPlan(store:Store,actorId:string,taskId:string,requ
     parents = [];
     for (const child of children) {
       if (copies.has(child.id)) continue;
+      const parent = copies.get(child.parentId);
+      const parentId = child.boardOnly ? parent : await checklistCard(parent);
       const copied = await createTask(store,actorId,{
-        ...planFields(child),workspaceId:personal._id,parentId:copies.get(child.parentId),
-        ...(child.boardOnly ? {boardOnly:true} : {}),
+        ...planFields(child),workspaceId:personal._id,parentId,boardOnly:Boolean(child.boardOnly),
       });
       copies.set(child.id,copied);
-      checklists.set(copied,child.checklist ?? []);
+      if (child.boardOnly) copiedCards.add(copied);
+      if (child.checklist?.length) checklists.set(await checklistCard(copied),child.checklist);
       parents.push(child.id);
     }
   }

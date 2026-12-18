@@ -13,7 +13,7 @@ const batchSize = 25;
 
 export const notificationCategories = {
   due: { label: 'กำหนดส่ง', help: 'งานที่มอบหมายให้คุณ ภายใน 3 วันและงานเลยกำหนด' },
-  assignments: { label: 'การมอบหมาย', help: 'เมื่อมีคนมอบหมายงานหรืองานย่อยให้คุณ' },
+  assignments: { label: 'การมอบหมายและหน้าที่', help: 'เมื่อมีคนมอบหมายงานหรือบันทึกหน้าที่ให้คุณ' },
   comments: { label: 'ความคิดเห็นและการตอบกลับ', help: 'ความคิดเห็นในงานของคุณ การตอบกลับ และเมื่อมีคนแท็กคุณ' },
   changes: { label: 'การเปลี่ยนแปลงงาน', help: 'การเปลี่ยนสถานะและกำหนดส่งในงานที่คุณสร้างหรือรับผิดชอบ' },
   publication: { label: 'เผยแพร่โปรเจกต์', help: 'คำขอเผยแพร่หน้าสาธารณะและผลการพิจารณา' },
@@ -38,6 +38,7 @@ function itemLabel(item: InboxNotification): [string, string] {
     case 'upcoming': return ['ใกล้ครบกำหนด', 'calendar-days'];
     case 'overdue': return ['เลยกำหนดส่ง', 'alarm-clock'];
     case 'assigned': return ['มอบหมายงานให้คุณ', 'user-round-plus'];
+    case 'duty': return ['ระบุหน้าที่ให้คุณ', 'pencil'];
     case 'access-invited': return ['มีคำเชิญใหม่สำหรับคุณ', 'user-round-plus'];
     case 'access-approved': return ['คำเชิญสำหรับคุณได้รับอนุมัติแล้ว', 'circle-check'];
     case 'access-granted': return ['เพิ่มสิทธิ์ให้คุณแล้ว', 'user-round-plus'];

@@ -413,6 +413,7 @@ export function mountCollaborationForm(body: HTMLElement, target: Target) {
     const fields = {
       scopeType, scopeId, sourceProjectId, role, ...(recipientId ? {recipientId} : {identifier}), delivery,
       includeDescendants, requestId, ...(expectedRecipientId ? {expectedRecipientId} : {}),
+      ...(target.helperSearchWorkspaceId ? {externalOnly:true} : {}),
     };
     result.textContent = '';
     error.textContent = '';

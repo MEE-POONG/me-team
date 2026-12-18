@@ -72,7 +72,8 @@ export async function collaborationTaskGrant(store: Store, userId: string, task:
   const grants = (await acceptedGrants(store, userId, {
     workspaceId: task.workspaceId, projectId: task.projectId ?? null,
   })).filter(grant => appliesToMember(grant, member));
-  const projectGrants = grants.filter(grant => grant.scopeType === 'project' && grant.scopeId === task.projectId);
+  const projectGrants = grants.filter(grant => grant.scopeType === 'project' && grant.scopeId === task.projectId
+    && (!member || grant.role !== 'member'));
   const responsible = projectGrants.some(grant => grant.role === 'responsible' && grant.parentId == null);
   const access: CollaborationAccess | null = projectGrants.some(grant => grantAccess(grant) === 'edit')
     ? 'edit' : projectGrants.length ? 'view' : null;

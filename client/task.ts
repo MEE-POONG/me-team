@@ -1,6 +1,8 @@
-import { api, apiForAccount, avatar, createRequestId, creationDestination, esc, icon, contentSkeleton, loadingPopup, priorityLabel, setLoadingNotice, updateAssigneeCount, waitingNotice } from './ui';
+import { api, apiForAccount, avatar, canMoveAcrossBoardColumns, canMoveCardsOnBoard, createRequestId, creationDestination, esc, icon, contentSkeleton, loadingPopup, priorityLabel, setLoadingNotice, updateAssigneeCount, waitingNotice } from './ui';
 import { bindImagePreviews, dialogPreviewUrl, checkImage, entityImageSrc, imageEditor, imageTypes, saveEntityImage, validateImageSelection } from './entity-image';
-import { planSummary, statusLabel, workflowNames, workflowSteps } from '../shared/workflow';
+import { actionLabel, isDecisionStage, nextStatus, planSummary, statusLabel, workflowNames, workflowSteps } from '../shared/workflow';
+import { boardMoveMembershipMessage, taskBoardColumn, taskBoardColumnIds } from '../shared/task-board';
+import { createBoardMove } from './board-move';
 import { handlePlanFieldChange, planFields, updatePlanFields } from './plan-fields';
 import { confirmAction } from './notice';
 import type { createDescriptionEditor } from './description-editor';
@@ -63,6 +65,35 @@ function statusChip(status: Status) {
   return `<span class="td-status td-status-${esc(status)}"><i></i>${esc(statusLabel[status] || status)}</span>`;
 }
 
+// Use the same move as dragging a card. A hidden lane or a shared root has no
+// equivalent move, so offer the normal workflow step in those cases.
+export function statusControl(entry: Task, state: AppState) {
+  if (entry.parentId && state.tasks.some(child => child.parentId === entry.id && !child.boardOnly)) {
+    return {note:'สถานะเปลี่ยนตามงานย่อยด้านใน'};
+  }
+  if (!entry.canEdit) return {};
+  if (entry.status === 'approval' && !entry.canApprove) return {note:'รอผู้มีสิทธิ์อนุมัติงาน'};
+  if (entry.canChangeStatus === false) return {};
+  if (isDecisionStage(entry.status) && entry.canManageStructure === false && entry.projectId) return {note:'รอผู้ดูแลงานตรวจสอบ'};
+  if (!canMoveAcrossBoardColumns(entry)) return {note:boardMoveMembershipMessage};
+  const reopen = ended.has(entry.status);
+  if (!reopen && entry.hasUnfinishedSubtasks) return {note:'ทำงานย่อยให้เสร็จครบก่อนปิดงานนี้'};
+  if (!reopen && entry.waitingFor?.length) return {};
+  const target = reopen ? 'todo' : 'done';
+  const label = reopen ? 'เปิดงานอีกครั้ง' : 'ทำเครื่องหมายว่าเสร็จ';
+  if (!isDecisionStage(entry.status)) {
+    if (!entry.boardOnly && !entry.shared) return {kind:'main',target,label} as const;
+    const parent = state.tasks.find(item => item.id === entry.parentId);
+    if (entry.boardOnly && parent && canMoveCardsOnBoard(parent,state)) {
+      const columns = taskBoardColumnIds(parent.board ?? {});
+      const source = taskBoardColumn(entry,columns);
+      if (columns.includes(target) && source !== target) return {kind:'card',target,label,source} as const;
+    }
+  }
+  const next = reopen ? 'todo' : nextStatus(entry);
+  return next ? {kind:'workflow',target:next,label:reopen ? label : actionLabel(entry)} as const : {};
+}
+
 function readableTime(value: string) {
   const time = new Date(value);
   return Number.isNaN(time.getTime()) ? '' : timeFormat.format(time);
@@ -96,16 +127,14 @@ function linkedText(body: string) {
   }).join('');
 }
 
-function taskFamily(task: DraftTask, tasks: Task[]) {
+function taskDescendants(task: DraftTask, tasks: Task[]) {
   const childrenByParent = new Map<string, Task[]>();
   for (const child of tasks) {
-    if (child.boardOnly) continue;
     if (!childrenByParent.has(child.parentId)) childrenByParent.set(child.parentId, []);
     childrenByParent.get(child.parentId).push(child);
   }
   const children = childrenByParent.get(task.id) || [];
   const descendants: Task[] = [];
-  const leaves: Task[] = [];
   const pending = [...children];
   const visited = new Set([task.id]);
   while (pending.length) {
@@ -114,13 +143,9 @@ function taskFamily(task: DraftTask, tasks: Task[]) {
     visited.add(item.id);
     descendants.push(item);
     const nested = childrenByParent.get(item.id);
-    if (nested?.length) {
-      for (const child of nested) pending.push(child);
-    } else {
-      leaves.push(item);
-    }
+    if (nested) for (const child of nested) pending.push(child);
   }
-  return { children, descendants, leaves };
+  return descendants;
 }
 
 function property(label: string, symbol: string, value: string, wide = false) {
@@ -236,6 +261,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   let pendingChecklistAdd:PendingChecklistAdd | undefined;
   let checklistHistoryDirty = false;
   let subtaskMarkup = '';
+  let lastStatusMarkup = '';
   let subtaskLinkOpen = false;
   let subtaskLinkChoice:Pick<Task,'id' | 'parentId' | 'version'> | undefined;
   let subtaskLinkStatus = '';
@@ -298,6 +324,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     if (mode === 'create') updateSaveDestination(state);
     if (mode === 'detail') {
       if (moved) closePoker?.();
+      if (entry && authorizedId === entry.id && !busy) refreshStatus(entry,state);
       if (entry && entry.version >= (details?.version ?? 0)) paintStoryPoints(entry.storyPoints);
       renderSubtasks(state);
       if (checklistChildrenKey !== checklistChildKey(state)) renderChecklist();
@@ -325,7 +352,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   };
 
   function workParticipants(state:AppState,entry:DraftTask) {
-    const ids = new Set([entry,...taskFamily(entry,state.tasks).descendants].flatMap(item=>[
+    const ids = new Set([entry,...taskDescendants(entry,state.tasks)].flatMap(item=>[
       ...item.assigneeIds, ...item.guestAssigneeIds ?? [], ...item.workParticipantIds ?? [],
     ]));
     return state.people.filter(person=>ids.has(person.id));
@@ -333,7 +360,11 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
 
   function workRosterKey(state:AppState,entry:DraftTask) {
     const people = eligibleTaskPeople(state,entry.workspaceId,entry.projectId,entry.workAccessRootId);
-    return JSON.stringify([people,workParticipants(state,entry)].map(group=>group.map(({id,name,imageUrl})=>[id,name,imageUrl])));
+    const roster = [people,workParticipants(state,entry)].map(group=>group.map(({id,name,imageUrl})=>[id,name,imageUrl]));
+    const project = state.projects.find(item=>item.id === entry.projectId);
+    return JSON.stringify([roster,entry.assigneeIds,entry.guestAssigneeIds,entry.guestContributorIds,
+      project?.assigneeIds,project?.guestAssigneeIds,
+      state.workspaces.find(space=>space.id === entry.workspaceId)?.memberIds]);
   }
 
   function accessDenied(error) {
@@ -521,28 +552,55 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     if (display.textContent !== destination) display.textContent = destination;
   }
 
+  function canDetach(child:Task, state:AppState) {
+    if (!task.canEdit || task.canManageStructure === false || task.shared || child.shared ||
+      !child.canEdit || child.canManageStructure === false || child.boardOnly || child.parentId !== task.id) return false;
+    if (task.workAccessRootId) return state.workspaces.some(space=>space.id === task.workspaceId && space.role === 'owner');
+    return state.projects.find(project=>project.id === task.projectId)?.canCreateTask !== false;
+  }
+
+  function unlinkButton(child:Task,state:AppState) {
+    return canDetach(child,state) ? action('unlink-subtask','ตัดการเชื่อมโยง',null,'td-btn-plain td-unlink-subtask',
+      `data-id="${esc(child.id)}" aria-label="ตัดการเชื่อมโยง ${esc(child.title)}"`) : '';
+  }
+
   function subtasks(state: AppState) {
-    const { children, leaves } = taskFamily(task, state.tasks);
+    if (!task.boardOnly) {
+      // Keep pre-existing direct children reachable without offering new direct nesting.
+      const legacy = state.tasks.filter(child=>child.parentId === task.id && !child.boardOnly);
+      return legacy.length ? `<section class="td-section"><h3>งานย่อยเดิม</h3><div class="td-subtasks">${legacy.map(child=>
+        `<div class="td-subtask-row"><button type="button" data-act="open" data-id="${esc(child.id)}"><span>${esc(child.title)}</span>${statusChip(child.status)}</button>${unlinkButton(child,state)}</div>`).join('')}</div></section>` : '';
+    }
     const canAddChild = task.canCreateSubtasks || task.canEdit !== false && task.canManageStructure !== false;
-    if (task.parentId && !children.length && !canAddChild) return '';
-    const endedCount = leaves.filter(item => ended.has(item.status)).length;
-    const totals = ['done', 'cancelled', 'closed'].map(key => {
-      const count = leaves.filter(item => item.status === key).length;
-      return count ? `<span>${esc(statusLabel[key])} ${count}</span>` : '';
-    }).join('');
-    const canLink = task.canEdit !== false && task.canManageStructure !== false && !task.shared;
-    const linkButton = canLink ? action('link-subtask','เชื่อมการ์ดงาน','link','td-btn-plain',
-      `aria-expanded="${subtaskLinkOpen}"`) : '';
-    const linkForm = canLink && subtaskLinkOpen ? subtaskLinkForm(state) : '';
-    return `<section class="td-section" aria-labelledby="td-subtasks-title"><div class="td-section-head"><h3 id="td-subtasks-title">${icon('list-tree', 18)}งานย่อย <small>${children.length}</small></h3>
-      <div class="td-subtasks-actions">${linkButton}${canAddChild ? action('child', 'เพิ่มงานย่อย', 'plus', 'td-btn-plain') : ''}</div></div>
-      ${linkForm}${subtaskLinkStatus ? `<p class="form-help" role="status">${esc(subtaskLinkStatus)}</p>` : ''}
-      ${children.length ? `<div class="td-subtasks">${children.map(child => `<div class="td-subtask-row">
-        <button type="button" data-act="open" data-id="${esc(child.id)}"><span>${icon('corner-down-right', 14)}${esc(child.title)} ${taskCardId(child.id,child.taskKey)}</span>${task.parentId ? '' : statusChip(child.status)}${icon('chevron-right', 14)}</button>
-        ${copyTaskLinkButton(child.id, 'data-act')}
-        ${child.canDelete ? `<button type="button" class="td-icon-btn td-btn-danger-plain" data-act="delete" data-id="${esc(child.id)}" aria-label="ย้ายงานย่อย ${esc(child.title)} เข้าถังขยะ" title="ย้ายงานย่อยเข้าถังขยะ">${icon('trash-2', 16)}</button>` : ''}
-      </div>`).join('')}</div>
-      ${task.parentId ? '' : `<div class="td-outcomes"><span>สิ้นสุดแล้ว ${endedCount} จาก ${leaves.length} งานระดับสุดท้าย</span>${totals}</div>`}` : '<p class="td-empty-mini">ยังไม่มีงานย่อย</p>'}</section>`;
+    const canLink = task.canEdit !== false && task.canManageStructure !== false && !task.shared && !task.workAccessRootId;
+    if (!canAddChild && !canLink) return '';
+    return `<section class="td-section td-subtask-create" aria-label="งานย่อย">
+      <div class="td-subtasks-actions">
+        ${canAddChild ? action('child','เพิ่มงานย่อย','plus','td-btn-secondary') : ''}
+        ${canLink ? action('link-subtask','เชื่อมงานที่มีอยู่','link','td-btn-plain',`aria-expanded="${subtaskLinkOpen}"`) : ''}
+      </div>
+      <p class="form-help">งานย่อยมีบอร์ดของตัวเองและจะแสดงในเช็กลิสต์ของการ์ดนี้</p>
+      ${canLink && subtaskLinkOpen ? subtaskLinkForm(state) : ''}
+      ${subtaskLinkStatus ? `<p class="form-help" role="status">${esc(subtaskLinkStatus)}</p>` : ''}
+    </section>`;
+  }
+
+  async function unlinkSubtask(button:HTMLButtonElement) {
+    const state = ctx.getState();
+    const child = state.tasks.find(item=>item.id === button.dataset.id);
+    if (!child || !canDetach(child,state)) return;
+    const confirmed = await confirmAction(`“${child.title}” จะเป็นงานอิสระใน${task.projectId ? 'โปรเจกต์' : 'พื้นที่'}เดิม โดยเก็บบอร์ด การ์ด และประวัติไว้ คำเชิญที่ผูกกับงานแม่เดิมจะหมดผล`,{
+      title:'ตัดการเชื่อมโยงงานย่อย',confirmLabel:'ตัดการเชื่อมโยง',
+    });
+    if (!confirmed || !current() || busy || !button.isConnected) return;
+    setBusy(true,'กำลังตัดการเชื่อมโยง…');
+    try {
+      await request(`/api/tasks/${encodeURIComponent(child.id)}/parent`,'PATCH',{
+        parentId:null,expectedParentId:task.id,version:child.version,
+      });
+      await synchronizeAfterSave(()=>{ ctx.notify('แยกเป็นงานอิสระแล้ว'); renderSubtasks(); renderChecklist(); });
+    } catch (error) { handleError(error,error.status === 409); }
+    finally { setBusy(false); }
   }
 
   function renderSubtasks(state = ctx.getState()) {
@@ -557,62 +615,61 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     return true;
   }
 
-  function cardOption(card:Task,selected?:string,source?:string) {
-    return `<option value="${esc(card.id)}"${card.id === selected ? ' selected' : ''}>${esc([card.taskKey,card.title,source].filter(Boolean).join(' · '))}</option>`;
+  function taskOption(candidate:Task,selected?:string) {
+    return `<option value="${esc(candidate.id)}"${candidate.id === selected ? ' selected' : ''}>${esc([candidate.taskKey,candidate.title].filter(Boolean).join(' · '))}</option>`;
   }
 
-  function linkableCards(state:AppState) {
+  function linkableTasks(state:AppState) {
+    if (!task.boardOnly) return [];
     const byId = new Map(state.tasks.map(item=>[item.id,item]));
     const ancestors = new Set<string>();
     for (let id = task.id; id && !ancestors.has(id); id = byId.get(id)?.parentId) ancestors.add(id);
-    return state.tasks.filter(card=>!ancestors.has(card.id) && (card.parentId !== task.id || card.boardOnly)
-      && card.workspaceId === task.workspaceId && (card.projectId ?? null) === (task.projectId ?? null)
-      && (card.workAccessRootId ?? null) === (task.workAccessRootId ?? null)
-      && !card.shared && card.canEdit && card.canManageStructure !== false
-      && card.workflow === task.workflow && card.requiresTest === task.requiresTest
-      && (card.parentId ? Boolean(byId.get(card.parentId)?.canEdit && byId.get(card.parentId)?.canManageStructure !== false)
-        : !card.dependencyIds?.length));
+    return state.tasks.filter(candidate=>!ancestors.has(candidate.id) && !candidate.parentId && !candidate.boardOnly
+      && candidate.workspaceId === task.workspaceId && (candidate.projectId ?? null) === (task.projectId ?? null)
+      && (candidate.workAccessRootId ?? null) === (task.workAccessRootId ?? null)
+      && !candidate.shared && candidate.canEdit && candidate.canManageStructure !== false
+      && candidate.workflow === task.workflow && candidate.requiresTest === task.requiresTest
+      && !candidate.dependencyIds?.length);
   }
 
   function subtaskLinkForm(state:AppState) {
-    const cards = linkableCards(state);
-    const names = new Map(state.tasks.map(item=>[item.id,item.title]));
+    const tasks = linkableTasks(state);
     return `<div class="td-subtask-link">
-      ${cards.length ? `<form class="td-subtask-link-form" data-form="link-subtask">
-        <label class="td-field"><span>เลือกการ์ดงานที่มีอยู่</span>
-          <select name="existingSubtask" required><option value="">เลือกการ์ด</option>${cards.map(card=>
-            cardOption(card,subtaskLinkChoice?.id,card.parentId ? names.get(card.parentId) : 'งานหลัก')).join('')}</select>
+      ${tasks.length ? `<form class="td-subtask-link-form" data-form="link-subtask">
+        <label class="td-field"><span>เลือกงานที่มีอยู่</span>
+          <select name="existingSubtask" required><option value="">เลือกงาน</option>${tasks.map(candidate=>
+            taskOption(candidate,subtaskLinkChoice?.id)).join('')}</select>
         </label>
         <button type="submit" class="td-btn td-btn-secondary">เชื่อมเป็นงานย่อย</button>
-        <p class="form-help">การ์ดที่เลือกจะอยู่ในรายการงานย่อยและเช็กลิสต์ของงานนี้</p>
-      </form>` : '<p class="form-help">ไม่มีการ์ดที่เชื่อมเป็นงานย่อยได้</p>'}
+        <p class="form-help">งานที่เลือกจะกลายเป็นงานย่อยและเชื่อมกับเช็กลิสต์ของการ์ดนี้ คำเชิญเดิมจะหมดผล</p>
+      </form>` : '<p class="form-help">ไม่มีงานที่เชื่อมเป็นงานย่อยได้</p>'}
     </div>`;
   }
 
   async function linkSubtask(id:string) {
-    const card = subtaskLinkChoice?.id === id ? subtaskLinkChoice : undefined;
-    if (!card) {
-      subtaskLinkStatus = 'การ์ดนี้ไม่พร้อมให้เชื่อม กรุณาเลือกอีกครั้ง';
+    const candidate = subtaskLinkChoice?.id === id ? subtaskLinkChoice : undefined;
+    if (!candidate) {
+      subtaskLinkStatus = 'งานนี้ไม่พร้อมให้เชื่อม กรุณาเลือกอีกครั้ง';
       renderSubtasks();
       return;
     }
-    setBusy(true,'กำลังเชื่อมการ์ดงาน…');
+    setBusy(true,'กำลังเชื่อมงาน…');
     try {
-      await request(`/api/tasks/${encodeURIComponent(card.id)}/parent`,'PATCH',{
-        parentId:task.id,expectedParentId:card.parentId,version:card.version,
+      await request(`/api/tasks/${encodeURIComponent(candidate.id)}/parent`,'PATCH',{
+        parentId:task.id,expectedParentId:candidate.parentId,version:candidate.version,
       });
       subtaskLinkOpen = false;
       subtaskLinkChoice = undefined;
-      subtaskLinkStatus = 'เชื่อมการ์ดเป็นงานย่อยแล้ว';
+      subtaskLinkStatus = 'เชื่อมงานเป็นงานย่อยแล้ว';
       try { await ctx.refresh(); }
-      catch { subtaskLinkStatus = 'เชื่อมการ์ดแล้ว แต่โหลดรายการงานย่อยล่าสุดไม่ได้'; }
+      catch { subtaskLinkStatus = 'เชื่อมงานแล้ว แต่โหลดรายการงานย่อยล่าสุดไม่ได้'; }
     } catch (error) {
       if (!current()) return;
       if (error.code === expectedAccountConflictCode || error.status === 401) {
         closeForAccessChange('กรุณาเปิดงานอีกครั้งด้วยบัญชีที่ใช้งานอยู่');
         return;
       }
-      subtaskLinkStatus = error.message || 'เชื่อมการ์ดงานไม่ได้ กรุณาลองอีกครั้ง';
+      subtaskLinkStatus = error.message || 'เชื่อมงานไม่ได้ กรุณาลองอีกครั้ง';
       if ([403,404,409].includes(error.status)) {
         subtaskLinkChoice = undefined;
         await ctx.refresh().catch(()=>{});
@@ -635,7 +692,6 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     return `<section class="td-workflow" aria-labelledby="td-workflow-heading"><div class="td-workflow-heading"><h3 id="td-workflow-heading">${icon('workflow', 16)}ขั้นตอนของงาน</h3>${taskFieldSlot('workflow', esc(workflowNames[workflow]))}</div>
       <ol class="td-step-list">${steps.map((step, i) => `<li${step === task.status ? ' aria-current="step"' : ''} class="${i < index ? 'td-step-done' : ''}"><i aria-hidden="true"></i>${esc(statusLabel[step])}</li>`).join('')}</ol>
       ${feedbackBlock(details?.reviewFeedback)}
-      ${task.canEdit && task.canManageStructure !== false && !task.shared ? '<p class="td-workflow-note">ลากการ์ดบนบอร์ดรวมเพื่อเปลี่ยนสถานะ</p>' : ''}
     </section>`;
   }
 
@@ -647,11 +703,13 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
 
   function checklistBody() {
     const state = ctx.getState();
-    const items = details?.checklist ?? [];
+    // Live child state below is authoritative for generated links, including
+    // removals while the details panel is still open.
+    const items = (details?.checklist ?? []).filter(item=>item.id !== item.linkedTaskId);
     const editable = task.canEdit !== false;
     const toggleable = canToggleChecklist();
     const canSubmit = !pendingChecklistAdd || canRetryChecklistAdd(pendingChecklistAdd);
-    const children = state.tasks.filter(item=>item.parentId === task.id && !item.boardOnly);
+    const children = task.boardOnly ? state.tasks.filter(item=>item.parentId === task.id && !item.boardOnly) : [];
     checklistChildrenKey = checklistChildKey(state);
     const linkedItems = new Map<string,ChecklistItem[]>();
     for (const item of items) if (item.linkedTaskId) {
@@ -663,13 +721,14 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const manual = items.filter(item=>!childIds.has(item.linkedTaskId));
     const done = manual.filter(item=>item.done).length + children.filter(item=>item.status === 'done').length;
     const total = manual.length + children.length;
+    if (!task.boardOnly && !total) return '';
     return `<div class="td-section-head" data-checklist-heading><h3 id="td-checklist-title">${icon('list-checks', 18)}เช็กลิสต์ <small aria-live="polite">${done}/${total}</small></h3>
-      ${editable ? action('add-checklist','เพิ่มเช็กลิสต์','plus','td-btn-plain',`aria-expanded="${checklistOpen}" aria-controls="td-checklist-entry"`) : ''}</div>
+      ${task.boardOnly && editable ? action('add-checklist','เพิ่มเช็กลิสต์','plus','td-btn-plain',`aria-expanded="${checklistOpen}" aria-controls="td-checklist-entry"`) : ''}</div>
       ${total ? `<ul class="td-checklist-items">${children.map(child=>`<li>
         <div class="td-checklist-item-content">
           <div class="td-checklist-child"><input type="checkbox" disabled${child.status === 'done' ? ' checked' : ''} aria-label="${esc('สถานะงานย่อย '+child.title)}">
             <button type="button" class="td-checklist-link" data-act="open" data-id="${esc(child.id)}">${esc(child.title)} ${taskCardId(child.id,child.taskKey)}</button>
-            ${statusChip(child.status)}</div>
+            ${statusChip(child.status)}${unlinkButton(child,state)}</div>
           ${(linkedItems.get(child.id) ?? []).map(item=>{
             const note = [item.title !== child.title ? item.title : '',item.description].filter(Boolean).join('\n');
             return note ? `<div class="td-checklist-note"><p>${esc(note)}</p>${editable ? removeChecklistButton(item) : ''}</div>` : '';
@@ -714,6 +773,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const selection = name && (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement)
       ? [field.selectionStart,field.selectionEnd] : null;
     body.innerHTML = checklistBody();
+    body.closest('section').hidden = !body.innerHTML;
     if (name) {
       const field = $<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(`[name="${CSS.escape(name)}"]`);
       field?.focus({preventScroll:true});
@@ -847,7 +907,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   }
 
   function openChecklist() {
-    if (mode !== 'detail' || !details || task.canEdit === false) return;
+    if (!task.boardOnly || mode !== 'detail' || !details || task.canEdit === false) return;
     checklistOpen = true;
     renderChecklist();
     $('[name="checklistTitle"]')?.focus({preventScroll:true});
@@ -861,6 +921,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
 
   async function saveChecklist(change: ChecklistChange, focus = true) {
     if (busy || !details || (change.action === 'toggle' ? !canToggleChecklist() : task.canEdit === false)) return;
+    if (change.action === 'add' && !task.boardOnly) return;
     const firstAttempt = change.action === 'add' && !pendingChecklistAdd;
     if (change.action === 'add' && !pendingChecklistAdd) {
       const {title,description} = change;
@@ -991,14 +1052,14 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const project = state.projects.find(item => item.id === task.projectId);
     const parent = state.tasks.find(item => item.id === task.parentId);
     const assigneeIds = new Set([...(task.assigneeIds ?? []), ...(task.guestAssigneeIds ?? [])]);
-    const assignees = state.people.filter(person => assigneeIds.has(person.id));
     const compact = Boolean(task.parentId);
+    lastStatusMarkup = statusMarkup(task as Task,state);
     const editable = task.canEdit !== false;
-    const hasParentChoices = !task.boardOnly && Boolean(parent) && taskParentChoices(task as Task,state).length > 0;
-    const badges = `${compact ? '' : statusChip(task.status)}${task.shared ? `<span class="td-access-note">${icon(task.canEdit ? 'pencil' : 'eye', 14)}${task.canEdit ? 'แก้ไขได้' : 'ดูได้'}</span>` : ''}`;
+    const hasParentChoices = task.boardOnly && Boolean(parent) && taskParentChoices(task as Task,state).length > 0;
+    const badges = task.shared ? `<span class="td-access-note">${icon(task.canEdit ? 'pencil' : 'eye', 14)}${task.canEdit ? 'แก้ไขได้' : 'ดูได้'}</span>` : '';
     const meta = [
       !task.shared && (!compact || project) ? property('โปรเจกต์', 'folder', taskFieldSlot('projectId', project ? esc(project.name) : 'ไม่ได้ระบุ')) : '',
-      task.parentId ? property(task.boardOnly ? 'บอร์ดงาน' : 'งานหลัก', 'list-tree', taskFieldSlot('parentId',parent
+      task.parentId ? property(task.boardOnly ? 'บอร์ดงาน' : parent?.boardOnly ? 'การ์ดต้นทาง' : 'งานหลัก', 'list-tree', taskFieldSlot('parentId',parent
         ? `<button type="button" class="td-parent-link" data-act="open" data-id="${esc(parent.id)}">${esc(parent.title)} ${taskCardId(parent.id,parent.taskKey)}</button>`
         : 'งานหลักปัจจุบัน',hasParentChoices)) : '',
       editable || !compact || task.startDate ? property('วันที่เริ่ม', 'calendar', taskFieldSlot('startDate', dueDate(task.startDate))) : '',
@@ -1006,20 +1067,73 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       editable || !compact || task.priority !== 'normal' ? property('ความสำคัญ', 'activity', taskFieldSlot('priority', esc(priorityLabel[task.priority]))) : '',
       property('Story Points', 'layers', `<button type="button" class="td-story-points" data-act="planning-poker" title="เปิด Planning Poker"><span data-story-point-label>${storyPointLabel(details?.storyPoints ?? task.storyPoints)}</span>${icon('chevron-right', 14)}</button>`),
       editable || !compact || task.blocked ? property('ป้ายติดปัญหา', 'flag', taskFieldSlot('blocked', task.blocked ? `<span class="td-blocked">${icon('flag', 13)}ติดปัญหา</span>` : 'ไม่มีป้าย')) : '',
-      (!task.shared && (editable || !compact || assignees.length)) || (task.shared && task.assigneeIds.includes(state.user.id))
-        ? property('ผู้รับผิดชอบ', 'users', taskFieldSlot('assigneeIds', task.shared ? 'คุณ' : assignees.length
-          ? `<div class="td-assignee-names">${assignees.map(person => `<span>${avatar(person)}${esc(person.name)}</span>`).join('')}</div>`
-          : 'ยังไม่ได้มอบหมาย'), true) : '',
+      (!task.shared && (editable || !compact || assigneeIds.size)) || (task.shared && task.assigneeIds.includes(state.user.id))
+        ? property('ผู้รับผิดชอบงานนี้', 'users', taskFieldSlot('assigneeIds', task.shared ? 'คุณ' : assigneeIds.size
+          ? `<a href="#work-contribution-title">${assigneeIds.size} คน</a>`
+          : 'ยังไม่ได้มอบหมายงานนี้'), true) : '',
     ].join('');
-    return `<header class="td-intro"><div class="td-heading-row">${taskCardId(task.id,task.taskKey)}${badges}</div>${taskFieldSlot('title', esc(task.title))}${waitingNotice(task)}</header>
+    return `<header class="td-intro"><div class="td-heading-row">${taskCardId(task.id,task.taskKey)}${badges}<div class="td-task-status" data-task-status>${lastStatusMarkup}</div></div>${taskFieldSlot('title', esc(task.title))}${waitingNotice(task)}</header>
       ${meta ? `<dl class="td-meta" aria-label="ข้อมูลงาน">${meta}</dl>` : ''}
       ${compact ? feedbackBlock(details?.reviewFeedback) : workflowPanel()}`;
   }
 
-  function canShowOnlyOnBoard(state = ctx.getState()) {
-    if (!task.parentId || task.boardOnly || task.shared || !task.canEdit || task.canManageStructure === false) return false;
-    const parent = state.tasks.find(item=>item.id === task.parentId);
-    return parent?.canEdit && parent.canManageStructure !== false;
+  function statusMarkup(entry:Task,state:AppState) {
+    const control = statusControl(entry,state);
+    const board = !entry.boardOnly && entry.id !== ctx.getBoardId() ? action('open-board','เปิดบอร์ด','columns-3','td-btn-secondary') : '';
+    const change = control.kind ? action('change-status', control.label, control.target === 'todo' ? 'rotate-ccw' : 'circle-check-big',
+      control.target === 'todo' ? 'td-btn-secondary' : 'td-btn-primary', `data-target="${control.target}"`) : '';
+    return `${statusChip(entry.status)}${control.note ? `<span class="td-access-note">${esc(control.note)}</span>` : ''}
+      ${board || change ? `<div class="td-status-actions">${board}${change}</div>` : ''}`;
+  }
+
+  function refreshStatus(entry:Task,state:AppState) {
+    const host = $('[data-task-status]');
+    if (!host) return;
+    const html = statusMarkup(entry,state);
+    if (lastStatusMarkup !== html) {
+      host.innerHTML = html;
+      lastStatusMarkup = html;
+    }
+  }
+
+  async function changeStatus(button:HTMLButtonElement) {
+    const state = ctx.getState();
+    const entry = state.tasks.find(item=>item.id === taskId);
+    if (!entry || mode !== 'detail') return;
+    const control = statusControl(entry,state);
+    if (!control.kind || control.target !== button.dataset.target) { refreshStatus(entry,state); return; }
+    if (inlineEdit) { ctx.notify('บันทึกหรือยกเลิกการแก้ไขก่อนเปลี่ยนสถานะ'); return; }
+    const confirmed = await ctx.confirmBoardMove([entry],control.target);
+    if (confirmed === null || !current() || !button.isConnected || busy) return;
+    setBusy(true,'กำลังเปลี่ยนสถานะ…');
+    try {
+      if (control.kind === 'workflow') {
+        await request(endpoint(),'PATCH',{status:control.target,version:entry.version,boardMove:true,confirmResponsibility:confirmed,
+          ...(draftScope ? {expectedDraftScope:draftScope} : {})});
+      } else {
+        const move = control.kind === 'main'
+          ? createBoardMove(entry.id,'board-status',accountId,{status:control.target,version:entry.version,confirmResponsibility:confirmed})
+          : createBoardMove(entry.parentId,'board',accountId,{action:'place',taskId:entry.id,sourceColumnId:control.source,
+            columnId:control.target,expectedPosition:entry.boardPositionRevision ?? null,confirmResponsibility:confirmed});
+        if (!await ctx.saveBoardMove(move,accountId)) return;
+      }
+      await synchronizeAfterSave(async () => {
+        const loaded = await loadDetail(false);
+        if (!current() || taskId !== entry.id) return;
+        const latest = ctx.getState().tasks.find(item=>item.id === taskId);
+        if (!latest) return;
+        task = {...latest, description: details.description ?? task.description, descriptionHtml: details.descriptionHtml};
+        base = {...task,version:Math.min(task.version,details.version ?? task.version)};
+        $('[data-task-overview]').innerHTML = taskOverview(ctx.getState());
+        if (!loaded) $('[data-act="reload"]').hidden = false;
+        ctx.notify(!loaded ? 'บันทึกสถานะแล้ว แต่โหลดรายละเอียดล่าสุดไม่ได้' : latest.status === control.target
+          ? `เปลี่ยนสถานะเป็น “${statusLabel[control.target]}” แล้ว`
+          : `สถานะล่าสุดของงานคือ “${statusLabel[latest.status]}”`);
+      });
+    } catch (error) {
+      if (error.status === 403) ctx.notify(error.message);
+      else handleError(error,error.status === 409);
+    } finally { setBusy(false); }
   }
 
   function taskCover() {
@@ -1034,19 +1148,20 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   function detailBody(state: AppState) {
     const compact = Boolean(task.parentId);
     subtaskMarkup = subtasks(state);
+    const checklist = checklistBody();
     return `<article class="td-document" aria-labelledby="td-title">
       <div class="td-document-cover" data-task-cover>${taskCover()}</div>
       <div data-task-overview>${taskOverview(state)}</div>
+      ${!task.shared ? '<section class="td-section" data-work-contributions aria-labelledby="work-contribution-title"></section>' : ''}
       <p class="td-description-status" data-task-field-status role="status"></p>
       ${descriptionSection(compact)}
       <section class="td-section td-task-attachments" data-task-files-panel aria-labelledby="td-files-title">${taskAttachmentsBody()}</section>
-      <section class="td-section td-checklist" aria-labelledby="td-checklist-title">
-        <div data-checklist-body>${checklistBody()}</div>
+      <section class="td-section td-checklist" aria-labelledby="td-checklist-title"${checklist ? '' : ' hidden'}>
+        <div data-checklist-body>${checklist}</div>
         <p id="td-checklist-draft-status" class="td-description-status" role="status">${task.canEdit !== false ? esc(checklistStatus) : ''}</p>
         <div class="td-attach-actions" data-checklist-draft-actions>${checklistDraftActions()}</div>
       </section>
       <div data-task-subtasks>${subtaskMarkup}</div>
-      ${!task.shared ? '<section class="td-section" data-work-contributions aria-labelledby="work-contribution-title"></section>' : ''}
       <section class="td-section td-activity" aria-label="กิจกรรมของงาน"><div class="td-tabbar">${['comments', 'history'].map(item => `<button type="button" data-act="tab" data-tab="${item}" aria-pressed="${tab === item}">${icon(item === 'comments' ? 'message-square' : 'history', 16)}${item === 'comments' ? 'ความคิดเห็น' : 'ประวัติ'}</button>`).join('')}</div><div class="td-activity-panel"></div></section>
     </article>`;
   }
@@ -1056,6 +1171,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     if (!host) return;
     const state = ctx.getState();
     const entry = state.tasks.find(item=>item.id === taskId) ?? task;
+    const project = state.projects.find(item=>item.id === entry.projectId);
     rosterKey = workRosterKey(state,entry);
     const contributionTask = taskId;
     const stillEditing = () => current() && contributionTask === taskId;
@@ -1063,6 +1179,10 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       request,
       people:eligibleTaskPeople(state,entry.workspaceId,entry.projectId,entry.workAccessRootId),
       participants:workParticipants(state,entry),
+      responsible:new Set([...entry.assigneeIds,...entry.guestAssigneeIds ?? []]),
+      projectResponsible:new Set(entry.workAccessRootId ? [] : [...project?.assigneeIds ?? [],...project?.guestAssigneeIds ?? []]),
+      teamMembers:new Set(state.workspaces.find(space=>space.id === entry.workspaceId)?.memberIds),
+      invitedContributors:new Set(entry.guestContributorIds),
       editable:entry.canEdit !== false,
       changed:async (items,version)=>{
         if (!stillEditing()) return;
@@ -1738,7 +1858,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       <button type="button" class="td-icon-btn td-fullscreen-btn" data-act="fullscreen" aria-label="${fullscreenLabel()}" title="${fullscreenLabel()}">${fullscreenContent()}</button>
       <button type="button" class="td-icon-btn" data-act="close" aria-label="ปิดหน้าต่าง">${icon('x', 19)}</button></div></header>
       <div class="td-scroll">${action('reload', 'โหลดข้อมูลล่าสุด', null, 'td-btn-secondary td-reload', 'hidden')}${isDetail ? `<div class="td-attach-actions" data-inline-drafts hidden></div>${detailBody(state)}` : createBody(state)}</div>
-      <footer class="td-footer">${isDetail ? `${!task.parentId && task.canDelete ? action('delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger-plain') : ''}<div class="td-push"></div>${canShowOnlyOnBoard(state) ? action('show-only-on-board','แสดงเฉพาะบนบอร์ด','columns-3','td-btn-secondary') : ''}${task.canManageWorkAccess ? action('work-access','สมาชิกงาน','users','td-btn-secondary') : ''}${task.canShare || task.canInvite ? action('share', task.canInvite ? 'เชิญร่วมงาน' : task.projectId ? 'แชร์โปรเจกต์' : 'แชร์งาน', 'user-plus', 'td-btn-secondary') : ''}` : `${creationDestination(saveDestination(state),'td-save-destination')}${action('cancel', 'ยกเลิก', '', 'td-btn-secondary')} <button type="submit" form="td-edit-form" class="td-btn td-btn-primary" aria-describedby="td-save-destination">${icon('plus', 16)} สร้าง${creationSubject(task)}</button>`}</footer>`;
+      <footer class="td-footer">${isDetail ? `${!task.parentId && task.canDelete ? action('delete', 'ย้ายเข้าถังขยะ', 'trash-2', 'td-btn-danger-plain') : ''}<div class="td-push"></div>${task.canManageWorkAccess ? action('work-access','สมาชิกงาน','users','td-btn-secondary') : ''}${task.canShare || task.canInvite ? action('share', task.canInvite ? 'เชิญร่วมงาน' : task.projectId ? 'แชร์โปรเจกต์' : 'แชร์งาน', 'user-plus', 'td-btn-secondary') : ''}` : `${creationDestination(saveDestination(state),'td-save-destination')}${action('cancel', 'ยกเลิก', '', 'td-btn-secondary')} <button type="submit" form="td-edit-form" class="td-btn td-btn-primary" aria-describedby="td-save-destination">${icon('plus', 16)} สร้าง${creationSubject(task)}</button>`}</footer>`;
     if (isDetail) { hydrateCommentDraft(); refreshInlineDraftControls(); renderActivity(); renderWorkContributions(); }
     else {
       updateAssigneeCount(dialog);
@@ -1751,7 +1871,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     }
   }
 
-  async function synchronizeAfterSave(next: () => void) {
+  async function synchronizeAfterSave(next: () => void | Promise<void>) {
     setLoadingNotice(dialog, 'กำลังโหลดข้อมูลล่าสุด…');
     try {
       await ctx.refresh();
@@ -1760,7 +1880,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       ctx.notify(`บันทึกแล้ว แต่โหลดข้อมูลล่าสุดไม่ได้ (${error.message})`);
       return;
     }
-    if (current()) next();
+    if (current()) await next();
   }
 
   function retryCover(savedId:string,editor:HTMLFieldSetElement,error:Error) {
@@ -1847,7 +1967,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
   dialog.addEventListener('change', event => {
     const picker = event.target;
     if (picker instanceof HTMLSelectElement && picker.name === 'existingSubtask') {
-      const card = linkableCards(ctx.getState()).find(option=>option.id === picker.value);
+      const card = linkableTasks(ctx.getState()).find(option=>option.id === picker.value);
       subtaskLinkChoice = card ? {id:card.id,parentId:card.parentId ?? null,version:card.version} : undefined;
     }
     if (picker instanceof HTMLInputElement && picker.dataset.checklistItem) {
@@ -2048,24 +2168,18 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         finally { setBusy(false); }
         break;
       }
+      case 'unlink-subtask': await unlinkSubtask(button); break;
       case 'child':
+        if (!task.boardOnly) break;
         if (!task.canCreateSubtasks && (!task.canEdit || task.canManageStructure === false)) break;
         defaults = { parentId: task.id }; mode = 'create'; render(); break;
-      case 'show-only-on-board': {
-        if (mode !== 'detail' || !canShowOnlyOnBoard()) break;
-        const parentId = task.parentId;
-        setBusy(true,'กำลังปรับการแสดงการ์ด…');
-        try {
-          await request(`${endpoint()}/parent`,'PATCH',{
-            parentId,expectedParentId:parentId,version:base.version,boardOnly:true,
-            ...(draftScope ? {expectedDraftScope:draftScope} : {}),
-          });
-          await synchronizeAfterSave(() => { resetDetail(taskId,tab); ctx.notify('แสดงการ์ดเฉพาะบนบอร์ดแล้ว'); });
-        } catch (error) { handleError(error,error.status === 409); }
-        finally { setBusy(false); }
+      case 'open-board':
+        dismiss();
+        ctx.onOpenBoard(taskId);
         break;
-      }
+      case 'change-status': await changeStatus(button); break;
       case 'link-subtask':
+        if (!task.boardOnly) break;
         subtaskLinkOpen = !subtaskLinkOpen;
         subtaskLinkChoice = undefined;
         subtaskLinkStatus = '';
@@ -2234,7 +2348,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         && (edit.assigneeIds ?? []).some(id => id !== ctx.getState().user.id && !base.assigneeIds.includes(String(id)));
       const parentId = base.parentId;
       const settings = { ...edit, ...(!base.shared ? {workspaceId:base.workspaceId} : {}), parentId,
-        ...(base.boardOnly ? {boardOnly:true} : {}), folderId:defaults.folderId, projectFolderId:defaults.projectFolderId };
+        ...(parentId ? {boardOnly:Boolean(base.boardOnly)} : {}), folderId:defaults.folderId, projectFolderId:defaults.projectFolderId };
       const {id:savedId} = await submitTaskCreation('/api/tasks',settings,taskFileDraft);
       taskFileDraft = [];
       if (file || remove) {

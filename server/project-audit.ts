@@ -6,6 +6,8 @@ import type { ChecklistHistoryChange } from '../shared/task-checklist.ts';
 import { nextSeq, rows, type Store } from './mongo.ts';
 import { ApiError, idField, noAccess } from './task-validation.ts';
 import { deniedWorkRoots } from './work-visibility.ts';
+import { canWorkInProject } from './project-permissions.ts';
+import { hasCollaborationProjectGrant } from './collaboration-access.ts';
 
 type AuditMutation = Pick<AuditEvent, 'entity'|'entityId'|'action'|'title'|'before'|'after'> & {
   projectId: string | null | undefined;
@@ -40,9 +42,9 @@ export async function recordWorkAudit(store:Store, task:WorkScope,
   actorId:string | null, action:AuditEvent['action'], before:AuditValues, after:AuditValues, detail?:Pick<AuditMutation,'contribution'|'checklistChange'>) {
   if (!task.projectId) return;
   const parent = task.parentId && await rows(store,'tasks').findOne({_id:task.parentId,workspaceId:task.workspaceId},
-    {...options(store),projection:{parentId:1}});
+    {...options(store),projection:{boardOnly:1}});
   await recordProjectAudit(store,{
-    projectId:task.projectId,workspaceId:task.workspaceId,entity:parent ? parent.parentId ? 'subtask' : 'card' : 'work',
+    projectId:task.projectId,workspaceId:task.workspaceId,entity:parent ? parent.boardOnly ? 'subtask' : 'card' : 'work',
     entityId:task.id,actorId,action,title:task.title,before,after,...(task.workAccessRootId ? {workRootId:task.workAccessRootId} : {}),
     ...detail,
   });
@@ -57,6 +59,11 @@ async function projectAuditScope(store:Store, actorId:string, projectId:string) 
   if (!workspaceId) throw noAccess();
   const membership = await rows(store,'members').findOne({workspaceId,userId:actorId},options(store));
   if (!canReadProjectAudit(membership?.role,project?.memberIds,actorId)) throw noAccess();
+  if (project && membership.role === 'member') {
+    const workspace = await rows(store,'workspaces').findOne({_id:workspaceId},{...options(store),projection:{type:1}});
+    if (workspace?.type === 'group' && !canWorkInProject(project,actorId,membership.role)
+        && !await hasCollaborationProjectGrant(store,actorId,workspaceId,projectId,true)) throw noAccess();
+  }
   const filter:Record<string,unknown> = {projectId,workspaceId};
   const hiddenWork = new Set<string>();
   const readable = membership.role === 'owner' ? [] : await rows(store,'tasks').distinct<string>('_id',{

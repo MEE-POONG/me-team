@@ -10,6 +10,7 @@ import { ApiError } from './task-validation.ts';
 import { collaborationGrantScopes } from './collaboration-access.ts';
 import { visiblePublicationNotifications } from './publication-notifications.ts';
 import { setOwnFeedbackRead, visibleFeedbackNotifications } from './feedback.ts';
+import { canReadProjectWork } from './project-permissions.ts';
 
 type AccessEvent = Pick<AccessNotification,'kind' | 'invitationId' | 'accessProjectId'>;
 type StoredAccess = AccessEvent & {_id:string; userId:string; createdAt:Date; alreadyRead:boolean};
@@ -69,14 +70,18 @@ async function visibleActivity(store: Store, userId: string, kinds: TaskActivity
   }, options).sort({ createdAt: -1, _id: -1 }).toArray();
   if (!activity.length) return [];
 
-  const workspaceIds: string[] = await rows(store, 'members').distinct('workspaceId', { userId }, options);
+  const memberships = await rows(store,'members').find({userId},{...options,projection:{workspaceId:1,role:1}}).toArray();
+  const workspaceIds = memberships.map(member=>member.workspaceId);
+  const workspaceRoles = new Map(memberships.map(member=>[member.workspaceId,member.role]));
   const workspaces = await rows(store, 'workspaces').find({
     _id: { $in: workspaceIds },
-  }, { ...options, projection: { name: 1 } }).toArray();
+  }, { ...options, projection: { name: 1, type: 1 } }).toArray();
   const workspaceNames = new Map(workspaces.map(workspace => [workspace._id, workspace.name]));
+  const workspaceTypes = new Map(workspaces.map(workspace => [workspace._id, workspace.type]));
   const candidates = await rows(store, 'tasks').find({
     _id: { $in: [...new Set(activity.map(item => item.taskId))] }, deletedBatch: null,
-  }, { ...options, projection: { title: 1, workspaceId: 1, projectId: 1, workAccessRootId:1 } }).toArray();
+  }, { ...options, projection: { title: 1, workspaceId: 1, projectId: 1, workAccessRootId:1, creatorId:1, advisorCreated:1,
+    'workContributions.userId':1 } }).toArray();
   const {visible:canRead} = await readWorkRoles(store,userId,candidates);
   const tasks = candidates.filter(canRead);
   const shareRoles = tasks.some(task => !workspaceNames.has(task.workspaceId))
@@ -87,11 +92,29 @@ async function visibleActivity(store: Store, userId: string, kinds: TaskActivity
     $or: projectScopes.map(scope => ({ workspaceId: scope.workspaceId, _id: { $in: scope.projectIds } })),
   }, { ...options, projection: { workspaceId: 1 } }).toArray() : [];
   const sharedProjects = new Map(projects.map(project => [project._id, project.workspaceId]));
-  const collaboration = tasks.some(task => !workspaceNames.has(task.workspaceId))
+  const teamProjectTasks = tasks.filter(task=>task.projectId && !task.workAccessRootId
+    && workspaceTypes.get(task.workspaceId) === 'group' && workspaceRoles.get(task.workspaceId) === 'member');
+  const teamProjectIds = [...new Set(teamProjectTasks.map(task=>task.projectId))];
+  const collaboration = teamProjectIds.length || tasks.some(task => !workspaceNames.has(task.workspaceId))
     ? await collaborationGrantScopes(store, userId, workspaceIds) : null;
-  const accessibleTasks = new Map(tasks.filter(task => workspaceNames.has(task.workspaceId)
+  const teamProjects = new Map(teamProjectIds.length ? (await rows(store,'projects').find(
+    {_id:{$in:teamProjectIds},workspaceId:{$in:workspaceIds}},{...options,projection:{workspaceId:1,creatorId:1,memberIds:1,managerIds:1,assigneeIds:1}},
+  ).toArray()).map(project=>[project._id,project]) : []);
+  const assigned = new Set(teamProjectIds.length ? await rows(store,'assignments').distinct('taskId',{
+    userId,taskId:{$in:teamProjectTasks.map(task=>task._id)},
+  },options) : []);
+  const blocked = new Set(teamProjectTasks.filter(task=>{
+    const project = teamProjects.get(task.projectId);
+    const grant = collaboration?.projectGrants.get(task.projectId);
+    return project?.workspaceId === task.workspaceId
+      && !canReadProjectWork(project,userId,'member','group',grant?.workspaceId === task.workspaceId ? grant : undefined)
+      && !assigned.has(task._id) && !collaboration?.taskGrants.has(task._id)
+      && !(task.creatorId === userId && !task.advisorCreated)
+      && !task.workContributions?.some((item:{userId:string})=>item.userId === userId);
+  }).map(task=>task._id));
+  const accessibleTasks = new Map(tasks.filter(task => !blocked.has(task._id) && (workspaceNames.has(task.workspaceId)
     || shareRoles.has(task._id) || sharedProjects.get(task.projectId) === task.workspaceId
-    || collaboration?.taskGrants.has(task._id) || collaboration?.projectGrants.get(task.projectId)?.workspaceId === task.workspaceId)
+    || collaboration?.taskGrants.has(task._id) || collaboration?.projectGrants.get(task.projectId)?.workspaceId === task.workspaceId))
     .map(task => [task._id, task]));
 
   const visible = activity.filter(item => accessibleTasks.has(item.taskId));
@@ -105,7 +128,7 @@ async function visibleActivity(store: Store, userId: string, kinds: TaskActivity
     // Respond with public fields only. Mongo records also contain the recipient account ID.
     const payload: TaskActivity = event.kind === 'changed'
       ? { kind: event.kind, historyId: event.historyId, status: event.status, deadline: event.deadline }
-      : event.kind === 'assigned' ? { kind: event.kind } : { kind: event.kind, commentId: event.commentId };
+      : 'commentId' in event ? { kind: event.kind, commentId: event.commentId } : { kind: event.kind };
     return {
       ...payload, id: _id, taskId, title: task.title, workspaceName: workspaceNames.get(task.workspaceId),
       actorName: names.get(actorId) ?? 'สมาชิก', createdAt: createdAt.toISOString(), alreadyRead,

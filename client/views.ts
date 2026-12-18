@@ -2,10 +2,12 @@ import { copyTaskLink, copyTaskLinkButton, taskCardId } from './task-links';
 import { avatar, canMoveAcrossBoardColumns, canReorderBoardCard, creationDestination, dateLabel, esc, icon, priorityLabel, projectColor, terminal, todayKey, waitingNotice } from './ui';
 import { entityImageSrc } from './entity-image';
 import { positionFieldPopover } from './dropdown';
+import { bindBoardCardDrag, boardCardControls } from './board-card-drag';
 import type { Person, Project, Task, Workspace } from './types';
 import { boardMoveMembershipMessage, taskBoardColumn, taskBoardColumnIds, taskBoardColumnTitle, taskBoardDisplayOrder, type BoardColumn, type TaskBoard } from '../shared/task-board';
 import { isDecisionStage, statusLabel, statusOrder, workflowSteps, type Plan, type Status } from '../shared/workflow';
 import { requiresCompletedPredecessors } from '../shared/project-sequence';
+import { participationTag, participationTagLabels } from '../shared/collaboration';
 
 type View = 'list' | 'board' | 'calendar' | 'timeline' | 'gantt';
 export type BoardCardMove = {
@@ -30,9 +32,11 @@ export interface ViewContext {
   showProject: boolean;
   showWorkspace: boolean;
   onOpen: (id: string) => void;
+  onDetails: (id: string) => void;
   canCreate?: boolean;
   saveDestination?: string;
   taskBoard?: TaskBoard;
+  completionCard?: { task: Task; pending: boolean; complete?: () => void };
   boardTools?: HTMLElement;
   onRenameBoardColumn?: (id: string) => void;
   onDeleteBoardColumn?: (id: string) => void;
@@ -107,17 +111,52 @@ function assigned(task: Task, env: ViewEnv) {
   return [...new Set([...(task.assigneeIds ?? []), ...(task.guestAssigneeIds ?? [])])].map(id => env.people.get(id)).filter(Boolean);
 }
 function avatarGroup(people: Person[], preview = false) {
-  const emptyLabel = preview ? 'ยังไม่มีผู้ร่วมงาน' : 'ยังไม่ได้มอบหมาย';
+  const emptyLabel = preview ? 'ยังไม่มีรายชื่อในบอร์ด' : 'ยังไม่ได้มอบหมาย';
   if (!people.length) return `<span class="mt-dash" aria-label="${emptyLabel}">—</span>`;
   const visible = people.slice(0, 3);
   const remaining = people.length - visible.length;
   const names = (preview ? visible : people).map(person => person.name);
   if (preview && remaining) names.push(`และอีก ${remaining} คน`);
-  const label = esc((preview ? 'ผู้ร่วมงาน · ' : '') + names.join(', '));
+  const label = esc((preview ? 'รายชื่อในบอร์ด · ' : '') + names.join(', '));
   return `<span class="mt-avatars" role="img" title="${label}" aria-label="${label}">${visible.map(person => avatar(person)).join('')}${remaining ? `<span class="mt-overflow">+${remaining}</span>` : ''}</span>`;
 }
 function avatars(task: Task, env: ViewEnv) {
   return avatarGroup(assigned(task, env));
+}
+function boardPeople(task:Task, env:ViewEnv) {
+  const direct = new Set([...(task.assigneeIds ?? []),...(task.guestAssigneeIds ?? [])]);
+  const project = task.workAccessRootId || task.shared ? undefined : env.projects.get(task.projectId);
+  const projectResponsible = new Set([...(project?.assigneeIds ?? []),...(project?.guestAssigneeIds ?? [])]);
+  const invited = new Set(task.guestContributorIds);
+  const members = new Set(env.workspaces.get(task.workspaceId)?.memberIds);
+  const ids = new Set([...direct,...(task.workParticipantIds ?? [])]);
+  const people = [...ids].flatMap(id=>{
+    const person = env.people.get(id);
+    if (!person) return [];
+    const tag = participationTag(direct.has(id) || projectResponsible.has(id),members.has(id),invited.has(id));
+    if (!tag) return [];
+    const scope = tag === 'contributor' ? ' · แก้ไขงานที่ได้รับเชิญ'
+      : tag === 'responsible' && !direct.has(id) ? ' · ระดับโปรเจกต์' : '';
+    return [{person,label:participationTagLabels[tag] + scope,tag}];
+  });
+  if (!people.length) return '';
+  const rosterId = `mt-board-roster-${esc(task.id)}`;
+  const count = `${people.length} คน`;
+  return `<div class="mt-board-people">
+    <span aria-hidden="true">${avatarGroup(people.map(({person})=>person),true)}</span>
+    <button type="button" class="mt-board-roster-trigger" popovertarget="${rosterId}" aria-haspopup="dialog"
+      aria-label="ดูรายชื่อ ${count} · ${esc(task.title)}" title="ดูรายชื่อ ${count}">ดู</button>
+    <div class="mt-board-roster" id="${rosterId}" popover="auto" role="dialog" aria-labelledby="${rosterId}-title">
+      <header><strong id="${rosterId}-title">รายชื่อในการ์ด · ${count}</strong>
+        <button type="button" class="mt-icon-button" popovertarget="${rosterId}" popovertargetaction="hide"
+          aria-label="ปิดรายชื่อ" autofocus>${icon('x',15)}</button></header>
+      <template><ul>${people.map(({person,label,tag})=>`
+        <li class="mt-board-person" data-participation-tag="${tag}">
+          <span class="mt-board-person-avatar" aria-hidden="true">${avatar(person)}</span>
+          <span><strong>${esc(person.name)}</strong><small>${esc(label)}</small></span>
+        </li>`).join('')}</ul></template>
+    </div>
+  </div>`;
 }
 function statusStyle(status: Status) {
   return statusOrder.includes(status) ? status : 'todo';
@@ -189,16 +228,19 @@ function parentTaskRef(task: Task, env: ViewEnv) {
   const parent = env.parentTasks?.get(task.parentId);
   const actionLabel = parent?.boardOnly ? 'เปิดการ์ด' : 'เปิดงานหลัก';
   return `<small class="mt-task-parent">${icon('corner-down-right',13)}${parent
-    ? `<span>งานย่อยของ</span><button type="button" data-action="open-parent" data-id="${esc(parent.id)}" aria-label="${actionLabel} ${esc(parent.title)}" title="${esc(parent.title)}">${esc(parent.title)}</button>`
+    ? `<span>${parent.boardOnly ? 'งานย่อยของการ์ด' : 'งานย่อยของ'}</span><button type="button" data-action="open-parent" data-id="${esc(parent.id)}" aria-label="${actionLabel} ${esc(parent.title)}" title="${esc(parent.title)}">${esc(parent.title)}</button>`
     : '<span>งานย่อย</span>'}</small>`;
 }
 function storyPointBadge(task: Task) {
   return task.storyPoints === undefined ? '' : `<span class="mt-story-points" title="${task.storyPoints} Story Points" aria-label="${task.storyPoints} Story Points">${icon('layers', 12)} ${task.storyPoints}</span>`;
 }
+function detailsButton(task: Task) {
+  return `<button type="button" class="mt-task-details" data-action="task-details" data-id="${esc(task.id)}" aria-haspopup="dialog" aria-label="รายละเอียดงาน · ${esc(task.title)}">${icon('clipboard-list', 14)}รายละเอียด</button>`;
+}
 function taskName(task: Task, env: ViewEnv, showKey = true) {
   const id = esc(task.id), title = esc(task.title);
   const projectLabel = env.showProject ? projectTag(task, env) : '';
-  return `<div class="mt-name-stack">${showKey ? taskCardId(task.id,task.taskKey) : ''}<div class="mt-title-line"><button type="button" class="mt-title-button" data-action="open" data-id="${id}" title="${title}"><span>${title}</span></button>${task.blocked ? '<span class="mt-blocked" title="ติดปัญหา" aria-label="ติดปัญหา">!</span>' : ''}${storyPointBadge(task)}${task.commentCount > 0 ? `<span class="mt-comment-count">${icon('message-square', 12)} ${Number(task.commentCount)}</span>` : ''}</div>${parentTaskRef(task,env)}${workspaceRef(task, env)}${projectLabel ? `<span class="mt-mobile-meta">${projectLabel}</span>` : ''}${waitingNotice(task)}</div>`;
+  return `<div class="mt-name-stack">${showKey ? `<div class="mt-list-reference">${taskCardId(task.id,task.taskKey)}${detailsButton(task)}</div>` : ''}<div class="mt-title-line"><button type="button" class="mt-title-button" data-action="open" data-id="${id}" title="เปิดบอร์ด · ${title}"><span>${title}</span></button>${task.blocked ? '<span class="mt-blocked" title="ติดปัญหา" aria-label="ติดปัญหา">!</span>' : ''}${storyPointBadge(task)}${task.commentCount > 0 ? `<span class="mt-comment-count">${icon('message-square', 12)} ${Number(task.commentCount)}</span>` : ''}</div>${parentTaskRef(task,env)}${workspaceRef(task, env)}${projectLabel ? `<span class="mt-mobile-meta">${projectLabel}</span>` : ''}${waitingNotice(task)}</div>`;
 }
 function listRow(task: Task, env: ViewEnv) {
   const id = esc(task.id);
@@ -253,8 +295,9 @@ function taskCard(task: Task, env: ViewEnv, participants: Person[], progress?: C
   const done = progress ? progress.inDoneColumn === progress.total : task.status === 'done';
   const started = progress?.started ?? workHasStarted(task.status);
   const phase = done ? 'done' : started ? 'doing' : 'todo';
-  const displayedStatus = env.showSubtasks && task.parentId ? task.status : phase;
-  const phaseLabel = done ? 'การ์ดงานย่อยอยู่คอลัมน์เสร็จสิ้นครบแล้ว' : started ? 'เริ่มทำงานย่อยแล้ว' : 'ยังไม่เริ่มทำงานย่อย';
+  // The progress colour describes the children. Closing the parent is a separate action.
+  const displayedStatus = task.status;
+  const phaseLabel = done ? 'การ์ดอยู่คอลัมน์เสร็จสิ้นครบแล้ว' : started ? 'เริ่มทำการ์ดแล้ว' : 'ยังไม่เริ่มทำการ์ด';
   return `<article class="mt-card mt-list-card mt-s-${statusStyle(task.status)}${task.status === 'done' ? ' mt-finished-card' : ''}" data-row="${esc(task.id)}" data-progress-phase="${phase}">
     ${taskCover(task, 'mt-card-cover')}
     <div class="mt-list-card-title">
@@ -263,12 +306,12 @@ function taskCard(task: Task, env: ViewEnv, participants: Person[], progress?: C
         ${taskActions(task,env)}
       </div>
       ${taskName(task,env,false)}
-      <div class="mt-list-card-project">${statusPill(displayedStatus)}${project}${projectFolder ? `<span class="mt-task-folder-tag" title="โฟลเดอร์โปรเจกต์">${icon('users',12)}${esc(projectFolder)}</span>` : ''}${personalFolder ? `<span class="mt-task-folder-tag" title="โฟลเดอร์ส่วนตัว">${icon('folder',12)}${esc(personalFolder)}</span>` : ''}</div>
+      <div class="mt-list-card-project">${statusPill(displayedStatus)}${detailsButton(task)}${project}${projectFolder ? `<span class="mt-task-folder-tag" title="โฟลเดอร์โปรเจกต์">${icon('users',12)}${esc(projectFolder)}</span>` : ''}${personalFolder ? `<span class="mt-task-folder-tag" title="โฟลเดอร์ส่วนตัว">${icon('folder',12)}${esc(personalFolder)}</span>` : ''}</div>
     </div>
     ${task.description?.trim() ? `<p class="mt-list-card-description">${esc(task.description)}</p>` : ''}
     ${progress ? `<div class="mt-list-card-progress" title="${phaseLabel}">
-      <div><span>งานย่อยเสร็จแล้ว<span class="mt-sr"> · ${phaseLabel}</span></span><span>${progress.done}/${progress.total}</span></div>
-      <progress aria-label="งานย่อยเสร็จแล้ว" value="${progress.done}" max="${progress.total}"></progress>
+      <div><span>การ์ดเสร็จแล้ว<span class="mt-sr"> · ${phaseLabel}</span></span><span>${progress.done}/${progress.total}</span></div>
+      <progress aria-label="การ์ดเสร็จแล้ว" value="${progress.done}" max="${progress.total}"></progress>
     </div>` : ''}
     ${checklistProgress(task)}
     <div class="mt-list-card-foot">
@@ -283,10 +326,12 @@ function list(env: ViewEnv) {
   const displayed = env.flatList || env.showSubtasks ? ordered : taskTree(ordered).roots;
   if (env.listMode === 'card') {
     const progress = new Map<string,CardProgress>();
-    const projectWork = env.allTasks.filter(task=>!task.boardOnly);
+    const projectWork = env.allTasks;
     const {children} = taskTree(projectWork);
+    const workById = new Map(projectWork.map(task=>[task.id,task]));
     for (const task of projectWork) {
-      if (!task.parentId) continue;
+      const parent = workById.get(task.parentId);
+      if (!parent || parent.boardOnly) continue;
       const count = progress.get(task.parentId) ?? {total:0,done:0,inDoneColumn:0,started:false};
       const placement = task.boardPlacement?.column;
       // A card with its own subtasks can change columns independently of its workflow status.
@@ -304,7 +349,10 @@ function list(env: ViewEnv) {
         for (const id of [...work.assigneeIds, ...(work.guestAssigneeIds ?? []), ...(work.workParticipantIds ?? [])]) ids.add(id);
       }
       const participants = [...ids].map(id => env.people.get(id)).filter(Boolean);
-      return taskCard(task,env,participants,progress.get(task.id));
+      const done = Number(task.status === 'done');
+      const completion = progress.get(task.id) ?? (!task.boardOnly
+        ? {total:1,done,inDoneColumn:done,started:workHasStarted(task.status)} : undefined);
+      return taskCard(task,env,participants,completion);
     }).join('')}</div>`;
   }
   const headers = [
@@ -353,6 +401,8 @@ function board(env: ViewEnv) {
     const {id,title} = column;
     const tasks = env.tasks.filter(task => cardColumn(task, env) === id)
       .sort((a,b) => (env.taskBoard ? a.boardPlacement?.rank ?? Infinity : 0) - (env.taskBoard ? b.boardPlacement?.rank ?? Infinity : 0));
+    const completion = env.completionCard;
+    const showCompletion = completion && taskBoardColumn({status:completion.task.status},env.visibleBoardIds) === id;
     const isCustom = !Object.hasOwn(statusLabel,id);
     const columnId = env.taskBoard && id !== 'todo' ? id : undefined;
     const draft = env.quickCreateDraft?.(columnId);
@@ -363,7 +413,7 @@ function board(env: ViewEnv) {
     const canMoveColumnCards = visible.length > 1 && Boolean(env.onMoveBoardColumnCards) && tasks.some(canMoveAcrossBoardColumns);
     return `<section class="mt-column mt-s-${isCustom ? 'todo' : id}" data-lane="${id}">
       <header class="mt-column-head">${canReorder ? `<span class="mt-column-grip" data-column-drag="${esc(id)}" aria-hidden="true" title="ลากเพื่อจัดลำดับคอลัมน์">${icon('grip-vertical',16)}</span>` : ''}
-        <span class="mt-status"><i></i>${esc(title)}</span><span class="mt-group-count">${tasks.length}</span>
+        <span class="mt-status"><i></i>${esc(title)}</span><span class="mt-group-count">${tasks.length + Number(Boolean(showCompletion))}</span>
         <div class="mt-column-actions">
           ${canQuickCreate ? `<button type="button" class="mt-icon-button mt-column-add-trigger" data-action="quick-create"
             aria-controls="${formId}" aria-expanded="${Boolean(draft)}" aria-label="${addLabel} · ${esc(title)}" title="${addLabel}">${icon('plus',16)}</button>` : ''}
@@ -376,7 +426,7 @@ function board(env: ViewEnv) {
         ${env.saveDestination ? creationDestination(env.saveDestination) : ''}<input name="title" aria-label="${titleLabel}" placeholder="${titleLabel}" maxlength="200" value="${esc(draft?.title ?? '')}" required${draft?.saving || draft?.pending ? ' readonly' : ''}>
           <button type="submit" class="primary"${draft?.saving || draft?.expired ? ' disabled' : ''}>${draft?.pending ? 'ลองส่งคำขอเดิม' : 'เพิ่ม'}</button>
       </form>` : ''}
-      <div class="mt-card-list">${tasks.map(task => boardCard(task, env)).join('')}</div>
+      <div class="mt-card-list">${showCompletion ? completionBoardCard(completion,env.visibleBoardIds.includes('done')) : ''}${tasks.map(task => boardCard(task, env)).join('')}</div>
     </section>`;
   }).join('')}</div>`;
 }
@@ -410,23 +460,36 @@ function cardColumn(task: Task, env: ViewEnv) {
   return env.taskBoard ? taskBoardColumn(task,env.visibleBoardIds) : task.status;
 }
 
+function completionBoardCard({task,pending,complete}: NonNullable<ViewContext['completionCard']>, doneVisible: boolean) {
+  const dragId = complete && doneVisible && !pending ? esc(task.id) : '';
+  return `<article class="mt-card mt-board-completion-card" data-board-completion-card${dragId ? ` data-board-drag-card="${dragId}"` : ''}>
+    <div class="mt-card-tags">${icon('circle-check-big',16)}<span>การ์ดพิเศษ</span>${statusPill(task.status)}</div>
+    <strong>${esc(task.title)}</strong>
+    ${complete || pending ? `<div class="mt-board-completion-actions">
+      <button type="button" class="secondary" data-action="complete-empty-board"${pending ? ' disabled' : ''}>${pending ? 'กำลังบันทึก…' : 'ทำเครื่องหมายว่าเสร็จ'}</button>
+      ${dragId ? `<span class="mt-touch-grip" data-touch-drag="${dragId}" aria-hidden="true">${icon('grip-vertical',19)}</span>` : ''}
+    </div>` : ''}
+  </article>`;
+}
+
 function boardCard(task: Task, env: ViewEnv) {
   const id = esc(task.id), title = esc(task.title);
   const canMoveAcross = canMoveAcrossBoardColumns(task);
   const canPlace = env.taskBoard ? Boolean(env.onPlaceBoardCard && (canReorderBoardCard(task) || canMoveAcross))
-    : !task.parentId && !task.shared && canMoveAcross;
+    : !task.boardOnly && !task.shared && canMoveAcross;
   const membershipNotice = task.boardMoveBlockedByMembership && (task.canChangeStatus ?? task.canEdit)
-    && (env.taskBoard ? env.onMoveBoardCard && env.visibleBoardIds.length > 1 : !task.parentId);
-  return `<article class="mt-card mt-board-card" data-board-card="${id}">
-    <button type="button" class="mt-board-open"${canPlace ? ` draggable="true" data-drag="${id}"` : ''}${membershipNotice ? ` aria-describedby="mt-move-membership-${id}"` : ''} data-action="open" data-id="${id}">
+    && (env.taskBoard ? env.onMoveBoardCard && env.visibleBoardIds.length > 1 : !task.boardOnly);
+  const people = boardPeople(task,env);
+  return `<article class="mt-card mt-board-card" data-board-card="${id}"${canPlace ? ` data-board-drag-card="${id}"` : ''}>
+    <button type="button" class="mt-board-open" title="ดับเบิลคลิกเพื่อดูรายละเอียด · ${title}" aria-haspopup="dialog"${membershipNotice ? ` aria-describedby="mt-move-membership-${id}"` : ''} data-action="board-open" data-id="${id}">
       ${taskCover(task,'mt-card-cover')}<span class="mt-card-tags">${env.showProject && task.projectId ? projectTag(task, env) : ''}${priority(task)}</span>
       <span><strong>${title}${task.blocked ? ' <span class="mt-blocked" title="ติดปัญหา">!</span>' : ''}</strong>${workspaceRef(task, env)}</span>
       ${checklistProgress(task)}
-      <span class="mt-card-foot">${avatars(task, env)}${task.dueDate ? `<span>${icon('calendar', 13)}${due(task, env)}</span>` : ''}</span>
     </button>
+    ${people || task.dueDate ? `<div class="mt-card-foot">${people}${task.dueDate ? `<span>${icon('calendar', 13)}${due(task, env)}</span>` : ''}</div>` : ''}
     ${waitingNotice(task)}
     ${membershipNotice ? `<p class="form-help task-dependency" id="mt-move-membership-${id}">${icon('lock-keyhole',14)} ${boardMoveMembershipMessage}</p>` : ''}
-    <div class="mt-board-reference">${taskCardId(task.id,task.taskKey)}${storyPointBadge(task)}
+    <div class="mt-board-reference">${taskCardId(task.id,task.taskKey)}${detailsButton(task)}${storyPointBadge(task)}
       <span class="mt-board-actions">${copyTaskLinkButton(task.id)}
         ${canMoveAcross && env.taskBoard && env.onMoveBoardCard && env.visibleBoardIds.length > 1 ? `<button type="button" class="mt-icon-button mt-board-move" data-action="move-board-card" data-id="${id}" aria-label="ย้ายงานไปคอลัมน์อื่น · ${title}" title="ย้ายไปคอลัมน์อื่น">${icon('arrow-left-right', 15)}</button>` : ''}
         ${env.taskBoard ? deleteTaskButton(task, env) : ''}
@@ -518,13 +581,14 @@ function gantt(env: ViewEnv) {
 const views = { list, board, calendar, timeline, gantt };
 
 function canMoveMainCard(task: Task, target: Status) {
-  return !task.parentId && !task.shared && canMoveAcrossBoardColumns(task)
+  return !task.boardOnly && !task.shared && canMoveAcrossBoardColumns(task)
     && target !== task.status && target !== 'mixed' && statusOrder.includes(target)
     && !(target === 'done' && task.hasUnfinishedSubtasks)
     && !(task.waitingFor?.length && requiresCompletedPredecessors(target,task.status));
 }
 function canPlaceBoardCard(task: Task, target: Status, env: ViewEnv) {
   if (!env.visibleBoardIds.includes(target)) return false;
+  if (env.completionCard?.task === task) return target === 'done' && Boolean(env.completionCard.complete);
   if (target === cardColumn(task,env)) return canReorderBoardCard(task);
   const targetStatus = statusOrder.find(status=>status === target);
   return canMoveAcrossBoardColumns(task) && !(targetStatus === 'done' && task.hasUnfinishedSubtasks)
@@ -540,7 +604,14 @@ export function setBoardQuickCreateOpen(form: HTMLFormElement, open: boolean) {
   form.closest('.mt-column')?.querySelector('[data-action="quick-create"]')?.setAttribute('aria-expanded',String(open));
 }
 
+let disposeBoardCardDrag:(()=>void) | undefined;
+export function clearBoardCardDrag() {
+  disposeBoardCardDrag?.();
+  disposeBoardCardDrag = undefined;
+}
+
 export function renderViews(container: HTMLElement, ctx: ViewContext) {
+  clearBoardCardDrag();
   const env = scope(ctx);
   container.innerHTML = `<div class="mt-view">${(views[ctx.view] || list)(env)}</div>`;
   const tools = ctx.boardTools;
@@ -549,7 +620,7 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
       if (!tools.firstElementChild) tools.innerHTML = columnEditor();
     } else tools.replaceChildren();
   }
-  const board = container.querySelector<HTMLElement>('.mt-subtask-board');
+  const board = container.querySelector<HTMLElement>('.mt-board');
   let reordering = false;
   async function moveColumn(columnId: string, targetColumnId: string | undefined) {
     if (!ctx.onBoardChange || reordering || !targetColumnId || columnId === targetColumnId) return;
@@ -572,6 +643,17 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
       };
     }
   }
+  for (const roster of container.querySelectorAll<HTMLElement>('.mt-board-roster')) {
+    const trigger = roster.previousElementSibling as HTMLButtonElement;
+    roster.onbeforetoggle = event => {
+      if (event.newState !== 'open') return;
+      const content = roster.querySelector('template');
+      if (content) content.replaceWith(content.content);
+    };
+    roster.ontoggle = () => {
+      if (roster.matches(':popover-open')) positionFieldPopover(trigger,roster,224,340);
+    };
+  }
   function refresh(button: HTMLElement) {
     renderViews(container, ctx);
     const target = Array.from(container.querySelectorAll<HTMLElement>('[data-action]')).find(el =>
@@ -579,11 +661,18 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
       el.dataset.key === button.dataset.key && el.dataset.status === button.dataset.status);
     target?.focus({ preventScroll: true });
   }
+  container.ondblclick = event => {
+    const card = closest(event.target,'[data-board-card]');
+    if (!card || closest(event.target,boardCardControls) || closest(event.target,'[data-touch-drag]')) return;
+    ctx.onOpen(card.dataset.boardCard);
+  };
   container.onclick = event => {
+    const touch = event instanceof PointerEvent && event.pointerType === 'touch';
     const button = closest(event.target, '[data-action]');
     if (!button) {
-      const row = closest(event.target, '[data-row]');
-      if (row) ctx.onOpen(row.dataset.row);
+      if (closest(event.target, 'button, a, input, select, textarea, [popover], [data-touch-drag]')) return;
+      const row = closest(event.target,touch ? '[data-row], [data-board-card]' : '[data-row]');
+      if (row) ctx.onOpen(row.dataset.row ?? row.dataset.boardCard);
       return;
     }
     const { action, id, key, status, date } = button.dataset;
@@ -594,8 +683,13 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
       (columnMenu.previousElementSibling as HTMLButtonElement).focus({ preventScroll: true });
     }
     switch (action) {
+      case 'complete-empty-board': ctx.completionCard?.complete?.(); return;
+      case 'board-open':
+        if (event.detail === 0 || touch) ctx.onOpen(id);
+        return;
       case 'open-parent':
       case 'open': ctx.onOpen(id); return;
+      case 'task-details': ctx.onDetails(id); return;
       case 'copy-task-link': void copyTaskLink(id, ctx.notify); return;
       case 'move-to-folder': ctx.onMoveToFolder?.(id); return;
       case 'move-to-project': ctx.onMoveToProject?.(id); return;
@@ -636,11 +730,12 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
     }
     refresh(button);
   };
-  function moveCard(task: Task, target: Status, anchor?: HTMLElement | null, after = false) {
+  function moveCard(task: Task, target: Status, anchorId?:string, after = false) {
     if (ctx.taskBoard) {
-      if (anchor?.dataset.boardCard === task.id || !canPlaceBoardCard(task,target,env)) return;
+      if (anchorId === task.id || !canPlaceBoardCard(task,target,env)) return;
+      if (ctx.completionCard?.task === task) { ctx.completionCard.complete?.(); return; }
       ctx.onPlaceBoardCard?.({taskId:task.id,sourceColumnId:cardColumn(task,env),columnId:target,
-        expectedPosition:task.boardPositionRevision ?? null,anchorId:anchor?.dataset.boardCard,after});
+        expectedPosition:task.boardPositionRevision ?? null,anchorId,after});
       return;
     }
     if (canMoveMainCard(task,target)) ctx.onMoveMainCard(task.id,target);
@@ -681,71 +776,41 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
     if (!(input instanceof HTMLInputElement) || !input.matches(quickCreateTitleSelector)) return;
     ctx.onQuickCreateDraft?.(input.value,input.form.dataset.columnId);
   };
-  let dragging: Task | undefined;
-  const highlights = ['mt-drop', 'mt-place-before', 'mt-place-after', 'mt-column-before', 'mt-column-after'];
-  function clearDrop() { container.querySelectorAll(highlights.map(name => `.${name}`).join(',')).forEach(el => el.classList.remove(...highlights)); }
-  function endDrag() {
-    dragging = undefined;
-    delete container.dataset.boardDragging;
-    clearDrop();
-    queueMicrotask(() => ctx.onBoardDragEnd?.());
+  function draggableTask(id: string | undefined) {
+    if (!id) return undefined;
+    const completion = ctx.completionCard?.task;
+    return completion?.id === id ? completion : ctx.tasks.find(task => task.id === id);
   }
-  function lowerHalf(card: HTMLElement, y: number) {
-    const rect = card.getBoundingClientRect();
-    return y > rect.top + rect.height / 2;
+  if (!board) return;
+  if (board.querySelector('[data-board-drag-card]')) {
+    disposeBoardCardDrag = bindBoardCardDrag(board,{
+      canPlace(id,column) {
+        const task = draggableTask(id);
+        return Boolean(task && (ctx.taskBoard ? canPlaceBoardCard(task,column as Status,env) : canMoveMainCard(task,column as Status)));
+      },
+      place(id,column,anchorId,after) {
+        const task = draggableTask(id);
+        if (task) moveCard(task,column as Status,anchorId,after);
+      },
+      cancel() {
+        const scroll = board.scrollLeft;
+        renderViews(container,ctx);
+        container.querySelector('.mt-board')?.scrollTo({left:scroll});
+        ctx.onBoardDragEnd?.();
+      },
+      ended:ctx.onBoardDragEnd,
+    });
   }
-  container.ondragstart = event => {
-    const card = closest(event.target, '[data-drag]');
-    if (!card || !event.dataTransfer) return;
-    dragging = ctx.tasks.find(task => task.id === card.dataset.drag);
-    if (!dragging) return;
-    container.dataset.boardDragging = '';
-    event.dataTransfer.effectAllowed = 'move';
-    event.dataTransfer.setData('text/plain', dragging.id);
-  };
-  container.ondragover = event => {
-    const lane = closest(event.target, '[data-lane]');
-    if (!dragging || !lane) return;
-    const target = lane.dataset.lane as Status;
-    if (ctx.onPlaceBoardCard && env.visibleBoardIds.includes(target)) {
-      if (!canPlaceBoardCard(dragging,target,env)) { clearDrop(); return; }
-      event.preventDefault();
-      const card = closest(event.target,'[data-board-card]');
-      clearDrop();
-      lane.classList.add('mt-drop');
-      if (card && card.dataset.boardCard !== dragging.id) card.classList.add(lowerHalf(card,event.clientY) ? 'mt-place-after' : 'mt-place-before');
-      return;
-    }
-    if (canMoveMainCard(dragging,target)) {
-      event.preventDefault();
-      if (!lane.classList.contains('mt-drop')) { clearDrop(); lane.classList.add('mt-drop'); }
-    } else clearDrop();
-  };
-  container.ondragleave = event => {
-    const lane = closest(event.target, '[data-lane]');
-    if (lane && !(event.relatedTarget instanceof Node && lane.contains(event.relatedTarget))) lane.classList.remove(...highlights);
-  };
-  container.ondrop = event => {
-    const lane = closest(event.target, '[data-lane]');
-    if (!dragging || !lane) return;
-    event.preventDefault();
-    const task = dragging;
-    endDrag();
-    const anchor = closest(event.target,'[data-board-card]');
-    moveCard(task, lane.dataset.lane as Status, anchor, anchor ? lowerHalf(anchor,event.clientY) : false);
-  };
-  container.ondragend = endDrag;
-  if (!board || !(ctx.onPlaceBoardCard || ctx.onBoardChange)) return;
+  if (!ctx.onBoardChange) return;
+  const highlights = ['mt-column-before', 'mt-column-after'];
+  function clearDrop() { board.querySelectorAll('.mt-column-before,.mt-column-after').forEach(lane=>lane.classList.remove(...highlights)); }
   board.onpointerdown = event => {
-    const grip = closest(event.target,'[data-touch-drag], [data-column-drag]');
-    if (!grip || !event.isPrimary || event.button !== 0) return;
+    const grip = closest(event.target,'[data-column-drag]');
+    if (!grip || !event.isPrimary || event.button !== 0 || reordering || board.hasAttribute('data-board-dragging')) return;
     const columnId = grip.dataset.columnDrag;
-    if (columnId && reordering) return;
-    const task = ctx.tasks.find(item=>item.id===grip.dataset.touchDrag);
-    if (!columnId && !task) return;
     event.preventDefault();
     const pointerId = event.pointerId;
-    const origin = closest(grip,columnId ? '[data-lane]' : '[data-board-card]');
+    const origin = closest(grip,'[data-lane]');
     const startX = event.clientX, startY = event.clientY;
     let x = startX, y = startY;
     let preview: HTMLElement | undefined;
@@ -755,14 +820,8 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
     function hitTest() {
       const hit = document.elementFromPoint(x,y);
       const lane = closest(hit,'[data-lane]');
-      if (!lane || !board.contains(lane)) return;
-      if (columnId) {
-        if (lane === origin) return;
-        return {lane,after:env.boardDisplayOrder.indexOf(columnId) < env.boardDisplayOrder.indexOf(lane.dataset.lane)};
-      }
-      if (!canPlaceBoardCard(task,lane.dataset.lane as Status,env)) return;
-      const card = closest(hit,'[data-board-card]');
-      return {lane,card,after:card ? lowerHalf(card,y) : false};
+      if (!lane || !board.contains(lane) || lane === origin) return;
+      return {lane,after:env.boardDisplayOrder.indexOf(columnId) < env.boardDisplayOrder.indexOf(lane.dataset.lane)};
     }
     function paint() {
       if (!board.isConnected) { finish(); return; }
@@ -776,11 +835,7 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
       preview.style.transform = `translate(${Math.min(x+12,innerWidth-preview.offsetWidth-8)}px,${Math.max(4,y-preview.offsetHeight-12)}px)`;
       clearDrop();
       const hit = hitTest();
-      if (hit && columnId) hit.lane.classList.add(hit.after ? 'mt-column-after' : 'mt-column-before');
-      else if (hit) {
-        hit.lane.classList.add('mt-drop');
-        if (hit.card && hit.card !== origin) hit.card.classList.add(hit.after?'mt-place-after':'mt-place-before');
-      }
+      if (hit) hit.lane.classList.add(hit.after ? 'mt-column-after' : 'mt-column-before');
       frame = requestAnimationFrame(paint);
     }
     function finish(event?:PointerEvent) {
@@ -792,10 +847,9 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
       preview?.remove();
       origin.classList.remove('mt-touch-origin');
       board.classList.remove('mt-touch-moving');
-      endDrag();
-      if (!hit) return;
-      if (columnId) void moveColumn(columnId,hit.lane.dataset.lane);
-      else moveCard(task,hit.lane.dataset.lane as Status,hit.card,hit.after);
+      clearDrop();
+      queueMicrotask(() => ctx.onBoardDragEnd?.());
+      if (hit) void moveColumn(columnId,hit.lane.dataset.lane);
     }
     grip.addEventListener('pointermove',move=>{
       if (move.pointerId !== pointerId) return;
@@ -805,7 +859,7 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
       preview = document.createElement('div');
       preview.className = 'mt-touch-preview';
       preview.setAttribute('aria-hidden','true');
-      preview.textContent = columnId ? taskBoardColumnTitle(ctx.taskBoard,columnId) : task.title;
+      preview.textContent = taskBoardColumnTitle(ctx.taskBoard,columnId);
       document.body.append(preview);
       origin.classList.add('mt-touch-origin');
       board.classList.add('mt-touch-moving');

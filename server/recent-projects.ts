@@ -1,6 +1,8 @@
 import { rows, type Store } from './mongo.ts';
 import { idField, noAccess } from './task-validation.ts';
 import { workspaceOrder } from './workspace-deletion.ts';
+import { projectAudience } from './project-permissions.ts';
+import { collaborationGrantScopes } from './collaboration-access.ts';
 
 type ProjectActivity = {_id:string; lastActivityAt?:string|null};
 type RecentProject = {id:string; lastActivityAt:string|null};
@@ -11,19 +13,26 @@ function latestActivity(...dates:unknown[]):string|null {
   return timestamps.length ? new Date(Math.max(...timestamps)).toISOString() : null;
 }
 
-export async function readRecentProjects(store:Store,accountId:string,workspace:unknown):Promise<{
+export async function readRecentProjects(store:Store,accountId:string,workspaceInput:unknown):Promise<{
   accountId:string; workspaceId:string; projects:RecentProject[];
 }> {
-  const workspaceId = idField(workspace);
+  const workspaceId = idField(workspaceInput);
   const options = {session:store.session};
   const membership = await rows(store,'members').findOne({workspaceId,userId:accountId},{...options,projection:{role:1}});
-  if (!membership || !await rows(store,'workspaces').findOne({_id:workspaceId,type:{$in:['group','organization']}},
-    {...options,projection:{_id:1}})) throw noAccess();
+  const workspace = membership && await rows(store,'workspaces').findOne({_id:workspaceId,type:{$in:['group','organization']}},
+    {...options,projection:{type:1}});
+  if (!workspace) throw noAccess();
 
   const isOwner = membership.role === 'owner';
-  const projects = await rows(store,'projects').find({workspaceId},{...options,projection:{
-    createdAt:1,...(isOwner && {lastActivityAt:1}),
+  const candidates = await rows(store,'projects').find({workspaceId},{...options,projection:{
+    createdAt:1,...(isOwner && {lastActivityAt:1}),discovery:1,creatorId:1,memberIds:1,managerIds:1,assigneeIds:1,
   }}).sort(workspaceOrder).toArray();
+  const grants = workspace.type === 'group' && membership.role === 'member' && candidates.some(project=>project.discovery)
+    ? (await collaborationGrantScopes(store,accountId,[workspaceId])).projectGrants : undefined;
+  const projects = candidates.flatMap(project=>{
+    const audience = projectAudience(project,accountId,membership.role,workspace.type,grants?.get(project._id)?.workspaceId === workspaceId);
+    return audience === 'hidden' ? [] : [project];
+  });
   if (!projects.length) return {accountId,workspaceId,projects:[]};
   const projectIds = projects.map(project=>project._id);
   const metadata = await rows(store,'project_audit').aggregate<ProjectActivity>([

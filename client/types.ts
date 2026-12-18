@@ -3,6 +3,7 @@ import type { Theme } from '../shared/theme';
 import type { ProfileDetail, ProfileDetailRow, ProfileDisplay } from '../shared/profile';
 import type { ExecutionMode, TaskDependency } from '../shared/project-sequence';
 import type { PublicationStatus } from '../shared/project-publication';
+import type { ProjectJoinStatus } from '../shared/project-discovery';
 
 export interface Person {
   id: string; name: string; imageUrl?: string; bio?: string;
@@ -24,6 +25,13 @@ export interface Project extends Plan {
   description?: string; descriptionPreview?: string; repositoryUrls?: string[];
   creatorId?: string; memberIds: string[]; managerIds?: string[]; assigneeIds: string[]; guestAssigneeIds?: string[];
   canShare?: boolean; canManage?: boolean; canManageManagers?: boolean; canInvite?: boolean; canCreateTask?: boolean;
+  canOpenTasks?: boolean;
+  canReadDetails?: boolean;
+  canManageDiscovery?: boolean;
+  canRequestJoin?: boolean;
+  joinRequestStatus?: ProjectJoinStatus;
+  joinRequestId?: string;
+  pendingJoinRequestCount?: number;
   creatorResponsibilityWithdrawn?: boolean; canWithdrawResponsibility?: boolean; canCreateAsAdvisor?: boolean;
   executionMode?: ExecutionMode;
   publicationStatus?: PublicationStatus;
@@ -43,7 +51,7 @@ export interface Task extends Plan {
   canShare: boolean; shared?: boolean;
   canEditAsAdvisor?: boolean;
   dependencyIds?: string[]; waitingFor?: TaskDependency[];
-  workAccessRootId?: string; workMemberIds?: string[]; workParticipantIds?: string[];
+  workAccessRootId?: string; workMemberIds?: string[]; workParticipantIds?: string[]; guestContributorIds?:string[];
   canManageWorkAccess?: boolean; canCreateSubtasks?: boolean; canManageBoardCards?: boolean; canMoveProjectCards?: boolean;
   canInvite?: boolean; canManageStructure?: boolean; canChangeStatus?: boolean;
   boardMoveBlockedByMembership?: boolean;
@@ -70,6 +78,10 @@ export interface TaskContext {
   onAccountChanged?: (accountId:string) => void;
   onTaskOpen: (id:string) => void;
   onTaskDismiss: (id:string) => void;
+  getBoardId: () => string | null;
+  onOpenBoard: (id:string) => void;
+  confirmBoardMove: (cards:Task[],target:Status) => Promise<boolean | null>;
+  saveBoardMove: (move:import('./board-move').BoardMoveRequest, userId:string) => Promise<boolean>;
   onDeleteTask: (id:string,onDeleted:()=>void) => void;
   onWorkAccess: (id:string,restoreFocus:()=>void) => void;
 }

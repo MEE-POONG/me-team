@@ -10,15 +10,16 @@ import { publicDonateTarget, type StoredProjectDonate } from './project-donate.t
 import { updateProjectActivity } from './project-activity.ts';
 import { creationRequestHash, readRequestId } from './creation-request.ts';
 import { ApiError, choice, idField, noAccess, stringField } from './task-validation.ts';
-import { canWorkInProject } from './project-permissions.ts';
+import { canWorkInProject, projectAudience } from './project-permissions.ts';
+import { hasCollaborationProjectGrant } from './collaboration-access.ts';
 
 type PublishedTask = {id:string; title:string; status?:Status};
 type Snapshot = {title:string; summary:string; tasks:PublishedTask[]};
 type Submission = {revision:string; draft:PublicationDraft; snapshot:Snapshot; submittedAt:string; requestedBy?:string; decisionAt?:string; reason?:string};
 type RevisionRequest = Submission & {status:'pending' | 'rejected'};
 type Publication = Submission & {key:string; status:PublicationStatus; revisionRequest?:RevisionRequest};
-type Project = {_id:string; workspaceId:string; name:string; creatorId?:string; memberIds?:string[]; managerIds?:string[];
-  assigneeIds?:string[]; publication?:Publication; donation?:StoredProjectDonate};
+type Project = Parameters<typeof projectAudience>[0] & {_id:string; workspaceId:string; name:string;
+  publication?:Publication; donation?:StoredProjectDonate};
 type TeamProject = {project:Project; actorId:string; canDecide:boolean; canSubmit:boolean};
 type Actor = {id:string; demo:boolean};
 const options = (store:Store) => ({session:store.session});
@@ -27,12 +28,14 @@ const projectRows = (store:Store) => store.db.collection<Project>('projects');
 async function teamProject(store:Store, actor:Actor, id:string, lock = false):Promise<TeamProject> {
   if (actor.demo) throw noAccess();
   const project = await projectRows(store).findOne({_id:id,demoSeed:{$ne:true}},
-    {...options(store),projection:{name:1,workspaceId:1,creatorId:1,memberIds:1,managerIds:1,assigneeIds:1,publication:1}});
+    {...options(store),projection:{name:1,workspaceId:1,creatorId:1,memberIds:1,managerIds:1,assigneeIds:1,publication:1,discovery:1}});
   if (!project) throw noAccess();
   const workspaceId = project.workspaceId;
   const team = await rows(store,'workspaces').findOne({_id:workspaceId,type:'group'},options(store));
   const member = team && await rows(store,'members').findOne({workspaceId,userId:actor.id},options(store));
   if (!member) throw noAccess();
+  const audience = projectAudience(project,actor.id,member.role,'group');
+  if (audience === 'hidden' && !await hasCollaborationProjectGrant(store,actor.id,workspaceId,id,true)) throw noAccess();
   if (lock) await rows(store,'workspaces').updateOne({_id:workspaceId},{$inc:{mutationVersion:1}},options(store));
   const canDecide = member.role === 'owner';
   const canSubmit = canDecide || project.memberIds?.includes(actor.id) === true && canWorkInProject(project,actor.id,member.role);

@@ -8,7 +8,7 @@ export function workContributionRevision(item:WorkContribution|undefined):string
 }
 
 export function workResponsibilityLabel(value:string|null) {
-  return value === null ? 'ไม่มีในรายชื่อผู้ร่วมงาน' : value || 'ยังไม่ได้ระบุหน้าที่';
+  return value === null ? 'ไม่มีบันทึกหน้าที่' : value || 'ยังไม่ได้ระบุหน้าที่';
 }
 
 export type WorkImageReview = {publicImages:number;retiringImages:number;imageReview:string};

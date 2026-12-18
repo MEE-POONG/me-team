@@ -17,6 +17,12 @@ async (sessionPage, staging) => {
   }
   const mailbox = 'http://127.0.0.1:20425';
   const assert = (condition, message) => { if (!condition) throw Error(message); };
+  const projectSettings = screen => screen.getByRole('dialog',{name:/^ตั้งค่าโปรเจกต์ · /});
+  async function openProjectSettingsSection(screen,section) {
+    await screen.getByRole('button',{name:/^ตั้งค่าโปรเจกต์/}).click();
+    await projectSettings(screen).getByRole('button',{name:section,exact:true}).click();
+    return projectSettings(screen);
+  }
   async function readProbe(request, url, message) {
     const response = await request.get(url,{maxRedirects:0,timeout:10000});
     assert(response.status() === 200 && response.headers()['content-type']?.startsWith('application/json'),message);
@@ -134,14 +140,30 @@ async (sessionPage, staging) => {
     assert(await dialog.getByRole('textbox',{name:'ชื่อโปรเจกต์',exact:true}).inputValue() === `later-${nonce}`,'The unselected import group was lost');
     await dialog.locator('.form-footer').getByRole('button',{name:'ปิด',exact:true}).click();
   }
-  async function verifyBoardNavigation(projectId, projectName, parentId, parentTitle, childId, childTitle) {
+  async function verifyBoardNavigation(projectId, projectName, parentId, parentTitle, childId, childTitle, cardId, cardTitle) {
     const projectHeading = member.getByRole('main').getByRole('heading',{name:projectName,exact:true});
     const boardHeading = member.getByRole('main').getByRole('heading',{name:parentTitle,exact:true});
     const boardButton = member.locator(`button[data-action="open"][data-id="${parentId}"]`);
+    const childHeading = member.getByRole('main').getByRole('heading',{name:childTitle,exact:true});
+    const params = () => new URL(member.url()).searchParams;
+    async function expectChildBoard() {
+      await childHeading.waitFor();
+      assert(params().get('board') === childId && !params().has('task'),'Clicking the child must open its own board');
+      assert(!await member.locator('.td-dialog[open]').count(),'Clicking the card opened a dialog');
+    }
+    await member.locator(`[data-row="${childId}"] .mt-card-id`).click();
+    await expectChildBoard();
+    await member.getByText('0 การ์ด · ปิดงานได้จากรายละเอียดงาน',{exact:true}).waitFor();
+    await member.goBack();
+    await projectHeading.waitFor();
+    await member.locator(`button[data-action="task-details"][data-id="${parentId}"]`).press('Enter');
+    const parentDetail = member.getByRole('dialog',{name:parentTitle,exact:true});
+    await parentDetail.getByText('ทำงานย่อยให้เสร็จครบก่อนปิดงานนี้',{exact:true}).waitFor();
+    assert(!await parentDetail.locator('[data-act="change-status"]').count(),'Parent can finish with a pending child');
+    await parentDetail.getByRole('button',{name:'ปิดหน้าต่าง',exact:true}).click();
     await boardButton.press('Enter');
     await boardHeading.waitFor();
     const boardUrl = member.url();
-    const params = () => new URL(member.url()).searchParams;
     assert(params().get('board') === parentId, 'Opening a board did not update the URL');
     await member.goBack();
     await projectHeading.waitFor();
@@ -152,12 +174,31 @@ async (sessionPage, staging) => {
     await boardHeading.waitFor();
     assert(member.url() === boardUrl, 'Reload did not restore the board address');
     await verifyWorkspaceTitle(member, parentTitle);
-    await member.locator(`button[data-action="open"][data-id="${childId}"]`).click();
-    const detail = member.getByRole('dialog',{name:childTitle,exact:true});
-    await detail.waitFor();
-    assert(params().get('board') === parentId && params().get('task') === childId, 'Details discarded the board address');
+    const detail = member.getByRole('dialog',{name:cardTitle,exact:true});
+    async function expectCardDetails() {
+      await detail.waitFor();
+      assert(params().get('board') === parentId && params().get('task') === cardId, 'Card click must keep the parent board');
+      assert(!await detail.locator('[data-act="open-board"]').count(),'Board cards must not offer another board');
+    }
+    const card = member.locator(`[data-board-card="${cardId}"]`);
+    await card.locator('.mt-board-open').click();
+    assert(member.url() === boardUrl && !await detail.count(), 'A single pointer click opened card details');
+    await card.locator('.mt-board-open').dblclick();
+    await expectCardDetails();
+    await detail.getByRole('button',{name:'ปิดหน้าต่าง',exact:true}).click();
+    for (const selector of ['.mt-card-id','[data-action="task-details"]']) {
+      await card.locator(selector).click();
+      await expectCardDetails();
+      await detail.getByRole('button',{name:'ปิดหน้าต่าง',exact:true}).click();
+      assert(member.url() === boardUrl, 'Closing the card did not return to its board');
+    }
+    await card.locator('.mt-board-open').press('Enter');
+    await expectCardDetails();
     await member.reload();
-    await detail.getByRole('heading',{name:childTitle,exact:true}).waitFor();
+    await expectCardDetails();
+    await detail.locator(`.td-checklist-link[data-id="${childId}"]`).waitFor();
+    assert(!await detail.locator('[data-act="open-board"]').count(),'Nested board on card');
+    assert(!await detail.getByText('แสดงเฉพาะบนบอร์ด',{exact:true}).count(),'Subtask still exposes board-only conversion');
     await detail.getByRole('button',{name:'ปิดหน้าต่าง',exact:true}).click();
     await boardHeading.waitFor();
     assert(member.url() === boardUrl, 'Closing details did not restore the board address');
@@ -455,10 +496,9 @@ async (sessionPage, staging) => {
       return (await response.json()).count;
     };
     const open = async () => {
-      await page.getByRole('button',{name:'จัดการคน',exact:true}).click();
-      const dialog = page.getByRole('dialog',{name:`จัดการคน · ${projectName}`,exact:true});
-      await dialog.getByRole('tab',{name:'เชิญผู้ช่วย',exact:true}).click();
-      return dialog.getByRole('tabpanel',{name:'เชิญผู้ช่วย',exact:true});
+      const dialog = await openProjectSettingsSection(page,'จัดการคน');
+      await dialog.getByRole('tab',{name:'เชิญผู้มีส่วนร่วม',exact:true}).click();
+      return dialog.getByRole('tabpanel',{name:'เชิญผู้มีส่วนร่วม',exact:true});
     };
     const address = panel => panel.getByRole('combobox',{name:'อีเมลหรือชื่อผู้ใช้',exact:true});
     const submit = panel => panel.getByRole('button',{name:'ส่งคำเชิญ',exact:true});
@@ -527,10 +567,14 @@ async (sessionPage, staging) => {
   async function verifyPublicationRecovery(projectId, selectedId, selectedTitle, privateTitle) {
     const project = `${main}/workspace/projects/${projectId}`;
     const endpoint = `${main}/api/projects/${projectId}/publication`;
-    const dialog = screen => screen.getByRole('dialog',{name:/^เผยแพร่โปรเจกต์/});
+    const dialog = projectSettings;
     const title = screen => dialog(screen).getByRole('textbox',{name:'ชื่อที่จะแสดง',exact:true});
     const reason = (screen, name) => dialog(screen).getByRole('textbox',{name,exact:true});
-    const open = screen => screen.getByRole('button',{name:/^แชร์สาธารณะ/}).click();
+    const open = async screen => {
+      const settings = await openProjectSettingsSection(screen,'การเข้าถึงและแชร์');
+      const panel = settings.locator('details[data-access-public]');
+      if (await panel.getAttribute('open') === null) await panel.locator(':scope > summary').click();
+    };
     const reload = async screen => { await screen.reload(); await open(screen); };
     const heading = (screen, name) => dialog(screen).getByRole('heading',{name,exact:true});
     const button = (screen, name) => dialog(screen).getByRole('button',{name,exact:true});
@@ -580,6 +624,11 @@ async (sessionPage, staging) => {
       await open(member);
       await title(member).fill(first);
       const selected = dialog(member).locator(`input[name="taskId"][value="${selectedId}"]`);
+      await selected.check();
+      await preview(member,first);
+      await selected.uncheck();
+      assert(await button(member,submitLabel).isDisabled(),'Changing the selected work left the request enabled');
+      await status(member,'ร่างเปลี่ยนแล้ว กดดูตัวอย่างอีกครั้งก่อนส่งคำขอ');
       await selected.check();
       await reload(member);
       assert(await title(member).inputValue() === first && await selected.isChecked(),'Reload lost the unpublished draft');
@@ -771,8 +820,7 @@ async (sessionPage, staging) => {
     }
     const firstGrant = await grantResponsible();
     await member.goto(`${main}/workspace/projects/${projectId}`);
-    await member.getByRole('button',{name:'จัดการคน',exact:true}).click();
-    const people = member.getByRole('dialog',{name:`จัดการคน · ${projectName}`,exact:true});
+    const people = await openProjectSettingsSection(member,'จัดการคน');
     await people.getByRole('tab',{name:'ผู้รับผิดชอบ',exact:true}).click();
     const responsibleTab = people.getByRole('tabpanel',{name:'ผู้รับผิดชอบ',exact:true});
     const withdrawButton = responsibleTab.getByRole('button',{name:'ถอนตัวจากผู้รับผิดชอบ',exact:true});
@@ -955,10 +1003,9 @@ async (sessionPage, staging) => {
     const shared = `${main}/workspace/shared`;
     const project = `${main}/api/projects/${projectId}`;
     const state = async () => (await advisor.request.get(`${main}/api/state?view=summary`)).json();
-    await member.getByRole('button',{name:'จัดการคน',exact:true}).click();
-    const people = member.getByRole('dialog',{name:`จัดการคน · ${projectName}`,exact:true});
-    await people.getByRole('tab',{name:'เชิญผู้ช่วย',exact:true}).click();
-    const panel = people.getByRole('tabpanel',{name:'เชิญผู้ช่วย',exact:true});
+    const people = await openProjectSettingsSection(member,'จัดการคน');
+    await people.getByRole('tab',{name:'เชิญผู้มีส่วนร่วม',exact:true}).click();
+    const panel = people.getByRole('tabpanel',{name:'เชิญผู้มีส่วนร่วม',exact:true});
     const recipient = panel.getByRole('combobox',{name:'อีเมลหรือชื่อผู้ใช้',exact:true});
     await recipient.fill(`@qaowner${nonce}`);
     await panel.getByText('ไม่พบบัญชีที่เชิญได้จากผลค้นหา',{exact:true}).waitFor();
@@ -1030,15 +1077,14 @@ async (sessionPage, staging) => {
     const projectUrl = `${main}/workspace/projects/${projectId}`;
     await Promise.all([page.goto(projectUrl),member.goto(projectUrl)]);
     await Promise.all([page,member].map(async screen => {
-      await screen.getByRole('button',{name:'จัดการคน',exact:true}).click();
-      await screen.getByRole('dialog',{name:`จัดการคน · ${projectName}`,exact:true})
-        .getByRole('tab',{name:'สมาชิกโปรเจกต์',exact:true}).click();
+      const settings = await openProjectSettingsSection(screen,'จัดการคน');
+      await settings.getByRole('tab',{name:'สมาชิกโปรเจกต์',exact:true}).click();
     }));
-    const ownerPeople = page.getByRole('dialog',{name:`จัดการคน · ${projectName}`,exact:true});
+    const ownerPeople = projectSettings(page);
     const inviteDraft = panel.getByRole('combobox',{name:'อีเมลหรือชื่อผู้ใช้',exact:true});
     const draftAddress = 'unsent-release-qa@example.test';
     const memberTab = people.getByRole('tab',{name:'สมาชิกโปรเจกต์',exact:true});
-    const inviteTab = people.getByRole('tab',{name:'เชิญผู้ช่วย',exact:true});
+    const inviteTab = people.getByRole('tab',{name:'เชิญผู้มีส่วนร่วม',exact:true});
     const checkInviteDraft = async () => {
       await inviteTab.click();
       const preserved = await inviteDraft.inputValue() === draftAddress;
@@ -1161,7 +1207,21 @@ async (sessionPage, staging) => {
     const parentId = (await parentReply.json()).id;
     await settleNotice(member,'สร้างงานแล้ว');
     const parent = member.getByRole('dialog',{name:parentTitle,exact:true});
-    await parent.getByRole('button',{name:'เพิ่มงานย่อย',exact:true}).click();
+    assert(!await parent.locator('[data-act="child"], [data-act="add-checklist"]').count(),'Task must not own a checklist or direct child task');
+    await parent.locator('[data-act="open-board"]').click();
+    await member.locator('.task-board-heading [data-action="create"]').click();
+    const createCard = member.getByRole('dialog',{name:'สร้างการ์ด',exact:true});
+    const cardTitle = `Release QA Card ${nonce}`;
+    await createCard.locator('[name="title"]').fill(cardTitle);
+    const cardWrite = member.waitForResponse(response=>response.url()===main+'/api/tasks' && response.request().method()==='POST');
+    await createCard.getByRole('button',{name:'สร้างการ์ด',exact:true}).click();
+    const cardReply = await cardWrite;
+    assert(cardReply.status() === 201, 'Could not save board card');
+    const cardId = (await cardReply.json()).id;
+    await settleNotice(member,'สร้างการ์ดแล้ว');
+    await member.locator(`[data-board-card="${cardId}"] .mt-board-open`).dblclick();
+    const cardDetail = member.getByRole('dialog',{name:cardTitle,exact:true});
+    await cardDetail.getByRole('button',{name:'เพิ่มงานย่อย',exact:true}).click();
     const child = member.getByRole('dialog',{name:'สร้างงานย่อย',exact:true});
     const childTitle = `Release QA Child ${nonce}`;
     await child.getByRole('textbox',{name:/ชื่องาน/}).fill(childTitle);
@@ -1171,19 +1231,21 @@ async (sessionPage, staging) => {
     assert(childReply.status() === 201, 'Could not save subtask');
     const childId = (await childReply.json()).id;
     await settleNotice(member,'สร้างงานย่อยแล้ว');
-    await parent.getByRole('button',{name:new RegExp(childTitle)}).waitFor();
+    await cardDetail.locator(`.td-checklist-link[data-id="${childId}"]`).waitFor();
     const savedProject = await member.request.get(`${main}/api/state?view=summary&projectId=${projectId}`);
     const projectState = await savedProject.json();
-    assert(savedProject.ok() && projectState.tasks.some(task=>task.id === childId && task.parentId === parentId),
-      'Subtask was not saved under the parent');
+    assert(savedProject.ok() && projectState.tasks.some(task=>task.id === cardId && task.parentId === parentId && task.boardOnly)
+      && projectState.tasks.some(task=>task.id === childId && task.parentId === cardId && !task.boardOnly),
+      'Subtask was not saved under the card');
     const accountHeader = 'x-meteam-expected-account';
     const memberId = projectState.user.id;
     assert(await parentReply.request().headerValue(accountHeader) === memberId && await childReply.request().headerValue(accountHeader) === memberId,
       'Creating a task or subtask did not bind the request to the open account');
-    await parent.getByRole('button',{name:'ปิดหน้าต่าง',exact:true}).click();
+    await cardDetail.getByRole('button',{name:'ปิดหน้าต่าง',exact:true}).click();
+    await member.locator('[data-action="back-task-board"]').click();
     const otherProjectId = await verifyBackgroundInbox(team,projectId,projectName,parentId,parentTitle,memberEmail);
     await member.goto(`${main}/workspace/projects/${projectId}`);
-    await verifyBoardNavigation(projectId,projectName,parentId,parentTitle,childId,childTitle);
+    await verifyBoardNavigation(projectId,projectName,parentId,parentTitle,childId,childTitle,cardId,cardTitle);
     await verifyProfile(parentTitle);
     await verifyMemberProfile(team,projectId);
 

@@ -47,14 +47,18 @@ export type ReportActivity = {
   kind:'create'|'edit'|'status'|'checklist'|'role'|'comment';
   status?:Status;
 };
+export type ReportCompletion = Pick<ReportActivity,'taskId'|'title'|'at'>;
 export type ReportMember = {
   id:string;
   assigned:WorkCounts;
   tasks:ReportTask[];
   daily:Record<string,number>;
   recent:ReportActivity[];
+  completionDays:Record<string,number>;
+  completions:ReportCompletion[];
 };
-export type ReportProject = {id:string; name:string; participantIds:string[]; work:WorkCounts; unassigned:number; members:ReportMember[]};
+export type ReportProject = {id:string; name:string; participantIds:string[]; responsibleIds:string[]; contributorIds:string[];
+  work:WorkCounts; unassigned:number; members:ReportMember[]};
 export type TeamWorkReport = {
   accountId:string;
   workspaceId:string;

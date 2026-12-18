@@ -5,6 +5,8 @@ import { updateProjectActivity } from './project-activity.ts';
 import { recordProjectAudit, recordWorkAudit } from './project-audit.ts';
 import { ApiError, choice, idField, noAccess } from './task-validation.ts';
 import { deniedWorkRoots, readWorkRoles } from './work-visibility.ts';
+import { canWorkInProject } from './project-permissions.ts';
+import { hasCollaborationProjectGrant } from './collaboration-access.ts';
 
 type Work = { _id:string; title:string; parentId?:string | null; dependencyIds?:string[]; workAccessRootId?:string; workspaceId:string };
 type TaskScope = { id:string; projectId?:string | null; workspaceId:string; parentId?:string | null; status:Status; shared?:boolean; actorId?:string };
@@ -84,7 +86,7 @@ export async function requireProjectPredecessors(store:Store, task:TaskScope, ta
   if (!task.projectId || !requiresCompletedPredecessors(target,task.status)) return;
   const scope = {projectId:task.projectId,workspaceId:task.workspaceId,deletedBatch:null};
   const project = await rows(store,'projects').findOne({_id:task.projectId,workspaceId:task.workspaceId,executionMode:'sequential'},
-    {...opts(store),projection:{_id:1}});
+    {...opts(store),projection:{creatorId:1,memberIds:1,managerIds:1,assigneeIds:1}});
   if (!project) return;
   const tasks = store.db.collection<Work & {status:Status}>('tasks');
   let root = await tasks.findOne({_id:task.parentId ?? task.id,...scope},
@@ -98,6 +100,15 @@ export async function requireProjectPredecessors(store:Store, task:TaskScope, ta
   const complete = await tasks.countDocuments({_id:{$in:root.dependencyIds},...scope,parentId:null,status:'done'},opts(store));
   if (complete === root.dependencyIds.length) return;
   if (task.shared) throw new ApiError(409,'ยังมีงานก่อนหน้าที่ต้องเสร็จก่อน');
+  if (task.actorId) {
+    const member = await rows(store,'members').findOne({workspaceId:task.workspaceId,userId:task.actorId},
+      {...opts(store),projection:{role:1}});
+    if (member?.role === 'member' && !canWorkInProject(project,task.actorId,member.role) &&
+        await rows(store,'workspaces').findOne({_id:task.workspaceId,type:'group'},{...opts(store),projection:{_id:1}}) &&
+        !await hasCollaborationProjectGrant(store,task.actorId,task.workspaceId,task.projectId,true)) {
+      throw new ApiError(409,'ยังมีงานก่อนหน้าที่ต้องเสร็จก่อน');
+    }
+  }
   const open = await tasks.find({_id:{$in:root.dependencyIds},...scope,parentId:null,status:{$ne:'done'}},
     {...opts(store),projection:{title:1,workspaceId:1,workAccessRootId:1}}).toArray();
   const access = task.actorId ? await readWorkRoles(store,task.actorId,open) : null;

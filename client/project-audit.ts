@@ -26,6 +26,7 @@ const actions = {create:'สร้าง',update:'แก้ไข',move:'ย้�
   'publish-request':'ขอเผยแพร่', 'publish-approve':'อนุมัติเผยแพร่', 'publish-reject':'ปฏิเสธการเผยแพร่', 'publish-revoke':'เพิกถอนการเผยแพร่',
   'publish-revision-request':'ส่งฉบับแก้', 'publish-revision-approve':'อนุมัติฉบับแก้', 'publish-revision-reject':'ปฏิเสธฉบับแก้'};
 const fieldLabels = {name:'ชื่อ',title:'ชื่องาน',status:'สถานะ',priority:'ความสำคัญ',blocked:'ติดปัญหา',startDate:'วันที่เริ่ม',dueDate:'กำหนดส่ง',
+  projectVisible:'เห็นโปรเจกต์',projectDetailsReadable:'อ่านรายละเอียดโปรเจกต์',projectRequestsAllowed:'ขอเข้าร่วมโปรเจกต์',
   workflow:'กระบวนการ',requiresTest:'ขั้นทดสอบ',color:'สี',projectId:'โปรเจกต์',assigneeIds:'ผู้รับผิดชอบ',detailsEdited:'แก้ไขรายละเอียด',
   description:'คำอธิบายโปรเจกต์',repositoryUrls:'ลิงก์ GitHub',workspace:'พื้นที่ทำงาน',
   parent:'งานหลัก',column:'คอลัมน์',deleted:'ถูกลบ',affectedCount:'จำนวนที่ได้รับผล',role:'บทบาท',projectResponsibility:'รับผิดชอบโปรเจกต์',executionMode:'รูปแบบการทำงาน',dependencyIds:'งานที่ต้องรอ',

@@ -32,6 +32,7 @@ const indexes:Record<string,IndexDescription[]> = {
     {key:{automaticEmail:1,status:1,createdAt:1},partialFilterExpression:{automaticEmail:true}},
     {key:{status:1,joinedEmailStarted:1},partialFilterExpression:{joinedEmail:{$type:'string'}}}],
   project_join_codes:[{key:{expiresAt:1},expireAfterSeconds:0}],
+  project_join_requests:[{key:{projectId:1,workspaceId:1,status:1}},{key:{userId:1,workspaceId:1}}],
   collaboration_invitation_receipts:[{key:{workspaceId:1}}, {key:{expiresAt:1},expireAfterSeconds:0}],
   task_shares:[{key:{taskId:1,email:1},unique:true},{key:{userId:1,workspaceId:1}},
     {key:{tokenDigest:1},unique:true,sparse:true},{key:{targetUserId:1,expiresAt:1}}],

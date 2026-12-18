@@ -1,4 +1,4 @@
-import { collaborationStatusChangedCode, projectAssistRoleConflictCode, projectAssistRoles, projectGuestRoles, projectOwnerLeaveMessage, projectRoleChangedCode, type CollaborationRole, type PendingProjectInvitation, type ProjectGuest, type ProjectInvitationCandidates, type ProjectPeopleRoster, type ProjectWithdrawalReview } from '../shared/collaboration';
+import { collaborationStatusChangedCode, participationTagLabels, projectAssistRoleConflictCode, projectAssistRoles, projectGuestRoles, projectOwnerLeaveMessage, projectRoleChangedCode, type CollaborationRole, type PendingProjectInvitation, type ProjectGuest, type ProjectInvitationCandidates, type ProjectPeopleRoster, type ProjectWithdrawalReview } from '../shared/collaboration';
 import { expectedAccountConflictCode } from '../shared/request-account';
 import { collaborationEndpoint, invitationStatus, mountCollaborationForm, roleLabel, type CollaborationQueue } from './collaboration';
 import { confirmAction } from './notice';
@@ -6,6 +6,7 @@ import { fieldViewportBounds } from './dropdown';
 import { bindPersonPicker, personPicker } from './person-picker';
 import type { AppState, Person, Project, Workspace } from './types';
 import { api, apiForAccount, ApiError, avatar, contentSkeleton, esc, icon, setButtonLoading } from './ui';
+import { mountProjectSettingsNavigation, type ProjectSettingsNavigation } from './project-settings';
 
 export function projectPeopleTabs(project: Project, workspace: Workspace | undefined, user: AppState['user']) {
   if (!workspace) return [];
@@ -13,10 +14,10 @@ export function projectPeopleTabs(project: Project, workspace: Workspace | undef
   return [
     (project.canManage || leadership && project.canInvite || project.memberIds.includes(user.id)) && { id: 'members', label: 'สมาชิกโปรเจกต์' },
     (project.canManageManagers || project.canWithdrawResponsibility || project.canInvite) && {
-      id: 'responsible', label: project.canInvite ? 'เชิญผู้มีส่วนร่วม/ผู้ช่วย' : 'ผู้รับผิดชอบ',
+      id: 'responsible', label: project.canInvite ? 'กำหนดบทบาท' : 'ผู้รับผิดชอบ',
     },
     workspace.type === 'group' && !user.demo && (leadership || project.canManage || project.assigneeIds.includes(user.id))
-    && { id: 'helper-invite', label: 'เชิญผู้ช่วย' },
+    && { id: 'helper-invite', label: 'เชิญผู้มีส่วนร่วม' },
     project.canInvite && { id: 'pending', label: 'กำลังรอ' },
   ].filter(Boolean) as { id: string; label: string }[];
 }
@@ -93,19 +94,26 @@ function memberPanel(panel: HTMLElement, project: Project, workspace: Workspace,
     entries.push(guest);
     guests.set(id, entries);
   }
-  const guestLabels = (entries: ProjectGuest[]) => entries.flatMap(entry => (entry.assistRoles ?? [entry.role]).map(role => roleLabel(role, 'project')));
+  const guestLabel = (entries: ProjectGuest[]) => {
+    const responsible = entries.some(entry=>entry.role === 'responsible');
+    if (responsible) return participationTagLabels.responsible;
+    if (entries.some(entry=>entry.teamMember)) return participationTagLabels.member;
+    const canEdit = entries.some(entry=>(entry.assistRoles ?? [entry.role]).includes('helper'));
+    return `${participationTagLabels.contributor} · ${canEdit ? 'แก้ไขงาน' : 'ที่ปรึกษา'}`;
+  };
   const guestControls = (entries: ProjectGuest[], rolePrefix?: string) => entries.map(guest => {
-    const roles = guest.teamMember || guest.assistRevision ? projectAssistRoles : projectGuestRoles;
+    const roles = guest.requiresMembership || guest.assistRevision ? projectAssistRoles : projectGuestRoles;
     return roleControl('guests', guest.id, guest.name, guest.role, guest.canManage ? roles : [], guest.canRemove && !guest.assistRevision, guest.assistRevision, rolePrefix);
   }).join('');
   const rows = people.filter(person => members.has(person.id) || owners.has(person.id)).map(person => {
     const owner = owners.has(person.id);
     const creator = person.id === project.creatorId;
     const role = managers.has(person.id) ? 'manager' : project.assigneeIds.includes(person.id) ? 'responsible' : 'member';
-    const label = owner ? 'เจ้าของทีม' : creator ? 'ผู้สร้างโปรเจกต์' : roleLabel(role, 'project');
     const entries = guests.get(person.id) ?? [];
     guests.delete(person.id);
-    const labels = [...new Set([label, ...guestLabels(entries)])];
+    const responsible = project.assigneeIds.includes(person.id) || entries.some(entry=>entry.role === 'responsible');
+    const label = responsible ? participationTagLabels.responsible : owner ? 'เจ้าของทีม' : creator ? 'ผู้สร้างโปรเจกต์' : roleLabel(role, 'project');
+    const labels = [label];
     if (accepted.has(person.id) || entries.length) labels.push('ตอบรับแล้ว');
     let control = '';
     if (person.id === user.id && !user.demo) {
@@ -123,7 +131,7 @@ function memberPanel(panel: HTMLElement, project: Project, workspace: Workspace,
   });
   for (const [id, entries] of guests) {
     const person = people.find(person => person.id === id) ?? {id,name:entries[0].name};
-    const labels = [...new Set(guestLabels(entries)), 'ตอบรับแล้ว'];
+    const labels = [guestLabel(entries),'ตอบรับแล้ว'];
     const controls = guestControls(entries);
     rows.push(personRow(person, labels.join(' · '), controls && `<div class="project-member-controls">${controls}</div>`));
   }
@@ -152,7 +160,7 @@ function responsiblePanel(panel: HTMLElement, project: Project, workspace: Works
     const creator = person.id === project.creatorId;
     const fixed = locked.has(person.id);
     const label = owners.has(person.id) ? 'เจ้าของทีม · ผู้รับผิดชอบ'
-      : creator ? `ผู้สร้างโปรเจกต์ · ${project.creatorResponsibilityWithdrawn ? 'ถอนตัวแล้ว' : 'ผู้รับผิดชอบ'}` : 'ผู้ร่วมรับผิดชอบ';
+      : creator ? `ผู้สร้างโปรเจกต์ · ${project.creatorResponsibilityWithdrawn ? 'ถอนตัวแล้ว' : 'ผู้รับผิดชอบ'}` : 'ผู้รับผิดชอบ';
     const canChange = !fixed && project.canManageManagers && project.memberIds.includes(person.id) && person.id !== userId;
     const role = project.managerIds?.includes(person.id) ? 'manager' : 'responsible';
     return personRow(person, label, canChange ? roleControl('members', person.id, person.name, role, memberRoles, true) : '');
@@ -164,7 +172,7 @@ function responsiblePanel(panel: HTMLElement, project: Project, workspace: Works
 type Context = {
   state: () => AppState; refresh: () => Promise<void>; onInvitation: () => void;
   onAccountChanged: () => void;
-  restoreFocus: () => void; notify: (message: string) => void;
+  settings: ProjectSettingsNavigation; notify: (message: string) => void;
 };
 
 export function openProjectPeople(project: Project, workspace: Workspace, context: Context) {
@@ -175,8 +183,7 @@ export function openProjectPeople(project: Project, workspace: Workspace, contex
   const accessKey = peopleAccessKey(project, workspace, user);
   const dialog = document.createElement('dialog');
   dialog.className = 'app-dialog project-people-dialog';
-  dialog.setAttribute('aria-labelledby', 'project-people-title');
-  dialog.innerHTML = `<header class="dialog-head"><h2 id="project-people-title">จัดการคน · ${esc(project.name)}</h2>
+  dialog.innerHTML = `<header class="dialog-head">
     <button type="button" class="icon-btn" aria-label="ปิด" data-people-close>${icon('x', 18)}</button></header>
     <div class="dialog-body"><div class="project-people-tabs" role="tablist" aria-label="จัดการคน">
     ${tabs.map(({ id, label }, index) => `<button type="button" role="tab" id="people-tab-${id}" aria-controls="people-panel-${id}"
@@ -318,7 +325,7 @@ export function openProjectPeople(project: Project, workspace: Workspace, contex
     }
     if (id === 'helper-invite') {
       if (panel.hasChildNodes()) return;
-      panel.innerHTML = '<p class="form-help">ผู้ช่วยแก้ไขงานในโปรเจกต์ได้ ที่ปรึกษาสร้างงานและใส่รายละเอียดงานที่ตนสร้างได้ คนละหนึ่งบทบาทต่อโปรเจกต์</p><div data-helper-form></div>';
+      panel.innerHTML = '<p class="form-help">เชิญคนนอกพื้นที่ทำงานให้ช่วยเฉพาะโปรเจกต์นี้ ผู้ช่วยแก้ไขงานได้ ที่ปรึกษาสร้างงานและใส่รายละเอียดงานที่ตนสร้างได้</p><div data-helper-form></div>';
       invitationForms.set(id, mountCollaborationForm(panel.querySelector('[data-helper-form]'), {
         senderId: user.id, scopeType: 'project', scopeId: project.id, section: 'guests', title: project.name, roles: [...projectAssistRoles],
         helperSearchWorkspaceId: workspace.id, onChange: context.onInvitation, onAccountChanged: accountChanged, emailAvailable,
@@ -513,6 +520,7 @@ export function openProjectPeople(project: Project, workspace: Workspace, contex
     }
   });
   activate(0, false);
+  mountProjectSettingsNavigation(dialog,context.settings);
   document.body.append(dialog);
   dialog.showModal();
   const pending = getPanel('pending');
@@ -535,12 +543,11 @@ export function openProjectPeople(project: Project, workspace: Workspace, contex
     clearInterval(peoplePoll);
     viewportEvents.abort();
     dialog.remove();
-    context.restoreFocus();
+    context.settings.restoreFocus();
   }, { once: true });
   window.visualViewport?.addEventListener('resize', resizeToVisibleViewport, { signal: viewportEvents.signal });
   window.visualViewport?.addEventListener('scroll', resizeToVisibleViewport, { signal: viewportEvents.signal });
   resizeToVisibleViewport();
-  buttons[0].focus();
   return {
     close,
     allowsLatest(state: AppState, latest: Project) {

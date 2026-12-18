@@ -45,7 +45,7 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
   }
   const source = {workspaceId:sourceId,projectId};
   const tasks = rows(store,'tasks');
-  const moving = await tasks.find(source,{...options,projection:{_id:1,parentId:1,deletedBatch:1}}).sort({_id:1}).toArray();
+  const moving = await tasks.find(source,{...options,projection:{_id:1,parentId:1,boardOnly:1,deletedBatch:1}}).sort({_id:1}).toArray();
   const linked = {taskId:{$in:moving.map(task=>task._id)}};
   const destinationMembers = await members.find({workspaceId:destinationId},{...options,projection:{userId:1}}).toArray();
   const eligibleMembers = new Set(destinationMembers.map(member=>member.userId));
@@ -92,7 +92,7 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
     const active = moving.filter(task=>!task.deletedBatch);
     return {
       review,projectName,sourceName,destinationName,tasks:active.filter(task=>!task.parentId).length,
-      subtasks:active.filter(task=>task.parentId).length,trash:moving.length-active.length,
+      cards:active.filter(task=>task.boardOnly).length,subtasks:active.filter(task=>task.parentId && !task.boardOnly).length,trash:moving.length-active.length,
       removedAssignees:people.filter(person=>removedTaskAssigneeIds.has(person._id)).map(person=>person.name), removedAssignments:removed.length,
       removedProjectAssignees:people.filter(person=>removedProjectAssigneeIds.has(person._id)).map(person=>person.name),
       revokedShares:shareIds.length+codeIds.length+projectShareIds.length+invitations.length+Number(project.publication?.status === 'published'), revokedProjectManagers:managerIds.length,
@@ -103,6 +103,7 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
   await requireProjectSlot(store,creatorId,destinationId,projectId);
   await closeCollaborationGrants(store,{workspaceId:sourceId,projectId},actorId);
   await rows(store,'project_join_codes').deleteMany({workspaceId:sourceId,projectId},options);
+  await rows(store,'project_join_requests').deleteMany({workspaceId:sourceId,projectId},options);
   await assignments.deleteMany(removedAssignment,options);
   await shares.deleteMany(linked,options);
   await codes.deleteMany(linked,options);
