@@ -760,9 +760,9 @@ async (sessionPage, staging) => {
     const people = await openProjectSettingsSection(member,'จัดการคน');
     await people.getByRole('tab',{name:'ผู้รับผิดชอบ',exact:true}).click();
     const responsibleTab = people.getByRole('tabpanel',{name:'ผู้รับผิดชอบ',exact:true});
-    const withdrawButton = responsibleTab.getByRole('button',{name:'ถอนตัวจากผู้รับผิดชอบ',exact:true});
+    const withdrawButton = responsibleTab.getByRole('button',{name:'ยกเลิกการรับผิดชอบโปรเจกต์',exact:true});
     await withdrawButton.click();
-    const confirm = member.getByRole('dialog',{name:'ถอนตัวจากผู้รับผิดชอบ?',exact:true});
+    const confirm = member.getByRole('dialog',{name:'ยกเลิกการรับผิดชอบโปรเจกต์?',exact:true});
     await confirm.waitFor();
 
     // Change the invitation while the withdrawal review confirmation is open.
@@ -770,7 +770,7 @@ async (sessionPage, staging) => {
     await grantResponsible();
     const [staleResponse] = await Promise.all([
       member.waitForResponse(response=>response.url()===assignees && response.request().method()==='PATCH'),
-      confirm.getByRole('button',{name:'ถอนตัว',exact:true}).click(),
+      confirm.getByRole('button',{name:'ยกเลิกการรับผิดชอบ',exact:true}).click(),
     ]);
     assert(staleResponse.status() === 409 && (await staleResponse.json()).code === 'project_role_changed',
       'Stale withdrawal confirmation should fail with project_role_changed');
@@ -799,8 +799,8 @@ async (sessionPage, staging) => {
     };
     await member.route(assignees,dropFirstReply);
     try {
-      await confirm.getByRole('button',{name:'ถอนตัว',exact:true}).click();
-      await member.getByText('ระบบบันทึกการถอนตัวครั้งนี้ไว้แล้ว',{exact:true}).waitFor();
+      await confirm.getByRole('button',{name:'ยกเลิกการรับผิดชอบ',exact:true}).click();
+      await member.getByText('ระบบบันทึกการเปลี่ยนผู้รับผิดชอบไว้แล้ว',{exact:true}).waitFor();
     } finally { await member.unroute(assignees,dropFirstReply); }
     assert(reviews.length === 2 && reviews[0] && reviews[0] === reviews[1] && replayedBody?.replayed === true,
       'Expected withdrawal retry after connection drop to replay with the same review');

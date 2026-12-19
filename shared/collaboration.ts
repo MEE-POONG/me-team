@@ -3,7 +3,6 @@ export const collaborationRoles = ['member', 'responsible', 'helper', 'manager',
 export const projectAssistRoles = ['helper', 'advisor'] as const;
 export const projectGuestRoles = [...projectAssistRoles, 'responsible'] as const;
 export const projectRoleChangedCode = 'project_role_changed';
-export const projectOwnerLeaveMessage = 'โอนสิทธิ์ความเป็นหัวหน้าก่อน';
 export const projectAssistRoleConflictCode = 'project_assist_role_conflict';
 export type ProjectWithdrawalReview = { review:string; keepsMembership:boolean };
 export const collaborationStatusChangedCode = 'collaboration_status_changed';

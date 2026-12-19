@@ -35,6 +35,7 @@ let modal: HTMLDialogElement | null;
 const wsLabel = { personal: 'ส่วนตัว', group: 'กลุ่ม', organization: 'องค์กร' };
 const formLoadingLabels: Record<string, string> = {
   workspace: 'กำลังสร้างพื้นที่ทำงาน…', team: 'กำลังสร้างทีม…', project: 'กำลังสร้างโปรเจกต์…',
+  'transfer-ownership':'กำลังโอนสิทธิ์หัวหน้าทีม…',
   'task-folder-create': 'กำลังสร้างโฟลเดอร์…', 'workspace-delete': 'กำลังลบพื้นที่ทำงาน…',
   'task-plan-copy': 'กำลังคัดลอกแผน…',
   'project-delete': 'กำลังลบโปรเจกต์…', 'task-delete': 'กำลังย้ายงานเข้าถังขยะ…',
@@ -227,18 +228,21 @@ function workspaceDelete(id: string) {
     </form>`);
   modal?.querySelector<HTMLElement>('[data-back-workspaces]')?.focus();
 }
-function members() {
+function members(message = '') {
   const ws = context.workspace(), state = context.state(), owner = ws.role === 'owner' && !state.user.demo && ws.type === 'group';
   const managesLogo = ws.role === 'owner' && ws.type !== 'group';
+  const owners = new Set(ws.ownerIds ?? (ws.role === 'owner' ? [state.user.id] : []));
   content('สมาชิกในพื้นที่ทำงาน', `<div class="account-summary">${spaceIcon(ws)}<div><b>${esc(ws.name)}</b><p>${ws.memberIds.length} คน</p></div></div>
+    ${message ? `<p class="form-help" role="status">${esc(message)}</p>` : ''}
     ${ws.description ? `<p class="team-description">${esc(ws.description)}</p>` : ''}
     <div class="picker-list">${ws.memberIds.map(id => {
     const person = state.people.find(p => p.id === id);
-    return `<div class="pick-row"><button class="member-profile-link" data-person="${esc(id)}">${avatar(person)}<span class="row-text">${esc(person?.name)}${state.user.id === id ? ' (คุณ)' : ''}</span></button>${owner && id !== state.user.id ? `<button type="button" class="text-btn danger" data-remove="${esc(id)}" data-member-workspace="${esc(ws.id)}">นำออก</button>` : ''}</div>`;
+    return `<div class="pick-row"><button class="member-profile-link" data-person="${esc(id)}">${avatar(person)}<span class="row-text">${esc(person?.name)}${state.user.id === id ? ' (คุณ)' : ''}${ws.type === 'group' && owners.has(id) ? '<small>หัวหน้าทีม</small>' : ''}</span></button>${owner && id !== state.user.id && !owners.has(id) ? `<button type="button" class="text-btn danger" data-remove="${esc(id)}" data-member-workspace="${esc(ws.id)}">นำออก</button>` : ''}</div>`;
   }).join('')}</div>${ws.type === 'group' && !state.user.demo
     ? `<div class="dialog-actions"><button type="button" class="primary" data-team-invite="${esc(ws.id)}" aria-haspopup="dialog">${icon('user-plus', 16)}เชิญเข้าทีม</button>${owner ? `<button class="secondary" data-panel="team-settings">${icon('settings', 16)}ตั้งค่าทีม</button>` : ''}</div>` : ''}
     ${managesLogo ? '<div class="dialog-actions"><button class="secondary" data-panel="workspace-logo">รูปพื้นที่ทำงาน</button></div>' : ''}
-    ${ws.type === 'group' && ws.role !== 'owner' && !state.user.demo ? '<div class="dialog-actions"><button class="text-btn danger" data-panel="leave">ออกจากทีมนี้</button></div>' : ''}`);
+    ${owner && ws.memberIds.some(id=>id !== state.user.id) ? '<div class="dialog-actions"><button class="secondary" data-panel="transfer-ownership">โอนสิทธิ์หัวหน้าทีม</button></div>' : ''}
+    ${ws.type === 'group' && ws.role !== 'owner' && !state.user.demo ? '<div class="dialog-actions"><button class="text-btn danger" data-panel="leave">ถอนตัวจากทีม</button></div>' : ''}`);
 }
 async function loadMemberProfile(dialog:HTMLDialogElement, personId:string, signal:AbortSignal) {
   const workspace: Workspace = context.workspace();
@@ -547,9 +551,21 @@ function panel(type, returned?: BillingReturn, projectWorkspaceId?: string, targ
     if (ws.role !== 'owner') return members();
     return content('รูปพื้นที่ทำงาน', `<form data-form="workspace-logo" data-id="${esc(ws.id)}">${imageEditor('โลโก้ ' + ws.name, entityImageSrc('workspaces', ws.id, ws.imageUrl))}${footer('บันทึกรูป')}</form>`);
   }
+  if (type === 'transfer-ownership') {
+    const ws = context.workspace();
+    if (user.demo || ws.type !== 'group' || ws.role !== 'owner') return members();
+    const candidates = context.state().people.filter((person:Person)=>ws.memberIds.includes(person.id) && person.id !== user.id);
+    return content('โอนสิทธิ์หัวหน้าทีม', `<form data-form="transfer-ownership" data-id="${esc(ws.id)}">
+      <label class="field">สมาชิกที่จะเป็นหัวหน้าทีม<select name="userId" required>
+        <option value="">เลือกสมาชิกทีม</option>${options(Object.fromEntries(candidates.map(person=>[person.id,person.name])), '')}
+      </select></label>
+      <p class="form-help">สมาชิกที่เลือกจะได้สิทธิ์จัดการทีม คุณจะเป็นสมาชิกทีมและเลือกถอนตัวจากทีมได้</p>
+      ${footer('โอนสิทธิ์หัวหน้าทีม')}</form>`);
+  }
   if (type === 'leave') {
     const ws = context.workspace();
-    return content('ออกจากทีม', `<form data-form="leave" data-id="${esc(ws.id)}"><p>ยืนยันการออกจาก ${esc(ws.name)}? คุณจะเข้าถึงงานของทีมนี้ได้อีกครั้งเมื่อเข้าร่วมด้วยรหัสเชิญใหม่</p>${footer('ยืนยันออกจากทีม')}</form>`);
+    if (user.demo || ws.type !== 'group' || ws.role === 'owner') return members();
+    return content('ถอนตัวจากทีม', `<form data-form="leave" data-id="${esc(ws.id)}"><p>ยืนยันการถอนตัวจาก ${esc(ws.name)}? คุณจะเข้าถึงงานของทีมนี้ได้อีกครั้งเมื่อเข้าร่วมด้วยรหัสเชิญใหม่</p>${footer('ยืนยันถอนตัวจากทีม')}</form>`);
   }
   if (type === 'workspace') return content('สร้างพื้นที่ทำงาน', `<form data-form="workspace">${input('ชื่อพื้นที่ทำงาน', 'name', 'required maxlength="100" autocomplete="off" autofocus')}<label class="field">ประเภทพื้นที่<select name="type">${options({ personal: 'ส่วนตัว', organization: 'องค์กร' }, 'personal')}</select></label>${imageEditor('โลโก้พื้นที่ทำงาน')}${footer('สร้างพื้นที่')}</form>`);
   if (type === 'project' || type === 'project-choose-workspace') {
@@ -1544,10 +1560,28 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
         case 'team-settings':
           await updateWithImage(f, 'workspaces', f.dataset.id, '/api/workspaces/' + f.dataset.id, 'ข้อมูลทีม');
           await context.refresh(); if (el.open) members(); context.notify('บันทึกข้อมูลทีมแล้ว'); break;
+        case 'transfer-ownership': {
+          if (!f.dataset.transferred) {
+            const next = context.state().people.find((person:Person)=>person.id === data.userId);
+            if (!next) throw new Error('กรุณาเลือกสมาชิกที่จะรับสิทธิ์หัวหน้าทีม');
+            const confirmed = await confirmAction(`โอนสิทธิ์จัดการทีมให้ ${next.name} แล้วเปลี่ยนบทบาทของคุณเป็นสมาชิกทีม?`,{
+              title:'ยืนยันโอนสิทธิ์หัวหน้าทีม',confirmLabel:'ยืนยันโอนสิทธิ์',destructive:true,
+            });
+            if (!confirmed || !sameAccount() || !el.open || !f.isConnected) break;
+            await requestTaskChange(`/api/workspaces/${encodeURIComponent(f.dataset.id)}/transfer-ownership`, 'POST', {userId:data.userId});
+            f.dataset.transferred = 'true';
+          }
+          await context.refresh();
+          if (sameAccount() && el.open) {
+            members('โอนสิทธิ์หัวหน้าทีมแล้ว');
+            el.querySelector<HTMLElement>('[data-panel="leave"]')?.focus({preventScroll:true});
+          }
+          break;
+        }
         case 'leave':
           await requestTaskChange(`/api/workspaces/${encodeURIComponent(f.dataset.id)}/leave`, 'POST', {});
           await context.refresh();
-          if (sameAccount()) { el.close(); context.notify('ออกจากทีมแล้ว'); }
+          if (sameAccount()) { el.close(); context.notify('ถอนตัวจากทีมแล้ว'); }
           break;
         case 'password': {
           if (data.password !== data.confirmation) throw new Error('รหัสผ่านใหม่ทั้งสองช่องไม่ตรงกัน');

@@ -345,12 +345,28 @@ export async function removeMember(store:Store, user:Actor, workspaceId:string, 
   return detachMember(store,workspaceId,userId,user.id);
 }
 
+export async function transferTeamOwnership(store:Store,user:Actor,workspaceId:string,input:{userId?:unknown}) {
+  await groupOwner(store,user,workspaceId);
+  const nextOwner = stringField(input.userId,'สมาชิกที่จะรับสิทธิ์หัวหน้าทีม',100,true);
+  if (nextOwner === user.id) throw new ApiError(400,'เลือกสมาชิกทีมคนอื่นเพื่อรับสิทธิ์หัวหน้าทีม');
+  const options = {session:store.session};
+  const members = rows(store,'members');
+  await rows(store,'workspaces').updateOne({_id:workspaceId,type:'group'},{$inc:{mutationVersion:1}},options);
+  const promoted = await members.updateOne({workspaceId,userId:nextOwner,role:{$in:['member','manager','owner']}},
+    {$set:{role:'owner'}},options);
+  if (!promoted.matchedCount) throw new ApiError(409,'สมาชิกที่เลือกออกจากทีมแล้ว กรุณาโหลดรายชื่อล่าสุด');
+  const demoted = await members.updateOne({workspaceId,userId:user.id,role:'owner'},{$set:{role:'member'}},options);
+  if (!demoted.matchedCount) throw new ApiError(409,'สถานะหัวหน้าทีมเปลี่ยนแล้ว กรุณาโหลดรายชื่อล่าสุด');
+  return {ok:true};
+}
+
 export async function leaveTeam(store:Store,user:Actor,workspaceId:string) {
   const options = {session:store.session};
   const team = await rows(store,'workspaces').findOne({_id:workspaceId,type:'group'},options);
   const member = await rows(store,'members').findOne({_id:JSON.stringify([workspaceId,user.id])},options);
   if (!team || !member) throw new ApiError(404,'ไม่พบทีม');
-  if (user.demo || member.role === 'owner') throw new ApiError(403,'เฉพาะสมาชิกทีมที่ใช้บัญชีจริงเท่านั้นที่ออกจากทีมได้');
+  if (user.demo) throw new ApiError(403,'กรุณาเข้าสู่ระบบด้วยบัญชีจริง');
+  if (member.role === 'owner') throw new ApiError(403,'โอนสิทธิ์หัวหน้าทีมก่อนถอนตัวจากทีม');
   return detachMember(store,workspaceId,user.id,user.id);
 }
 

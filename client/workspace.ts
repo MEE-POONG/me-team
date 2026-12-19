@@ -1023,7 +1023,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     <div><h1 id="task-page-title" tabindex="-1">${esc(selected.name)}</h1></div></div>
     <div class="heading-actions">
       ${selected.advisor ? `<button type="button" class="primary" data-action="advisor-task">${icon('plus', 18)}สร้างงาน</button>` : ''}
-      ${selected.responsible ? '<button type="button" class="secondary danger" data-action="withdraw-project-responsibility">ถอนตัวจากผู้รับผิดชอบ</button>' : ''}
+      ${selected.responsible ? '<button type="button" class="secondary" data-action="withdraw-project-responsibility">ยกเลิกการรับผิดชอบโปรเจกต์</button>' : ''}
     </div></header>
     <div data-shared-list>${sharedTasks()}</div>`;
     const projects = (state.sharedProjects ?? []).map(p => `<a class="utility-row shared-project-row" href="${workspaceRoutePath('shared', p.id)}" data-shared-project="${esc(p.id)}">

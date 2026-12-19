@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { atomic, readSnapshot, rows, type Store } from './mongo.ts';
-import { currentUser, startSession, signOut, authenticate, createAccount, registrationCredentials, checkRegistrationAvailability, invite, joinGroup, removeMember, leaveTeam, editProfile, changePassword } from './accounts.ts';
+import { currentUser, startSession, signOut, authenticate, createAccount, registrationCredentials, checkRegistrationAvailability, invite, joinGroup, removeMember, leaveTeam, transferTeamOwnership, editProfile, changePassword } from './accounts.ts';
 import { editProjectSequence } from './project-sequence.ts';
 import { decideProjectMembership, readProjectDiscovery, requestProjectMembership, saveProjectDiscovery } from './project-discovery.ts';
 import { listOwnFeedback, readFeedbackReceipt, readOwnFeedback, replyToOwnFeedback, setOwnFeedbackRead, submitFeedback } from './feedback.ts';
@@ -250,9 +250,10 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
     await editProject(store, user.id, project[1], body);
     return { ok: true };
   }
-  const group = /^\/api\/workspaces\/([\w-]+)\/(invites|remove-member|leave)$/.exec(path);
+  const group = /^\/api\/workspaces\/([\w-]+)\/(invites|remove-member|leave|transfer-ownership)$/.exec(path);
   if (method === 'POST' && group) {
     if (group[2] === 'leave') return leaveTeam(store, user, group[1]);
+    if (group[2] === 'transfer-ownership') return transferTeamOwnership(store,user,group[1],body);
     return group[2] === 'invites' ? invite(store, user, group[1]) : removeMember(store, user, group[1], body);
   }
   if (method === 'POST' && path === '/api/task-folders') return createTaskFolder(store, user.id, body.name);

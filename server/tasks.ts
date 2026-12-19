@@ -25,7 +25,7 @@ import { attachmentPath, type Attachment } from '../shared/attachments.ts';
 import { canCreateWorkspaceProject } from '../shared/workspace-permissions.ts';
 import { collaborationTaskGrant, hasCollaborationProjectGrant, taskCollaborationPermissions } from './collaboration-access.ts';
 import { checkProjectRoleExpectation, closeCollaborationGrants, queueCollaborationForMember, readProjectCollaborationClosure, withdrawProjectGrants, type CollaborationInvitation } from './collaboration-invitations.ts';
-import { projectOwnerLeaveMessage, projectRoleChangedCode, type ProjectWithdrawalReview } from '../shared/collaboration.ts';
+import { projectRoleChangedCode, type ProjectWithdrawalReview } from '../shared/collaboration.ts';
 import { checkedProjectDetailChanges, checkProjectWorkspace, projectDetails, projectSettingsChanged } from './project-details.ts';
 import { projectDeleteReviewChangedCode, type ProjectDeleteReview } from '../shared/project-details.ts';
 import { checklistChangedCode, checklistDescriptionLimit, checklistTitleLimit, checklistToggleForbiddenCode, unfinishedSubtasksMessage, type ChecklistHistoryChange, type ChecklistItem } from '../shared/task-checklist.ts';
@@ -218,7 +218,7 @@ async function withdrawalScope(s:Store, actorId:string, project:ProjectAssigneeM
   const keepsMembership = Boolean(role && project.memberIds?.includes(actorId));
   const isCreator = keepsMembership && project.creatorId === actorId;
   const creator = isCreator && !project.creatorResponsibilityWithdrawn;
-  if (!creator && role === 'owner') return null;
+  if (!creator && role === 'owner' && !await teamWorkspace(s,project.workspaceId)) return null;
   const responsible = Boolean(role && project.assigneeIds?.includes(actorId));
   const grants = await rows(s,'collaboration_invitations').find<Pick<CollaborationInvitation,'_id'|'audit'>>({
     scopeType:'project',scopeId:project._id,projectId:project._id,workspaceId:project.workspaceId,parentId:null,
@@ -278,8 +278,6 @@ export async function editProjectAssignees(s:Store, actorId:string, projectId:st
   const team = await teamWorkspace(s,project.workspaceId);
   const protectedIds = new Set<string>();
   if (team) {
-    const owners = await rows(s,'members').distinct('userId',{workspaceId:project.workspaceId,role:'owner'},opt(s));
-    for (const id of owners) protectedIds.add(id);
     if (project.creatorId) protectedIds.add(project.creatorId);
   }
   const selected = [...requested.filter(id=>!protectedIds.has(id)),
@@ -417,6 +415,7 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
   const project = await projects.findOne({_id:projectId},opt(s));
   if (!project) throw noAccess();
   const role = await workspaceRole(s,actorId,project.workspaceId,true);
+  const team = await teamWorkspace(s,project.workspaceId);
   const {canManage,canManageManagers} = projectManagementAccess(project,actorId,role);
   const leaving = input.action === 'leave';
   if (!leaving && !canManage) throw new ApiError(403,'คุณไม่มีสิทธิ์จัดการสมาชิกโปรเจกต์นี้');
@@ -427,7 +426,7 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
   if (leaving) {
     if (input.userId !== undefined && input.userId !== actorId) throw new ApiError(403,'ถอนตัวได้เฉพาะบัญชีของตนเอง');
     checkProjectWorkspace(project.workspaceId,input.expectedWorkspaceId);
-    if (role === 'owner') throw new ApiError(403,projectOwnerLeaveMessage);
+    if (!team && role === 'owner') throw new ApiError(403,'เจ้าของพื้นที่จัดการบทบาทจากรายชื่อสมาชิกโปรเจกต์ได้');
     if (!memberIds.includes(actorId)) return {ok:true};
   }
   const previousRole = managerIds.includes(userId) ? 'manager' : project.assigneeIds?.includes(userId) ? 'responsible' : memberIds.includes(userId) ? 'member' : null;
@@ -452,7 +451,9 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
     if (action === 'set-role' || action === 'remove') checkProjectRoleExpectation(input.expectedRole,null);
     throw new ApiError(400,'เลือกผู้ใช้จากสมาชิกในพื้นที่นี้');
   }
-  if (['set-role','remove','remove-manager'].includes(action) && (targetRole === 'owner' || userId === project.creatorId)) {
+  const managesTeamOwnerParticipation = team && targetRole === 'owner' && role === 'owner';
+  if (['set-role','remove','remove-manager'].includes(action) && !managesTeamOwnerParticipation &&
+      (targetRole === 'owner' || userId === project.creatorId)) {
     throw new ApiError(403,'เปลี่ยนบทบาทของเจ้าของทีมหรือผู้สร้างโปรเจกต์ไม่ได้');
   }
   if (action === 'set-role') {
@@ -485,7 +486,7 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
   if (action === 'add' || appoint) {
     const isMember = memberIds.includes(userId);
     if (isMember && (!appoint || managerIds.includes(userId))) return {ok:true};
-    if (await teamWorkspace(s,project.workspaceId)) {
+    if (team) {
       return {ok:true,...await queueCollaborationForMember(s,actorId,'project',projectId,userId,appoint ? 'manager' : 'member')};
     }
     if (!isMember) await requireJoinedProjectSlot(s,userId,{_id:projectId,creatorId:project.creatorId,workspaceId:project.workspaceId});
@@ -502,11 +503,17 @@ export async function editProjectMember(s:Store, actorId:string, projectId:strin
   }
   checkProjectRoleExpectation(input.expectedRole,previousRole);
   const wasManager = managerIds.includes(userId);
-  await closeCollaborationGrants(s,{workspaceId:project.workspaceId,projectId,recipientId:userId},actorId);
+  await closeCollaborationGrants(s,{workspaceId:project.workspaceId,projectId,recipientId:userId,
+    ...(managesTeamOwnerParticipation ? {scopeType:'project' as const,scopeId:projectId} : {})},actorId);
   await rows(s,'project_join_requests').deleteOne({workspaceId:project.workspaceId,projectId,userId},opt(s));
   await projects.updateOne({_id:projectId},{$set:{memberIds:memberIds.filter(id=>id!==userId),
     ...(wasManager ? {managerIds:managerIds.filter(id=>id!==userId)} : {}),
   },$pull:{assigneeIds:userId,teamJoinQuotaExemptUserIds:userId}},opt(s));
+  if (managesTeamOwnerParticipation) {
+    await trackRole(null);
+    if (previousRole) await updateProjectActivity(s,projectId,true);
+    return {ok:true};
+  }
   const tasks = rows(s,'tasks');
   const projectTasks = await tasks.find({workspaceId:project.workspaceId,projectId},{...opt(s),projection:{_id:1}}).toArray();
   const assignments = rows(s,'assignments');

@@ -1,4 +1,4 @@
-import { collaborationStatusChangedCode, participationTagLabels, projectAssistRoleConflictCode, projectAssistRoles, projectGuestRoles, projectOwnerLeaveMessage, projectRoleChangedCode, type CollaborationRole, type PendingProjectInvitation, type ProjectGuest, type ProjectInvitationCandidates, type ProjectPeopleRoster, type ProjectWithdrawalReview } from '../shared/collaboration';
+import { collaborationStatusChangedCode, participationTagLabels, projectAssistRoleConflictCode, projectAssistRoles, projectGuestRoles, projectRoleChangedCode, type CollaborationRole, type PendingProjectInvitation, type ProjectGuest, type ProjectInvitationCandidates, type ProjectPeopleRoster, type ProjectWithdrawalReview } from '../shared/collaboration';
 import { expectedAccountConflictCode } from '../shared/request-account';
 import { collaborationEndpoint, invitationStatus, mountCollaborationForm, roleLabel, type CollaborationQueue } from './collaboration';
 import { confirmAction } from './notice';
@@ -28,7 +28,7 @@ export function confirmProjectWithdrawal(review: ProjectWithdrawalReview) {
   return confirmAction(review.keepsMembership
     ? 'ชื่อของคุณจะถูกนำออกจากผู้รับผิดชอบ คุณยังเป็นสมาชิกโปรเจกต์'
     : 'ชื่อของคุณจะถูกนำออกจากผู้รับผิดชอบ และสิทธิ์ที่ได้รับจากบทบาทนี้จะสิ้นสุด', {
-    title: 'ถอนตัวจากผู้รับผิดชอบ?', confirmLabel: 'ถอนตัว', destructive: true,
+    title: 'ยกเลิกการรับผิดชอบโปรเจกต์?', confirmLabel: 'ยกเลิกการรับผิดชอบ', destructive: true,
   });
 }
 
@@ -43,7 +43,7 @@ export async function saveProjectWithdrawal(path: string, review: string, reques
 }
 
 export const projectWithdrawalMessage = (replayed?: boolean) =>
-  replayed ? 'ระบบบันทึกการถอนตัวครั้งนี้ไว้แล้ว' : 'ถอนตัวจากผู้รับผิดชอบแล้ว';
+  replayed ? 'ระบบบันทึกการเปลี่ยนผู้รับผิดชอบไว้แล้ว' : 'ยกเลิกการรับผิดชอบแล้ว';
 
 function ownerIds(workspace: Workspace, userId: string) {
   return new Set(workspace.ownerIds ?? (workspace.role === 'owner' ? [userId] : []));
@@ -105,7 +105,7 @@ function memberPanel(panel: HTMLElement, project: Project, workspace: Workspace,
     const roles = guest.requiresMembership || guest.assistRevision ? projectAssistRoles : projectGuestRoles;
     return roleControl('guests', guest.id, guest.name, guest.role, guest.canManage ? roles : [], guest.canRemove && !guest.assistRevision, guest.assistRevision, rolePrefix);
   }).join('');
-  const rows = people.filter(person => members.has(person.id) || owners.has(person.id)).map(person => {
+  const rows = people.filter(person => members.has(person.id)).map(person => {
     const owner = owners.has(person.id);
     const creator = person.id === project.creatorId;
     const role = managers.has(person.id) ? 'manager' : project.assigneeIds.includes(person.id) ? 'responsible' : 'member';
@@ -116,13 +116,13 @@ function memberPanel(panel: HTMLElement, project: Project, workspace: Workspace,
     const labels = [label];
     if (accepted.has(person.id) || entries.length) labels.push('ตอบรับแล้ว');
     let control = '';
-    if (person.id === user.id && !user.demo) {
-      control = owner ? '<button class="secondary danger" type="button" data-owner-leave>ถอนตัว</button>'
-        : `<form data-people-mutation="members"><input type="hidden" name="action" value="leave">
+    const managesOwnerParticipation = team && owner && workspace.role === 'owner' && project.canManage;
+    if (!team && person.id === user.id && !user.demo && !owner) {
+      control = `<form data-people-mutation="members"><input type="hidden" name="action" value="leave">
           <input type="hidden" name="expectedRole" value="${role}">
           <input type="hidden" name="expectedWorkspaceId" value="${esc(workspace.id)}">
           <button class="secondary danger" type="submit">ถอนตัว</button></form>`;
-    } else if (!owner && !creator && project.canManage) {
+    } else if (managesOwnerParticipation || !owner && !creator && project.canManage && person.id !== user.id) {
       control = roleControl('members', person.id, person.name, role,
         project.canManageManagers ? memberRoles : [], project.canManageManagers || !managers.has(person.id));
     }
@@ -148,10 +148,10 @@ function memberPanel(panel: HTMLElement, project: Project, workspace: Workspace,
 function responsiblePanel(panel: HTMLElement, project: Project, workspace: Workspace, people: Person[], userId: string) {
   const owners = ownerIds(workspace, userId);
   const active = new Set([...project.assigneeIds, ...(project.guestAssigneeIds ?? [])]);
-  const locked = new Set(owners);
-  if (project.memberIds.includes(project.creatorId)) locked.add(project.creatorId);
+  const locked = new Set<string>();
+  if (!project.creatorResponsibilityWithdrawn && project.memberIds.includes(project.creatorId)) locked.add(project.creatorId);
   const candidates = project.canManageManagers && !project.canInvite
-    ? people.filter(person => !locked.has(person.id) && !active.has(person.id)) : [];
+    ? people.filter(person => !owners.has(person.id) && !locked.has(person.id) && !active.has(person.id)) : [];
   panel.innerHTML = `${candidates.length ? `<form class="project-member-picker" data-people-mutation="assignees">
     <input type="hidden" name="action" value="invite">
     ${personPicker('ค้นหาและเลือกผู้ร่วมรับผิดชอบ')}
@@ -159,13 +159,12 @@ function responsiblePanel(panel: HTMLElement, project: Project, workspace: Works
     <div class="picker-list">${people.filter(person => locked.has(person.id) || active.has(person.id)).map(person => {
     const creator = person.id === project.creatorId;
     const fixed = locked.has(person.id);
-    const label = owners.has(person.id) ? 'เจ้าของทีม · ผู้รับผิดชอบ'
-      : creator ? `ผู้สร้างโปรเจกต์ · ${project.creatorResponsibilityWithdrawn ? 'ถอนตัวแล้ว' : 'ผู้รับผิดชอบ'}` : 'ผู้รับผิดชอบ';
+    const label = creator ? 'ผู้สร้างโปรเจกต์ · ผู้รับผิดชอบ' : 'ผู้รับผิดชอบ';
     const canChange = !fixed && project.canManageManagers && project.memberIds.includes(person.id) && person.id !== userId;
     const role = project.managerIds?.includes(person.id) ? 'manager' : 'responsible';
     return personRow(person, label, canChange ? roleControl('members', person.id, person.name, role, memberRoles, true) : '');
   }).join('') || '<p class="form-help">ยังไม่มีผู้รับผิดชอบ</p>'}</div>
-    ${project.canWithdrawResponsibility ? '<form class="dialog-actions" data-people-mutation="assignees"><input type="hidden" name="action" value="withdraw"><button class="secondary danger" type="submit">ถอนตัวจากผู้รับผิดชอบ</button></form>' : ''}`;
+    ${project.canWithdrawResponsibility ? '<form class="dialog-actions" data-people-mutation="assignees"><input type="hidden" name="action" value="withdraw"><button class="secondary" type="submit">ยกเลิกการรับผิดชอบโปรเจกต์</button></form>' : ''}`;
   if (candidates.length) bindPersonPicker(panel.querySelector('[data-person-picker]'), candidates);
 }
 
@@ -304,7 +303,7 @@ export function openProjectPeople(project: Project, workspace: Workspace, contex
     const people = state.people.filter(person => memberIds.has(person.id) || project.guestAssigneeIds?.includes(person.id));
     if (id === 'members') renderMembers(panel,state);
     if (id === 'responsible') {
-      if (!panel.hasChildNodes()) panel.innerHTML = `${project.canInvite ? '' : '<div data-project-responsible></div>'}<div data-project-invitations></div>`;
+      if (!panel.hasChildNodes()) panel.innerHTML = '<div data-project-responsible></div><div data-project-invitations></div>';
       const responsibility = panel.querySelector<HTMLElement>('[data-project-responsible]');
       if (responsibility) responsiblePanel(responsibility, project, workspace, people, user.id);
       const invitations = panel.querySelector<HTMLElement>('[data-project-invitations]');
@@ -369,7 +368,6 @@ export function openProjectPeople(project: Project, workspace: Workspace, contex
   dialog.querySelector('[data-people-close]').addEventListener('click', close);
   dialog.addEventListener('click', async event => {
     if (!(event.target instanceof Element)) return;
-    if (event.target.closest('[data-owner-leave]')) error.textContent = projectOwnerLeaveMessage;
     const button = event.target.closest<HTMLButtonElement>('[data-cancel-invite]');
     if (!button || dialog.dataset.saving) return;
     const {cancelInvite,inviteStatus,inviteName} = button.dataset;
@@ -460,7 +458,7 @@ export function openProjectPeople(project: Project, workspace: Workspace, contex
           const review = await request<ProjectWithdrawalReview>(endpoint + '?withdrawalReview=1');
           status.textContent = '';
           if (!dialog.open || !await confirmProjectWithdrawal(review) || !dialog.open || !form.isConnected) return;
-          status.textContent = 'กำลังบันทึกการถอนตัว…';
+          status.textContent = 'กำลังบันทึกผู้รับผิดชอบ…';
           result = await saveProjectWithdrawal(endpoint, review.review, request);
         } else {
           if (action === 'leave' || action === 'remove') {
@@ -558,7 +556,8 @@ export function openProjectPeople(project: Project, workspace: Workspace, contex
         return false;
       }
       if (!dialog.dataset.saving) {
-        const responsibilityChanged = Boolean(latest.canWithdrawResponsibility) !== Boolean(project.canWithdrawResponsibility);
+        const responsibilityChanged = ['canWithdrawResponsibility','creatorResponsibilityWithdrawn','assigneeIds','guestAssigneeIds','memberIds']
+          .some(key=>JSON.stringify(latest[key]) !== JSON.stringify(project[key]));
         const peopleChanged = ['memberIds','managerIds','assigneeIds'].some(key=>JSON.stringify(latest[key]) !== JSON.stringify(project[key]));
         project = latest;
         workspace = space;

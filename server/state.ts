@@ -256,8 +256,8 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
       ...(!user.demo && group && publication?.revisionRequest?.status === 'pending' ? {publicationRevisionPending:true} : {}),
       canCreateTask:!group || canWorkInProject(row,user.id,role),
       canCreateAsAdvisor:Boolean(projectGrants.get(row.id)?.advisor),
-      canWithdrawResponsibility:creator ? !row.creatorResponsibilityWithdrawn :
-        role !== 'owner' && (assigneeIds.includes(user.id) || guestAssigneeIds.includes(user.id)),
+      canWithdrawResponsibility:creator && !row.creatorResponsibilityWithdrawn ||
+        (role !== 'owner' || group) && (assigneeIds.includes(user.id) || guestAssigneeIds.includes(user.id)),
       canShare:!user.demo && shareWorkspaces.has(row.workspaceId) && ['owner','manager'].includes(role),
       ...attachGuestAssignees(guestAssigneeIds),
     };

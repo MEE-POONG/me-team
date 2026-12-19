@@ -3493,7 +3493,8 @@ test('project invitation suggestions exclude current roles and visible pending r
   await outsider.call('GET',`${path}?includeIdentity=1`,undefined,404);
   const forCreator = await list(creator);
   assert.ok(forCreator.responsible.includes(memberId));
-  assert.ok(!forCreator.responsible.some(id=>[creatorId,ownerId,outsiderId].includes(id)));
+  assert.ok(forCreator.responsible.includes(ownerId));
+  assert.ok(!forCreator.responsible.some(id=>[creatorId,outsiderId].includes(id)));
   assert.deepEqual(Object.keys(await list(member)),['responsible']);
   assert.equal(forCreator.people,undefined);
 
@@ -4519,7 +4520,7 @@ test('project discovery settings protect project details and allow moderated joi
   assert.equal(await rows(owner.store,'project_audit').countDocuments({projectId,entityId:visitorId,'after.role':'member'}),1);
 });
 
-test('project members can leave their own project while the team owner is protected', async t => {
+test('project members can leave their own project while retaining team membership', async t => {
   const newClient = await fixture(t);
   const owner = newClient(), creator = newClient(), member = newClient(), outsider = newClient();
   const {id:ownerId} = await owner.register('project-leave-owner@example.test');
@@ -4541,7 +4542,7 @@ test('project members can leave their own project while the team owner is protec
   const leave = {action:'leave',expectedWorkspaceId:workspaceId,expectedRole:'member'};
   await outsider.call('PATCH',path,leave,404);
   await member.call('PATCH',path,{...leave,userId:creatorId},403);
-  assert.equal((await owner.call('PATCH',path,leave,403)).error,'โอนสิทธิ์ความเป็นหัวหน้าก่อน');
+  await owner.call('PATCH',path,leave);
   await owner.call('PATCH',path,{action:'set-role',userId:memberId,role:'manager',expectedRole:'member'});
   assert.equal((await member.call('PATCH',path,leave,409)).code,'project_role_changed');
   assert.equal((await member.call('PATCH',path,{...leave,expectedWorkspaceId:projectId,expectedRole:'manager'},409)).code,'project_scope_changed');
@@ -4564,6 +4565,51 @@ test('project members can leave their own project while the team owner is protec
   assert.ok(!after.tasks.some(task=>task.id===taskId));
   assert.deepEqual((await owner.state()).tasks.find(task=>task.id===taskId).assigneeIds,[]);
   assert.ok((await owner.state()).workspaces.find(workspace=>workspace.id===workspaceId).ownerIds.includes(ownerId));
+});
+
+test('team ownership grants access separately from project participation and can be transferred before leaving',async t=>{
+  const client = await fixture(t);
+  const owner = client(), successor = client(), outsider = client();
+  const {id:ownerId} = await owner.register('participation-owner@example.test');
+  const {id:successorId} = await successor.register('participation-successor@example.test');
+  const {id:outsiderId} = await outsider.register('participation-outsider@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมแยกสิทธิ์กับการทำงาน'},201);
+  const team = `workspaces/${workspaceId}`;
+  const {token} = await owner.call('POST',team+'/invites');
+  await successor.call('POST','join',{token});
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'โปรเจกต์จำกัดการเห็น'},201);
+  const project = `projects/${projectId}`;
+  const {id:taskId} = await owner.call('POST','tasks',{workspaceId,projectId,title:'งานที่กำหนดผู้ทำ',assigneeIds:[ownerId]},201);
+  await owner.call('PATCH',project+'/discovery',{discovery:{visible:false,readDetails:false,allowRequests:false},revision:null});
+  const scope = `state?view=summary&projectId=${projectId}`;
+  await successor.call('GET',scope,undefined,404);
+
+  await owner.call('PATCH',project+'/members',{action:'remove',expectedRole:'member',userId:ownerId});
+  const afterProjectRemoval = await owner.call('GET',scope);
+  assert.deepEqual(afterProjectRemoval.projects.find(row=>row.id === projectId).memberIds,[]);
+  assert.deepEqual(afterProjectRemoval.workspaces.find(row=>row.id === workspaceId).ownerIds,[ownerId]);
+  assert.deepEqual(afterProjectRemoval.tasks.find(row=>row.id === taskId).assigneeIds,[ownerId]);
+  await owner.call('GET',`tasks/${taskId}`);
+  await owner.call('GET',project+'/people-roster');
+
+  assert.equal((await owner.call('POST',team+'/leave',{},403)).error,'โอนสิทธิ์หัวหน้าทีมก่อนถอนตัวจากทีม');
+  await successor.call('POST',team+'/transfer-ownership',{userId:ownerId},403);
+  await owner.call('POST',team+'/transfer-ownership',{userId:ownerId},400);
+  await owner.call('POST',team+'/transfer-ownership',{userId:outsiderId},409);
+  assert.deepEqual((await owner.state()).workspaces.find(row=>row.id === workspaceId).ownerIds,[ownerId]);
+  await owner.call('POST',team+'/transfer-ownership',{userId:successorId});
+  const oldTeam = (await owner.state()).workspaces.find(row=>row.id === workspaceId);
+  assert.equal(oldTeam.role,'member');
+  assert.deepEqual(oldTeam.ownerIds,[successorId]);
+  const newLeader = await successor.call('GET',scope);
+  assert.equal(newLeader.projects.find(row=>row.id === projectId).canManage,true);
+  assert.deepEqual(newLeader.projects.find(row=>row.id === projectId).memberIds,[]);
+  assert.ok(newLeader.tasks.some(row=>row.id === taskId));
+
+  await owner.call('POST',team+'/leave',{});
+  assert.ok(!(await owner.state()).workspaces.some(row=>row.id === workspaceId));
+  await owner.call('GET',`tasks/${taskId}`,undefined,404);
+  assert.deepEqual((await successor.call('GET',scope)).tasks.find(row=>row.id === taskId).assigneeIds,[]);
 });
 
 test('project moves into and out of an organization preserve nested work and checklists', async t => {

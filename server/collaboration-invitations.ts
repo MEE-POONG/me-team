@@ -265,7 +265,7 @@ export async function listProjectInvitationCandidates(store:Store,actorId:string
   const result:ProjectInvitationCandidates = {};
   for (const role of roles) {
     result[role] = people.filter(person=>!unavailable.get(role).has(person.userId) &&
-      !(role === 'responsible' && (person.role === 'owner' || person.userId === project.creatorId)) &&
+      !(role === 'responsible' && person.userId === project.creatorId) &&
       (teamLeader(member) || !restoresProjectCreator(scope,role,person.userId)) &&
       !hasDirectProjectRole(project,person.userId,role,person.role)).map(person=>person.userId);
   }
@@ -359,7 +359,7 @@ async function queue(
   if (!await canStartInvitation(store,current,actor.id,role,targetMember,sourceProjectId,true)) throw blocked();
   if (current.scopeType === 'team' && targetMember) return {id:'',status:'accepted'};
   if (current.scopeType === 'project' && role === 'responsible' && targetMember &&
-      (targetRole === 'owner' || target.id === current.project?.creatorId)) return {id:'',status:'accepted'};
+      target.id === current.project?.creatorId) return {id:'',status:'accepted'};
   if (target.requireTeamMember && !targetMember) throw new ApiError(400,'เลือกผู้รับคำเชิญจากสมาชิกในทีม');
   if (current.scopeType === 'project' && (role === 'manager' || role === 'member') && !targetMember) {
     throw new ApiError(400,'เลือกบัญชีจากสมาชิกในทีมสำหรับบทบาทนี้');
