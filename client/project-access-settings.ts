@@ -2,6 +2,7 @@ import { publicationStatusLabel } from '../shared/project-publication';
 import { mountProjectDiscovery } from './project-discovery';
 import { mountProjectDonate } from './project-donate';
 import { mountProjectPublication } from './project-publication';
+import { mountProjectPublicVisibility } from './project-public-visibility';
 import { mountProjectSettingsNavigation, type ProjectSettingsNavigation } from './project-settings';
 import type { Project } from './types';
 import { apiForAccount, icon } from './ui';
@@ -39,13 +40,22 @@ export function openProjectAccessSettings(project:Project,context:Context) {
       ${context.openReadShare ? `<section class="project-access-item project-access-recipient" aria-label="เฉพาะคนที่เลือก">
         ${accessHeading('เฉพาะคนที่เลือก','ให้บัญชี MeTeam ที่ระบุอ่านรายละเอียดงานในโปรเจกต์','user-round')}
         <button type="button" class="secondary" data-open-project-read-share aria-haspopup="dialog">จัดการการแชร์</button></section>` : ''}
-      ${context.canViewPublication ? `<details class="project-access-item" data-access-public${context.notificationId ? ' open' : ''}>
+      ${context.canViewPublication ? `<section class="project-access-item" data-access-public-settings>
+        <div class="project-access-recipient">${accessHeading('หน้าสาธารณะ','เผยแพร่ให้ปรากฏในแท็บเยี่ยมชม ทุกคนเปิดลิงก์ได้โดยไม่ต้องเข้าสู่ระบบ','link')}</div>
+        <div class="project-access-content">
+          <div data-public-controls class="dialog-actions"></div><p class="form-help public-link-status" role="status"></p>
+          <p class="collaboration-error" role="alert"></p>
+        </div></section>` : ''}
+      ${context.canViewPublication && context.notificationId ? `<details class="project-access-item" data-access-public open>
         <summary>${accessHeading('หน้าเผยแพร่ข้อมูลโปรเจกต์','ทุกคนที่มีลิงก์เปิดดูได้หลังอนุมัติ','link')}
           <span class="project-access-badge" data-publication-summary-status>${publicStatus}</span>${chevron}</summary>
         <div class="project-access-content"></div></details>` : ''}
-      ${context.canManageDonate ? `<details class="project-access-item" data-access-donate>
-        <summary>${accessHeading('ตั้งค่า Donate','แสดงปุ่มรับบริจาคบนหน้าสาธารณะที่เผยแพร่แล้ว','heart')}
-          ${chevron}</summary><div class="project-access-content"></div></details>` : ''}
+      ${context.canManageDonate ? `<section class="project-access-item" data-access-donate>
+        <div class="project-access-recipient">${accessHeading('Donate','เปิดได้หลังเผยแพร่สาธารณะ','heart')}
+          <button type="button" class="secondary" data-open-donate aria-expanded="false" aria-controls="project-donate-content" disabled>เปิด Donate</button></div>
+        <div id="project-donate-content" class="project-access-content" data-donate-content hidden>
+          <div data-donate-form></div><p class="form-help" role="status"></p><p class="collaboration-error" role="alert"></p>
+        </div></section>` : ''}
     </div>`;
 
   let closeReadShare:(()=>void) | undefined;
@@ -71,10 +81,13 @@ export function openProjectAccessSettings(project:Project,context:Context) {
 
   const team = dialog.querySelector<HTMLDetailsElement>('[data-access-team]');
   if (team) mountProjectDiscovery(team,project,request,context.refresh);
+  const donate = dialog.querySelector<HTMLElement>('[data-access-donate]');
+  const syncDonate = donate ? mountProjectDonate(donate,`/api/projects/${encodeURIComponent(project.id)}/donate`,request) : ()=>{};
+  const controls = dialog.querySelector<HTMLElement>('[data-access-public-settings]');
+  const reloadPublic = controls && mountProjectPublicVisibility(controls,project,request,context.canManageDonate,syncDonate,context.refresh);
   const publication = dialog.querySelector<HTMLDetailsElement>('[data-access-public]');
-  if (publication) mountProjectPublication(publication,project,request,context);
-  const donate = dialog.querySelector<HTMLDetailsElement>('[data-access-donate]');
-  if (donate) mountProjectDonate(donate,`/api/projects/${encodeURIComponent(project.id)}/donate`,request);
+  if (publication) mountProjectPublication(publication,project,request,{...context,
+    refresh:async ()=>{ await Promise.all([context.refresh(),reloadPublic?.()]); }});
 
   return ()=>{if (dialog.open) dialog.close();};
 }

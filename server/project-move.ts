@@ -104,6 +104,7 @@ export async function moveProject(store:Store, actorId:string, projectId:string,
   await closeCollaborationGrants(store,{workspaceId:sourceId,projectId},actorId);
   await rows(store,'project_join_codes').deleteMany({workspaceId:sourceId,projectId},options);
   await rows(store,'project_join_requests').deleteMany({workspaceId:sourceId,projectId},options);
+  await rows(store,'public_project_follows').updateMany({workspaceId:sourceId,projectId},{$set:{workspaceId:destinationId}},options);
   await assignments.deleteMany(removedAssignment,options);
   await shares.deleteMany(linked,options);
   await codes.deleteMany(linked,options);

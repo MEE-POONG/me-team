@@ -22,6 +22,7 @@ import { openAdvisorTask } from './advisor-task';
 import { openProjectSequence } from './project-sequence';
 import { auditLocationKeys, openProjectAudit, writeAuditLocation } from './project-audit';
 import { openProjectAccessSettings } from './project-access-settings';
+import { createPublicProjectDirectory } from './public-project-directory';
 import { clearPublicationDrafts } from './publication-draft';
 import { clearFeedbackDraft, clearFeedbackReceipt } from './feedback-dialog';
 import { createFeedbackPage, readFeedbackThreadLocation } from './feedback-page';
@@ -138,7 +139,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
   let activeTaskFolder: string | null = null;
   let selectedDueDate = '';
   const sharedPage = 'งานที่แชร์กับฉัน';
-  const pageNames = { overview: 'ภาพรวมงาน', 'team-report': 'รายงานการทำงานของทีม', tasks: 'รายการงาน', mine: 'งานของฉัน', shared: sharedPage, inbox: 'การแจ้งเตือน', feedback: 'ข้อเสนอแนะ', trash: 'ถังขยะ', profile: 'แก้ไขโปรไฟล์', project: 'โปรเจกต์', projects: 'โปรเจกต์ทั้งหมด', guide: 'คู่มือการใช้งาน' };
+  const pageNames = { overview: 'ภาพรวมงาน', 'team-report': 'รายงานการทำงานของทีม', tasks: 'รายการงาน', mine: 'งานของฉัน', shared: sharedPage, 'public-projects':'เยี่ยมชมงานสาธารณะ', inbox: 'การแจ้งเตือน', feedback: 'ข้อเสนอแนะ', trash: 'ถังขยะ', profile: 'แก้ไขโปรไฟล์', project: 'โปรเจกต์', projects: 'โปรเจกต์ทั้งหมด', guide: 'คู่มือการใช้งาน' };
   const subtaskTabs = [
     ['board', 'columns-3', 'บอร์ดงาน'],
     ['calendar', 'calendar-days', 'ปฏิทิน'],
@@ -192,6 +193,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
   type RecentProjectRead = {key:string; projects?:RecentProject[]; request?:AbortController; checkedAt:number; failed?:boolean};
   let recentProjectRead:RecentProjectRead | undefined;
   let teamReportPage:ReturnType<typeof createTeamWorkReportPage> | undefined;
+  let publicDirectory:ReturnType<typeof createPublicProjectDirectory> | undefined;
   let closeImport: ReturnType<typeof openProjectImport> | undefined;
   let collaborationQueue: CollaborationQueue | null = null;
   let collaborationError = false;
@@ -523,7 +525,8 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     return true;
   }
   function navButton(page:WorkspacePage, name:string, glyph:string) {
-    const active = ui.page === page || (page === 'overview' && (ui.page === 'tasks' || ui.page === 'team-report')) || (page === 'mine' && ui.page === 'shared');
+    const active = ui.page === page || (page === 'overview' && (ui.page === 'tasks' || ui.page === 'team-report'))
+      || (page === 'mine' && (ui.page === 'shared' || ui.page === 'public-projects'));
     return `<button type="button" class="nav-link${active ? ' active' : ''}" data-page="${page}"${active ? ' aria-current="page"' : ''}${page === 'mine' ? collaborationBadgeAttributes(name) : ''}>${icon(glyph, 19)}<span>${name}</span>${page === 'mine' ? collaborationBadge() : ''}</button>`;
   }
   const legacyTaskInvites = () => collaborationQueue?.legacy?.tasks ?? state.taskInvites ?? [];
@@ -541,8 +544,8 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
   }
   function workSections() {
     if (state.user.demo) return '';
-    return `<nav class="work-section-nav" data-work-sections aria-label="งานของฉันและงานที่แชร์">
-      ${(['mine','shared'] as const).map(page => `<a href="${workspaceRoutePath(page)}" data-page="${page}"${ui.page === page ? ' aria-current="page"' : ''}${page === 'shared' ? collaborationBadgeAttributes(pageNames[page]) : ''}>${pageNames[page]}${page === 'shared' ? collaborationBadge() : ''}</a>`).join('')}
+    return `<nav class="work-section-nav" data-work-sections aria-label="มุมมองงาน">
+      ${(['mine','shared','public-projects'] as const).map(page => `<a href="${workspaceRoutePath(page)}" data-page="${page}"${ui.page === page ? ' aria-current="page"' : ''}${page === 'shared' ? collaborationBadgeAttributes(pageNames[page]) : ''}>${pageNames[page]}${page === 'shared' ? collaborationBadge() : ''}</a>`).join('')}
       </nav>`;
   }
   function sidebar() {
@@ -1728,6 +1731,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     liveStatePending = false;
     clearFeedbackPage();
     clearTeamReportPage();
+    clearPublicDirectory();
     feedbackNotificationsPending = false;
     ++notificationVersion;
     notifications = {preferences:defaultNotificationPreferences,items:[]};
@@ -1778,6 +1782,10 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
   function clearTeamReportPage() {
     teamReportPage?.dispose();
     teamReportPage = undefined;
+  }
+  function clearPublicDirectory() {
+    publicDirectory?.dispose();
+    publicDirectory = undefined;
   }
   function connectWorkspaceEvents(accountId:string) {
     if (workspaceConnection?.accountId === accountId || typeof EventSource === 'undefined') return;
@@ -1933,6 +1941,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     if (accountContextInvalid) {
       clearFeedbackPage();
       clearTeamReportPage();
+      clearPublicDirectory();
       clearGuideHost();
       stopRecentProjectRead();
       setPageTitle('โหลดบัญชีล่าสุด');
@@ -1950,6 +1959,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     if (!workspace()) {
       clearFeedbackPage();
       clearTeamReportPage();
+      clearPublicDirectory();
       clearGuideHost();
       stopRecentProjectRead();
       setTheme();
@@ -1961,8 +1971,10 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     const showingGuide = !switching && ui.page === 'guide';
     const showingFeedback = !switching && ui.page === 'feedback' && !state.user.demo;
     const showingTeamReport = !switching && ui.page === 'team-report' && teamReportAvailable();
+    const showingPublicDirectory = !switching && ui.page === 'public-projects' && !state.user.demo;
     if (!showingFeedback) clearFeedbackPage();
     if (!showingTeamReport || teamReportPage?.accountId !== state.user.id || teamReportPage?.workspaceId !== workspace().id) clearTeamReportPage();
+    if (!showingPublicDirectory || publicDirectory?.accountId !== state.user.id) clearPublicDirectory();
     if (!showingGuide) clearGuideHost();
     const showRecentProjects = Boolean(currentRecentProjectScope());
     if (!showRecentProjects) stopRecentProjectRead();
@@ -1975,6 +1987,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
       : ui.page === 'projects' ? workspaceProjectsSkeleton(workspaceProjects().length)
       : ui.page === 'team-report' ? teamReportSkeleton()
       : ui.page === 'profile' ? contentSkeleton('กำลังโหลดโปรไฟล์…','form') : contentSkeleton('กำลังโหลดรายการงาน…','detail'))
+      : showingPublicDirectory ? `<div class="heading basic"><div><h1>${pageNames['public-projects']}</h1></div></div>${workSections()}`
       : ui.page === 'profile' || showingGuide || showingFeedback || showingTeamReport ? '' : parent ? taskBoardPage(parent)
       : ui.page === 'overview' ? renderOverview(state.tasks.filter(t=>t.workspaceId === ui.workspaceId), state.people, workspace(), selectedDueDate,
           showRecentProjects ? `<div data-recent-workspace-projects>${recentWorkspaceProjectsMarkup()}</div>` : '',teamReportAvailable())
@@ -1989,6 +2002,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     const guideFocus = guideHost?.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
     const feedbackFocus = feedbackPage?.element.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
     const reportFocus = teamReportPage?.element.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
+    const publicFocus = publicDirectory?.element.contains(document.activeElement) ? document.activeElement as HTMLElement : null;
     const boardCreateFocus = quickCreateFocus();
     const boardScroll = boardScrollPosition();
     const oldProjectList = app.querySelector<HTMLElement>('.project-nav-list');
@@ -2029,6 +2043,13 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
       app.querySelector('#main').append(teamReportPage.element);
       reportFocus?.focus({preventScroll:true});
       void teamReportPage.refresh();
+    }
+    if (showingPublicDirectory) {
+      const firstLoad = !publicDirectory;
+      publicDirectory ??= createPublicProjectDirectory(state.user.id);
+      app.querySelector('#main').append(publicDirectory.element);
+      publicFocus?.focus({preventScroll:true});
+      if (firstLoad) publicDirectory.refresh();
     }
     if (!switching && ui.page === 'profile') {
       profilePage ??= createProfilePage(state.user, async () => {
@@ -2114,7 +2135,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
       }
     }
     if (!ui.workspaceId) ui.workspaceId = preferredWorkspace(next);
-    if (next.user.demo && (ui.page === 'shared' || ui.page === 'profile' || ui.page === 'feedback')) ui.page = 'overview';
+    if (next.user.demo && (ui.page === 'shared' || ui.page === 'profile' || ui.page === 'feedback' || ui.page === 'public-projects')) ui.page = 'overview';
     if (!next.user.demo) connectWorkspaceEvents(next.user.id);
     const hasProject = ui.page === 'shared' ? Boolean(sharedProject())
       : next.projects.some(p => p.id === ui.projectId && p.workspaceId === ui.workspaceId);
@@ -2859,6 +2880,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     refreshOpenTaskComments();
     if (ui.page === 'feedback') void feedbackPage?.refresh();
     if (ui.page === 'team-report') void teamReportPage?.refresh();
+    if (ui.page === 'public-projects') publicDirectory?.refresh();
     if (!changingInvitations.size) void loadCollaborations();
     void checkChanges();
   }
@@ -2954,7 +2976,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     focusedCollaboration = null;
     const route = parseWorkspaceRoute(destination.pathname);
     if (!route) return navigate('overview', null, '', 'replace');
-    if ((route.page === 'shared' || route.page === 'profile' || route.page === 'feedback') && state.user.demo) return navigate('overview', null, '', 'replace');
+    if ((route.page === 'shared' || route.page === 'profile' || route.page === 'feedback' || route.page === 'public-projects') && state.user.demo) return navigate('overview', null, '', 'replace');
     if (!sameCollaboration) void loadCollaborations(true);
     const matched = route.page === 'project' && route.projectId ? state.projects.find(p => p.id === route.projectId) : undefined;
     const nextWorkspace = matched && state.workspaces.some(w => w.id === matched.workspaceId)

@@ -41,9 +41,10 @@ import { googleAuthOptions, handleGoogleAuth } from './google-auth.ts';
 import { googleSetupPath } from '../shared/account.ts';
 import { workspacePath } from '../shared/routes.ts';
 import { readProjectAudit } from './project-audit.ts';
-import { decideProjectPublication, getProjectPublication, previewProjectPublication, readPublicProject, requestProjectPublication } from './project-publication.ts';
+import { decideProjectPublication, getProjectPublication, getProjectPublicVisibility, previewProjectPublication, readPublicProject, requestProjectPublication, setProjectPublicVisibility } from './project-publication.ts';
+import { followPublicProject, readPublicProjectDirectory } from './public-project-directory.ts';
 import { editProjectDonate, getProjectDonate } from './project-donate.ts';
-import { publicProjectPage } from '../shared/project-publication.ts';
+import { publicProjectKeyPattern, publicProjectPage } from '../shared/project-publication.ts';
 import { sendPublicProjectPage } from './public-project-page.ts';
 import { editWorkAccess, getWorkAccess, migrateWorkImages } from './work-access.ts';
 import { brandingImageDefaults, parseBrandingImagePath } from '../shared/branding.ts';
@@ -74,6 +75,7 @@ const collaborationInvitationPath = /^\/api\/collaboration\/invitations\/([\w-]+
 const memberProfilePath = /^\/api\/workspaces\/([\w-]+)\/members\/([\w-]+)\/profile$/;
 const recentProjectsPath = /^\/api\/workspaces\/([\w-]+)\/recent-projects$/;
 const teamWorkReportPath = /^\/api\/workspaces\/([\w-]+)\/work-report$/;
+const publicProjectFollowPath = new RegExp(`^/api/public-projects/(${publicProjectKeyPattern})/follow$`);
 
 function json(res: ServerResponse, status: number, data: unknown) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -185,9 +187,14 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
   if (method === 'GET' && creationQuota) return projectCreationQuota(store,user.id,creationQuota[1]);
   const projectAudit = /^\/api\/projects\/([\w-]+)\/audit$/.exec(path);
   if (projectAudit && method === 'GET' && !user.demo) return readProjectAudit(store,user.id,projectAudit[1],url.searchParams);
-  const publication = /^\/api\/projects\/([\w-]+)\/publication(?:\/(preview))?$/.exec(path);
+  if (path === '/api/public-projects' && method === 'GET') return readPublicProjectDirectory(store,user,url.searchParams);
+  const publicFollow = method === 'PATCH' && publicProjectFollowPath.exec(path);
+  if (publicFollow) return followPublicProject(store,user,publicFollow[1],body.followed);
+  const publication = /^\/api\/projects\/([\w-]+)\/publication(?:\/(preview|visibility))?$/.exec(path);
   if (publication) {
     const [,projectId,action] = publication;
+    if (action === 'visibility' && method === 'GET') return getProjectPublicVisibility(store,user,projectId);
+    if (action === 'visibility' && method === 'PATCH') return setProjectPublicVisibility(store,user,projectId,body);
     if (action === 'preview' && method === 'POST') return previewProjectPublication(store,user,projectId,body);
     if (!action && method === 'GET') return getProjectPublication(store,user,projectId,
       url.searchParams.get('notification') ?? undefined,url.searchParams.get('requestId') ?? undefined);

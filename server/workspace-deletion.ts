@@ -53,7 +53,7 @@ export async function deleteWorkspace(store: Store, user: { id: string; demo?: b
   for (const name of ['assignments', 'comments', 'history', 'task_folder_links', 'reminder_reads', 'task_notifications', 'comment_images', 'attachments', 'attachment_chunks', 'board_move_receipts', 'checklist_add_receipts']) {
     await rows(store, name).deleteMany(inTasks, options);
   }
-  for (const name of ['members', 'invitations', 'task_shares', 'task_invite_codes', 'project_shares', 'collaboration_invitations', 'collaboration_invitation_receipts', 'project_audit', 'project_notifications', 'project_join_requests', 'project_creation_receipts', 'project_import_receipts', 'publication_receipts', 'projects', 'tasks']) {
+  for (const name of ['members', 'invitations', 'task_shares', 'task_invite_codes', 'project_shares', 'collaboration_invitations', 'collaboration_invitation_receipts', 'project_audit', 'project_notifications', 'project_join_requests', 'project_creation_receipts', 'project_import_receipts', 'publication_receipts', 'public_project_follows', 'projects', 'tasks']) {
     await rows(store, name).deleteMany(inWorkspace, options);
   }
   return resourceIds;

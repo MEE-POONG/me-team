@@ -1,83 +1,119 @@
 import type { ProjectDonate } from '../shared/project-donate';
 import { type api, contentSkeleton, esc, setButtonLoading } from './ui';
 
-export function mountProjectDonate(details:HTMLDetailsElement,endpoint:string,request:typeof api) {
-  const dialog = details.closest('dialog');
-  const container = details.querySelector('.project-access-content');
-  container.innerHTML = `<div data-donate-form></div><p class="form-help" role="status" data-donate-status></p>
-    <p class="collaboration-error" role="alert" data-donate-error></p>`;
-  const formHost = container.querySelector<HTMLElement>('[data-donate-form]');
-  const error = container.querySelector('[data-donate-error]');
-  const status = container.querySelector('[data-donate-status]');
+export function mountProjectDonate(section:HTMLElement,endpoint:string,request:typeof api) {
+  const dialog = section.closest('dialog');
+  const toggle = section.querySelector<HTMLButtonElement>('[data-open-donate]');
+  const content = section.querySelector<HTMLElement>('[data-donate-content]');
+  const formHost = content.querySelector<HTMLElement>('[data-donate-form]');
+  const error = content.querySelector<HTMLElement>('[role="alert"]');
+  const status = content.querySelector<HTMLElement>('[role="status"]');
   let settings:ProjectDonate | undefined;
+  let published = false;
   let busy = false;
 
-  function render() {
-    const {enabled,active,destinations,destinationId} = settings;
-    formHost.innerHTML = `${enabled && !active ? '<p class="form-help">ปลายทางที่บันทึกไว้ใช้ไม่ได้ กรุณาตรวจปลายทางแล้วบันทึกใหม่</p>' : ''}
-      ${!destinations.length ? '<p class="form-help">ยังไม่มีปลายทางที่อนุมัติสำหรับโปรเจกต์นี้</p>' : ''}
-      <form><label class="board-move-item"><input type="checkbox" name="enabled"${enabled ? ' checked' : ''}${!destinations.length && !enabled ? ' disabled' : ''}>
-        <span>เปิด Donate</span></label>
-      ${destinations.length ? `<label class="field">ปลายทางที่อนุมัติ<select name="destinationId"><option value="">เลือกปลายทาง</option>${destinations.map(item=>
-        `<option value="${esc(item.id)}"${item.id === destinationId ? ' selected' : ''}>${esc(item.label)}</option>`).join('')}</select></label>
-        <p class="form-help" data-donate-target></p>` : ''}
-      ${destinations.length || enabled ? '<div class="form-footer"><button type="submit" class="primary">บันทึก Donate</button></div>' : ''}</form>`;
-    showTarget();
+  function setPublished(next:boolean) {
+    published = next;
+    toggle.disabled = !published;
+    if (!published) {
+      content.hidden = true;
+      toggle.setAttribute('aria-expanded','false');
+      toggle.textContent = 'เปิด Donate';
+      settings = undefined;
+      formHost.replaceChildren();
+      status.textContent = error.textContent = '';
+    }
   }
 
-  function showTarget() {
-    const select = formHost.querySelector<HTMLSelectElement>('[name="destinationId"]');
-    if (!select) return;
-    const toggle = formHost.querySelector<HTMLInputElement>('[name="enabled"]');
-    select.required = toggle.checked;
-    formHost.querySelector('[data-donate-target]').textContent = settings.destinations.find(item=>item.id === select.value)?.url ?? '';
+  function syncMethod() {
+    const bank = formHost.querySelector<HTMLFieldSetElement>('[data-bank-fields]');
+    const isBank = formHost.querySelector<HTMLSelectElement>('[name="kind"]').value === 'bank';
+    bank.disabled = bank.hidden = !isBank;
+    formHost.querySelector('[data-number-label]').textContent = isBank ? 'เลขบัญชีธนาคาร' : 'หมายเลขพร้อมเพย์';
+    formHost.querySelector('[data-number-help]').textContent = isBank ? '' : 'เบอร์มือถือ 10 หลัก หรือหมายเลขพร้อมเพย์ 13 หลัก';
+  }
+
+  function render() {
+    const {payment,enabled,active} = settings;
+    toggle.textContent = enabled ? 'ตั้งค่า Donate' : 'เปิด Donate';
+    formHost.innerHTML = `<form>
+      <label class="field">ช่องทางรับเงิน<select name="kind">
+        <option value="bank">บัญชีธนาคาร</option><option value="promptpay"${payment?.kind === 'promptpay' ? ' selected' : ''}>พร้อมเพย์</option>
+      </select></label>
+      <fieldset class="board-move-fieldset" data-bank-fields>
+        <label class="field">ชื่อธนาคาร<input name="bankName" maxlength="80" required value="${esc(payment?.kind === 'bank' ? payment.bankName : '')}"></label>
+      </fieldset>
+      <label class="field"><span data-number-label></span>
+        <input name="number" inputmode="numeric" maxlength="32" required autocomplete="off" value="${esc(payment?.number ?? '')}">
+        <small class="form-help" data-number-help></small></label>
+      <label class="field">ชื่อผู้รับเงิน (ไม่บังคับ)<input name="accountName" maxlength="100" autocomplete="off" value="${esc(payment?.accountName ?? '')}"></label>
+      <p class="form-help">ข้อมูลรับเงินจะแสดงให้ผู้เข้าชมหน้าสาธารณะเห็น</p>
+      <div class="form-footer">
+        ${enabled ? '<button type="submit" value="disable" class="secondary" formnovalidate>ปิด Donate</button>' : ''}
+        <button type="submit" value="enable" class="primary">${active ? 'บันทึก Donate' : 'บันทึกและเปิด Donate'}</button>
+      </div></form>`;
+    syncMethod();
   }
 
   async function load() {
-    if (busy) return;
+    if (busy || !published) return;
     busy = true;
     error.textContent = '';
-    formHost.setAttribute('aria-busy','true');
     if (!settings) formHost.innerHTML = contentSkeleton('กำลังโหลดการตั้งค่า Donate…','form');
+    formHost.setAttribute('aria-busy','true');
     try {
-      settings = await request<ProjectDonate>(endpoint);
-      if (dialog.open) render();
+      const next = await request<ProjectDonate>(endpoint);
+      if (!dialog.open || !published) return;
+      setPublished(next.published);
+      if (published) {settings = next; render();}
     } catch (failure) {
-      if (!dialog.open) return;
-      if (!settings || [403,404].includes(failure.status)) {settings = undefined; formHost.innerHTML = '';}
+      if (!dialog.open || !published) return;
       error.textContent = failure.message;
-      if (!formHost.querySelector('[data-donate-retry]')) formHost.insertAdjacentHTML('beforeend','<button type="button" class="secondary" data-donate-retry>ลองโหลดอีกครั้ง</button>');
+      if (!settings) formHost.innerHTML = '<button type="button" class="secondary" data-donate-retry>ลองโหลดอีกครั้ง</button>';
     } finally { busy = false; formHost.removeAttribute('aria-busy'); }
   }
 
-  details.addEventListener('toggle',()=>{if (dialog.open && details.open && !settings) void load();});
-  formHost.addEventListener('change',showTarget);
-  formHost.addEventListener('click',event=>{if ((event.target as Element).closest('[data-donate-retry]')) void load();});
+  toggle.addEventListener('click',()=>{
+    if (!published) return;
+    content.hidden = !content.hidden;
+    toggle.setAttribute('aria-expanded',String(!content.hidden));
+    if (!content.hidden) void load();
+  });
+  formHost.addEventListener('change',event=>{
+    if ((event.target as HTMLSelectElement).name === 'kind') syncMethod();
+  });
+  formHost.addEventListener('click',event=>{
+    if ((event.target as Element).closest('[data-donate-retry]')) void load();
+  });
   formHost.addEventListener('submit',async event=>{
     event.preventDefault();
-    if (busy || !settings) return;
-    const form = event.target as HTMLFormElement;
-    const button = form.querySelector<HTMLButtonElement>('[type="submit"]');
-    const data = new FormData(form);
+    const button = (event as SubmitEvent).submitter as HTMLButtonElement | null;
+    if (!published || !settings || busy || !button) return;
+    const enabled = button.value === 'enable';
+    const fields = new FormData(event.target as HTMLFormElement);
+    const payment = enabled ? Object.fromEntries(fields) : null;
     busy = true;
-    details.dataset.saving = 'true';
+    section.dataset.saving = 'true';
     status.textContent = error.textContent = '';
     setButtonLoading(button,true);
     try {
-      settings = await request<ProjectDonate>(endpoint,'PATCH',{enabled:data.has('enabled'),destinationId:data.get('destinationId') || null,revision:settings.revision});
-      if (!dialog.open) return;
+      const next = await request<ProjectDonate>(endpoint,'PATCH',{enabled,payment,revision:settings.revision});
+      if (!dialog.open || !published) return;
+      settings = next;
       render();
-      status.textContent = settings.enabled ? 'บันทึกการเปิด Donate แล้ว' : 'ปิด Donate แล้ว';
-      if (details.open) formHost.querySelector<HTMLButtonElement>('[type="submit"]')?.focus({preventScroll:true});
+      status.textContent = enabled ? 'เปิด Donate แล้ว' : 'ปิด Donate แล้ว';
+      formHost.querySelector<HTMLElement>('[value="enable"]').focus({preventScroll:true});
     } catch (failure) {
-      if (!dialog.open) return;
+      if (!dialog.open || !published) return;
       error.textContent = failure.message;
-      if (failure.status === 409 && !formHost.querySelector('[data-donate-retry]')) formHost.insertAdjacentHTML('beforeend',
-        '<button type="button" class="secondary" data-donate-retry>ลองโหลดอีกครั้ง</button>');
+      if (failure.status === 409 && !formHost.querySelector('[data-donate-retry]')) {
+        formHost.insertAdjacentHTML('beforeend','<button type="button" class="secondary" data-donate-retry>โหลดข้อมูลล่าสุด</button>');
+      }
     } finally {
       busy = false;
-      delete details.dataset.saving;
+      delete section.dataset.saving;
       setButtonLoading(button,false);
     }
   });
+  return setPublished;
 }

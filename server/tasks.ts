@@ -378,6 +378,7 @@ export async function deleteProject(s:Store, actorId:string, id:string, confirma
   await rows(s,'project_shares').deleteMany({projectId},opt(s));
   await rows(s,'project_join_codes').deleteMany({projectId},opt(s));
   await rows(s,'project_join_requests').deleteMany({projectId},opt(s));
+  await rows(s,'public_project_follows').deleteMany({projectId},opt(s));
   await rows(s,'project_notifications').deleteMany({projectId},opt(s));
   await rows(s,'publication_receipts').deleteMany({projectId},opt(s));
   const tasks = rows(s,'tasks');

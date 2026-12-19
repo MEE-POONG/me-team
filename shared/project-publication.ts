@@ -25,15 +25,39 @@ export type PublicationView = {
   notice?: {kind:'publication-request'; awaitingReview:boolean} | {kind:PublicationResultKind; reason?:string};
 };
 
+export type PublicProjectVisibility = {published:boolean; listed:boolean; revision:string | null; path?:string};
+
+export type PublicProjectDirectory = {
+  projects:{key:string; title:string; summary:string; followed:boolean; canDonate:boolean}[];
+  page:number;
+  hasNext:boolean;
+};
+
+export const publicProjectKeyPattern = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
+
 export function publicProjectPath(key:string) {
   return `/public/projects/${encodeURIComponent(key)}`;
 }
 
-export const publicProjectPage = /^\/public\/projects\/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\/?$/;
+export const publicProjectPage = new RegExp(`^/public/projects/(${publicProjectKeyPattern})/?$`);
 
 const escapes = {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
 export function escapePublicText(value:string) {
   return value.replace(/[&<>"']/g,character=>escapes[character]);
+}
+
+function renderDonate(donate:PublicDonateTarget) {
+  if ('url' in donate) return `<div id="donate" class="public-project-donate"><a href="${escapePublicText(donate.url)}" target="_blank" rel="noopener noreferrer">Donate</a>
+    <span>${escapePublicText(donate.label)} · เปิดแท็บใหม่</span></div>`;
+  return `<details id="donate" class="public-project-donate public-bank-donate"><summary>Donate</summary>
+    <div class="public-donate-details">
+      <p>${donate.kind === 'bank' ? escapePublicText(donate.bankName) : 'พร้อมเพย์'}</p>
+      ${donate.accountName ? `<p>ชื่อผู้รับ ${escapePublicText(donate.accountName)}</p>` : ''}
+      <p>${donate.kind === 'bank' ? 'เลขบัญชี' : 'หมายเลขพร้อมเพย์'} <strong data-donate-number>${escapePublicText(donate.number)}</strong></p>
+      <button type="button" data-copy-donate hidden>คัดลอกเลข</button><span role="status" data-copy-status></span>
+      <p>โอนผ่านแอปธนาคารและตรวจชื่อผู้รับก่อนยืนยัน</p>
+    </div>
+  </details>`;
 }
 
 export function renderPublicProject(project:PublicProject, preview = false) {
@@ -45,7 +69,6 @@ export function renderPublicProject(project:PublicProject, preview = false) {
     ${project.summary ? `<p class="public-project-summary">${escape(project.summary)}</p>` : ''}
     ${project.tasks.length ? `<section class="public-project-tasks"><${listHeading}>รายการงาน</${listHeading}>
       <ul>${project.tasks.map(task=>`<li><strong>${escape(task.title)}</strong>${task.status ? `<span>${escape(statusLabel[task.status] ?? '')}</span>` : ''}</li>`).join('')}</ul></section>` : ''}
-    ${project.donate && !preview ? `<div class="public-project-donate"><a href="${escape(project.donate.url)}" target="_blank" rel="noopener noreferrer">Donate</a>
-      <span>${escape(project.donate.label)} · เปิดแท็บใหม่</span></div>` : ''}
+    ${project.donate && !preview ? renderDonate(project.donate) : ''}
   </div>`;
 }

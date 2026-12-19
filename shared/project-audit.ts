@@ -8,7 +8,7 @@ export const auditSystemActor = 'system';
 export const auditCursorUnavailable = 'AUDIT_CURSOR_UNAVAILABLE';
 
 export const auditActions = ['create', 'update', 'move', 'delete', 'restore', 'sequence', 'checklist', 'role', 'invite', 'decision',
-  'publish-request', 'publish-approve', 'publish-reject', 'publish-revoke',
+  'publish', 'publish-request', 'publish-approve', 'publish-reject', 'publish-revoke',
   'publish-revision-request', 'publish-revision-approve', 'publish-revision-reject'] as const;
 export type AuditAction = typeof auditActions[number];
 

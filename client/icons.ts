@@ -1,5 +1,6 @@
 // Lucide icons. See lucide-LICENSE.txt.
 export const paths = {
+  "star": "<path d='M12 2.8l2.8 5.7 6.3.9-4.6 4.4 1.1 6.3L12 17.1 6.4 20.1l1.1-6.3L3 9.4l6.2-.9z'/>",
   "maximize": "<path d='M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m13-5v3a2 2 0 0 1-2 2h-3'/>",
   "minimize": "<path d='M8 3v3a2 2 0 0 1-2 2H3m13-5v3a2 2 0 0 0 2 2h3M3 16h3a2 2 0 0 1 2 2v3m13-5h-3a2 2 0 0 0-2 2v3'/>",
   "trash-2": "<path d='M3 6h18M9 6V4h6v2M6 6l1 14h10l1-14M10 10v6m4-6v6'/>",

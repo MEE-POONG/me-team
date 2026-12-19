@@ -23,7 +23,7 @@ export function writeAuditLocation(url:URL, filters:AuditFilter|null) {
 const entities = {project:'โปรเจกต์',work:'งานหลัก',card:'การ์ด',subtask:'งานย่อย',membership:'สมาชิก',sharing:'การแชร์',donate:'Donate'};
 const actions = {create:'สร้าง',update:'แก้ไข',move:'ย้าย',delete:'ลบ',restore:'กู้คืน',sequence:'ตั้งลำดับงาน',checklist:'เปลี่ยนเช็กลิสต์',
   role:'เปลี่ยนบทบาท',invite:'ส่งคำเชิญ',decision:'เปลี่ยนสถานะคำเชิญ',
-  'publish-request':'ขอเผยแพร่', 'publish-approve':'อนุมัติเผยแพร่', 'publish-reject':'ปฏิเสธการเผยแพร่', 'publish-revoke':'เพิกถอนการเผยแพร่',
+  publish:'เผยแพร่สาธารณะ', 'publish-request':'ขอเผยแพร่', 'publish-approve':'อนุมัติเผยแพร่', 'publish-reject':'ปฏิเสธการเผยแพร่', 'publish-revoke':'เพิกถอนการเผยแพร่',
   'publish-revision-request':'ส่งฉบับแก้', 'publish-revision-approve':'อนุมัติฉบับแก้', 'publish-revision-reject':'ปฏิเสธฉบับแก้'};
 const fieldLabels = {name:'ชื่อ',title:'ชื่องาน',status:'สถานะ',priority:'ความสำคัญ',blocked:'ติดปัญหา',startDate:'วันที่เริ่ม',dueDate:'กำหนดส่ง',
   projectVisible:'เห็นโปรเจกต์',projectDetailsReadable:'อ่านรายละเอียดโปรเจกต์',projectRequestsAllowed:'ขอเข้าร่วมโปรเจกต์',
@@ -32,7 +32,7 @@ const fieldLabels = {name:'ชื่อ',title:'ชื่องาน',status:'�
   description:'คำอธิบายโปรเจกต์',repositoryUrls:'ลิงก์ GitHub',workspace:'พื้นที่ทำงาน',
   parent:'งานหลัก',column:'คอลัมน์',deleted:'ถูกลบ',affectedCount:'จำนวนที่ได้รับผล',role:'บทบาท',projectResponsibility:'รับผิดชอบโปรเจกต์',executionMode:'รูปแบบการทำงาน',dependencyIds:'งานที่ต้องรอ',
   publicationStatus:'การเผยแพร่',publicationRevisionStatus:'ฉบับแก้',selectedCount:'จำนวนงานในคำขอเผยแพร่',reason:'เหตุผล',
-  donateEnabled:'เปิด Donate',donateDestination:'ปลายทาง Donate',donateDestinationChanged:'ยืนยันปลายทางใหม่',
+  donateEnabled:'เปิด Donate',donateDestination:'ปลายทาง Donate',donateMethod:'วิธีรับบริจาค',donateDestinationChanged:'ยืนยันปลายทางใหม่',
   restricted:'จำกัดสิทธิ์เฉพาะงาน',workMemberIds:'สมาชิกงาน',contributorIds:'ผู้ร่วมงาน'};
 const collaborationStates = {pending_review:'รอทบทวน',pending_approval:'รออนุมัติ',objected:'คัดค้าน',pending_acceptance:'รอตอบรับ',
   accepted:'ตอบรับแล้ว',declined:'ปฏิเสธ',cancelled:'ยกเลิก',revoked:'เพิกถอน',denied:'ไม่อนุมัติ'};

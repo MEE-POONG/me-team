@@ -575,152 +575,63 @@ async (sessionPage, staging) => {
     await settleNotice(page,'บันทึกสถานะคำเชิญแล้ว');
     await row.getByText(pending,{exact:true}).waitFor({state:'hidden'});
   }
-  async function verifyPublicationRecovery(workspaceId, projectId, taskTitle, childTitle) {
-    const project = `${main}/workspace/projects/${projectId}`;
-    const endpoint = `${main}/api/projects/${projectId}/publication`;
-    const dialog = projectSettings;
-    const title = screen => dialog(screen).getByRole('textbox',{name:'ชื่อที่จะแสดง',exact:true});
-    const reason = (screen, name) => dialog(screen).getByRole('textbox',{name,exact:true});
-    const open = async screen => {
-      const settings = await openProjectSettingsSection(screen,'การเข้าถึงและแชร์');
-      const panel = settings.locator('details[data-access-public]');
-      if (await panel.getAttribute('open') === null) await panel.locator(':scope > summary').click();
-    };
-    const reload = async screen => { await screen.reload(); await open(screen); };
-    const heading = (screen, name) => dialog(screen).getByRole('heading',{name,exact:true});
-    const button = (screen, name) => dialog(screen).getByRole('button',{name,exact:true});
-    const preview = async (screen, name) => {
-      await button(screen,'ดูตัวอย่าง').click();
-      await dialog(screen).getByRole('region',{name:'ตัวอย่างหน้าสาธารณะ'}).getByRole('heading',{name,exact:true}).waitFor();
-    };
-    const status = (screen, message) => dialog(screen).getByRole('status').getByText(message,{exact:true}).waitFor();
-    const confirmed = 'ยืนยันคำขอก่อนหน้าแล้ว ตอนนี้กำลังแสดงสถานะล่าสุด';
-    const first = `${subject} public first`;
-    const revised = `${subject} public revision`;
-    const submitLabel = 'ส่งคำขอเผยแพร่';
-    const privateTitle = `${subject} restricted publication task`;
-    const restricted = await page.request.post(`${main}/api/tasks`,{
-      headers:{Origin:main},data:{workspaceId,projectId,title:privateTitle},
-    });
-    assert(restricted.status() === 201,'Could not create a restricted publication fixture');
-    const access = `${main}/api/tasks/${(await restricted.json()).id}/work-access`;
-    const {revision} = await (await page.request.get(access)).json();
-    assert((await page.request.patch(access,{headers:{Origin:main},data:{revision,memberIds:[]}})).ok(),
-      'Could not restrict the publication fixture');
+  async function verifyPublicProjectVisit(projectId, projectName, taskTitle, childTitle) {
+    await page.goto(main + '/workspace/projects/' + projectId);
+    const settings = await openProjectSettingsSection(page,'การเข้าถึงและแชร์');
+    const publicSettings = settings.locator('[data-access-public-settings]');
+    const donateSettings = settings.locator('[data-access-donate]');
+    const donate = donateSettings.getByRole('button',{name:'เปิด Donate',exact:true});
+    const publish = publicSettings.getByRole('button',{name:'เผยแพร่สาธารณะ',exact:true});
+    await publish.waitFor();
+    assert(await donate.isDisabled(),'Donate was available before publishing');
+    await publish.click();
+    const openPublic = publicSettings.getByRole('link',{name:'เปิดหน้าสาธารณะ',exact:true});
+    const url = new URL(await openPublic.getAttribute('href'),main);
+    assert(url.origin === main && url.pathname.startsWith('/public/projects/'),'Expected a public link on the test origin');
+    await publicSettings.getByRole('button',{name:'คัดลอกลิงก์',exact:true}).click();
+
     const anonymous = await browser.newContext();
-    const guest = await anonymous.newPage();
-    guest.setDefaultTimeout(14000);
-    guest.on('pageerror', error=>errors.push(error.message));
-
-    async function interruptThenRetry(screen, method, submit) {
-      const ids = [];
-      let committed = false;
-      const interrupt = async route => {
-        if (route.request().method() !== method) return route.continue();
-        ids.push(route.request().postDataJSON().requestId);
-        // Lose the first request before it reaches MeTeam, and the second response after it commits.
-        if (ids.length === 2) committed = (await route.fetch({maxRedirects:0})).ok();
-        await route.abort('connectionreset');
-      };
-      await screen.route(endpoint,interrupt);
-      try {
-        await submit(false);
-        await dialog(screen).getByRole('alert').getByText(/ยังยืนยันผลไม่ได้/).waitFor();
-        await reload(screen);
-        await status(screen,'ยังยืนยันคำขอก่อนหน้าไม่ได้ ตรวจสถานะล่าสุดก่อนลองอีกครั้ง');
-        assert(ids.length === 1,'Reload repeated a publication mutation');
-        await submit(true);
-        await dialog(screen).getByRole('alert').getByText(/ยังยืนยันผลไม่ได้/).waitFor();
-        assert(committed && ids.length === 2 && /^[a-f0-9]{32}$/.test(ids[0]) && ids[0] === ids[1],
-          'Publication retry did not commit with its original request ID');
-        await reload(screen);
-        await status(screen,confirmed);
-        assert(ids.length === 2,'Confirming the saved publication sent another mutation');
-      } finally { await screen.unroute(endpoint,interrupt); }
-    }
-
     try {
-      await member.goto(project);
-      await open(member);
-      await title(member).fill(first);
-      assert(!await dialog(member).locator('[data-publication-search], input[name="taskId"]').count(),
-        'Publication still asks the member to select tasks');
-      const includeStatus = dialog(member).getByRole('checkbox',{name:'แสดงสถานะของงาน',exact:true});
-      await includeStatus.check();
-      await preview(member,first);
-      const previewRegion = dialog(member).getByRole('region',{name:'ตัวอย่างหน้าสาธารณะ'});
-      await previewRegion.getByText(taskTitle,{exact:true}).waitFor();
-      await previewRegion.getByText(childTitle,{exact:true}).waitFor();
-      await includeStatus.uncheck();
-      assert(await button(member,submitLabel).isDisabled(),'Changing the status option left the request enabled');
-      await status(member,'ร่างเปลี่ยนแล้ว กดดูตัวอย่างอีกครั้งก่อนส่งคำขอ');
-      await includeStatus.check();
-      await reload(member);
-      assert(await title(member).inputValue() === first && await includeStatus.isChecked(),'Reload lost the unpublished draft');
-      await interruptThenRetry(member,'POST',async () => {
-        assert(await button(member,submitLabel).isDisabled(),'A restored draft bypassed preview');
-        await preview(member,first);
-        await button(member,submitLabel).click();
-      });
-      await heading(member,'รออนุมัติเผยแพร่').waitFor();
-      assert((await guest.request.get(endpoint,{maxRedirects:0})).status() === 401,'Anonymous visitor could read the review');
-
-      await page.goto(project);
-      await open(page);
-      const reviewReason = 'เหตุผลในการตัดสิน';
-      const approvedReason = 'ผ่านการตรวจของเจ้าของทีม';
-      await reason(page,reviewReason).fill(approvedReason);
-      await interruptThenRetry(page,'PATCH',async restored => {
-        if (restored) assert(await reason(page,reviewReason).inputValue() === approvedReason,'The pending approval reason was lost');
-        await button(page,'อนุมัติเผยแพร่').click();
-      });
-      const publicLink = () => dialog(page).getByRole('link',{name:'เปิดหน้าสาธารณะ',exact:true}).getAttribute('href');
-      const url = new URL(await publicLink(),main);
-      assert(url.origin === main && url.pathname.startsWith('/public/projects/'),'Expected a public link on the staging origin');
-      assert((await guest.goto(url.href)).status() === 200,'Approved public link did not open');
-      await guest.getByRole('heading',{name:first,exact:true}).waitFor();
+      const guest = await anonymous.newPage();
+      guest.on('pageerror', error=>errors.push(error.message));
+      assert((await guest.goto(url.href)).status() === 200,'Public link required a session');
       await guest.getByText(taskTitle,{exact:true}).waitFor();
       await guest.getByText(childTitle,{exact:true}).waitFor();
-      assert(!await guest.getByText(privateTitle,{exact:true}).count(),'Public page exposed a restricted task');
 
-      await reload(member);
-      await button(member,'แก้ไขหน้าสาธารณะ').click();
-      await title(member).fill(revised);
-      await preview(member,revised);
-      await button(member,'ส่งฉบับแก้ให้อนุมัติ').click();
-      await heading(member,'ฉบับแก้รออนุมัติ').waitFor();
-      await guest.reload();
-      await guest.getByRole('heading',{name:first,exact:true}).waitFor();
-      assert(!await guest.getByRole('heading',{name:revised,exact:true}).count(),'Pending revision appeared on the public link');
+      await donate.click();
+      await donateSettings.getByRole('button',{name:'ช่องทางรับเงิน',exact:true}).click();
+      await settings.getByRole('option',{name:'พร้อมเพย์',exact:true}).click();
+      await donateSettings.getByRole('textbox',{name:/หมายเลขพร้อมเพย์/}).fill('0800000000');
+      await donateSettings.getByRole('button',{name:'บันทึกและเปิด Donate',exact:true}).click();
+      await donateSettings.getByRole('status').getByText('เปิด Donate แล้ว',{exact:true}).waitFor();
 
-      await button(page,'โหลดสถานะล่าสุด').click();
-      await reason(page,'เหตุผลสำหรับฉบับแก้').fill('อนุมัติฉบับแก้ในการทดสอบ');
-      await button(page,'อนุมัติฉบับแก้').click();
-      await heading(page,'ฉบับแก้รออนุมัติ').waitFor({state:'hidden'});
-      assert(new URL(await publicLink(),main).href === url.href,'Approval changed the public link');
-      await guest.reload();
-      await guest.getByRole('heading',{name:revised,exact:true}).waitFor();
+      await member.goto(main + '/workspace/mine');
+      await member.getByRole('link',{name:'เยี่ยมชมงานสาธารณะ',exact:true}).click();
+      const directory = member.getByRole('region',{name:'โปรเจกต์สาธารณะ',exact:true});
+      await directory.getByRole('searchbox').fill(projectName);
+      const result = directory.getByRole('listitem').filter({has:member.getByRole('link',{name:projectName,exact:true})});
+      await result.getByRole('button',{name:'ติดตาม '+projectName,exact:true}).click();
+      const follow = result.getByRole('button',{name:'ติดตาม '+projectName,exact:true});
+      await member.waitForFunction(title=>[...document.querySelectorAll('[data-follow-public]')].some(button=>
+        button.getAttribute('aria-label') === 'ติดตาม '+title && button.getAttribute('aria-pressed') === 'true'),projectName);
+      await directory.getByRole('button',{name:'ที่ติดตาม',exact:true}).click();
+      await follow.waitFor();
+      await result.getByRole('button',{name:'คัดลอกลิงก์',exact:true}).click();
+      const donation = await result.getByRole('link',{name:'Donate',exact:true}).getAttribute('href');
+      await guest.goto('about:blank');
+      await guest.goto(new URL(donation,main).href);
+      await guest.getByText('0800000000',{exact:true}).waitFor();
 
-      await reason(page,reviewReason).fill('จบการทดสอบ');
-      await button(page,'เพิกถอนการเผยแพร่').click();
-      await heading(page,'เพิกถอนแล้ว').waitFor();
-      assert((await guest.reload()).status() === 404,'Revoked link still served a public page');
-      const history = await page.request.get(`${main}/api/projects/${projectId}/audit?entity=sharing`,{maxRedirects:0});
-      assert(history.ok(),'Team owner could not read the sharing audit');
-      const actions = (await history.json()).events.map(event=>event.action).filter(action=>action.startsWith('publish-'));
-      assert(JSON.stringify(actions) === JSON.stringify([
-        'publish-revoke','publish-revision-approve','publish-revision-request','publish-approve','publish-request',
-      ]),'Expected exactly one audit event per publication change');
-      const countNotices = async (screen, kind) => {
-        const inbox = await screen.request.get(`${main}/api/notifications`,{maxRedirects:0});
-        assert(inbox.ok(),'Could not read publication notifications');
-        return (await inbox.json()).items.filter(item=>item.kind === kind && item.projectId === projectId).length;
-      };
-      assert(await countNotices(page,'publication-request') === 2 && await countNotices(member,'publication-approved') === 2,
-        'Expected one notification for each publication request and approval');
-      await button(member,'ปิด').click();
+      await publicSettings.getByRole('button',{name:'ปิดเผยแพร่สาธารณะ',exact:true}).click();
+      await publish.waitFor();
+      assert(await donate.isDisabled(),'Donate remained enabled after closing the public page');
+      assert((await guest.reload()).status() === 404,'Closed public link still served a public page');
+      await member.reload();
+      await directory.getByRole('searchbox').fill(projectName);
+      await directory.getByText('ไม่พบโปรเจกต์ที่ตรงกับคำค้น',{exact:true}).waitFor();
     } finally { await anonymous.close(); }
   }
+
   async function verifySequenceReview(workspaceId, projectId) {
     const projectUrl = `${main}/workspace/projects/${projectId}`;
     const endpoint = `${main}/api/projects/${projectId}/sequence`;
@@ -1311,7 +1222,7 @@ async (sessionPage, staging) => {
     await currentMemberTask.getByRole('button',{name:'ปิดหน้าต่าง',exact:true}).click();
     await verifyAdvisorInvitation(team,projectId,projectName,parentId,otherProjectId);
     await verifyInvitationAfterDisconnect(projectId,projectName);
-    await verifyPublicationRecovery(team,projectId,committed,childTitle);
+    await verifyPublicProjectVisit(projectId,projectName,committed,childTitle);
     const {work,card,visibleWork} = await verifySequenceReview(team,projectId);
     await verifyMovedWorkAudit(team,projectId,work,card,visibleWork.title);
     await verifyProjectWithdrawalRecovery(projectId,projectName);

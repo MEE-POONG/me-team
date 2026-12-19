@@ -7,7 +7,7 @@ export const feedbackCategories = {
 export type FeedbackCategory = keyof typeof feedbackCategories;
 
 export const feedbackPages: Record<WorkspacePage,string> = {
-  overview:'ภาพรวมงาน', 'team-report':'รายงานการทำงานของทีม', tasks:'รายการงาน', mine:'งานของฉัน', shared:'งานที่แชร์กับฉัน',
+  overview:'ภาพรวมงาน', 'team-report':'รายงานการทำงานของทีม', tasks:'รายการงาน', mine:'งานของฉัน', shared:'งานที่แชร์กับฉัน', 'public-projects':'เยี่ยมชมงานสาธารณะ',
   inbox:'การแจ้งเตือน', feedback:'ข้อเสนอแนะ', trash:'ถังขยะ', profile:'แก้ไขโปรไฟล์', project:'โปรเจกต์', projects:'โปรเจกต์ทั้งหมด', guide:'คู่มือการใช้งาน',
 };
 

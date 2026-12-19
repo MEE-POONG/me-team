@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { publicProjectPath, publicationDecisions, publicationRecoveryMs, type PublicationDecision, type PublicationDraft, type PublicationPreview, type PublicationStatus,
-  type PublicationSubmission, type PublicationView, type PublicProject } from '../shared/project-publication.ts';
+  type PublicationSubmission, type PublicationView, type PublicProject, type PublicProjectVisibility } from '../shared/project-publication.ts';
 import { statusOrder, type Status } from '../shared/workflow.ts';
 import type { AuditAction } from '../shared/project-audit.ts';
 import { rows, type Store } from './mongo.ts';
@@ -12,12 +12,13 @@ import { creationRequestHash, readRequestId } from './creation-request.ts';
 import { ApiError, choice, idField, noAccess, stringField } from './task-validation.ts';
 import { canWorkInProject, projectAudience } from './project-permissions.ts';
 import { hasCollaborationProjectGrant } from './collaboration-access.ts';
+import { checkProjectWorkspace } from './project-details.ts';
 
 type PublishedTask = {id:string; title:string; status?:Status};
 type Snapshot = {title:string; summary:string; tasks:PublishedTask[]};
 type Submission = {revision:string; draft:PublicationDraft; snapshot:Snapshot; submittedAt:string; requestedBy?:string; decisionAt?:string; reason?:string};
 type RevisionRequest = Submission & {status:'pending' | 'rejected'};
-type Publication = Submission & {key:string; status:PublicationStatus; revisionRequest?:RevisionRequest};
+type Publication = Submission & {key:string; status:PublicationStatus; directoryListed?:true; revisionRequest?:RevisionRequest};
 type Project = Parameters<typeof projectAudience>[0] & {_id:string; workspaceId:string; name:string;
   publication?:Publication; donation?:StoredProjectDonate};
 type TeamProject = {project:Project; actorId:string; canDecide:boolean; canSubmit:boolean};
@@ -28,7 +29,7 @@ const projectRows = (store:Store) => store.db.collection<Project>('projects');
 async function teamProject(store:Store, actor:Actor, id:string, lock = false):Promise<TeamProject> {
   if (actor.demo) throw noAccess();
   const project = await projectRows(store).findOne({_id:id,demoSeed:{$ne:true}},
-    {...options(store),projection:{name:1,workspaceId:1,creatorId:1,memberIds:1,managerIds:1,assigneeIds:1,publication:1,discovery:1}});
+    {...options(store),projection:{name:1,workspaceId:1,creatorId:1,memberIds:1,managerIds:1,assigneeIds:1,publication:1,discovery:1,donation:1}});
   if (!project) throw noAccess();
   const workspaceId = project.workspaceId;
   const team = await rows(store,'workspaces').findOne({_id:workspaceId,type:'group'},options(store));
@@ -160,6 +161,61 @@ export async function getProjectPublication(store:Store, actor:Actor, id:string,
   return {...result,notice:{kind:context.kind,awaitingReview:pending?.status === 'pending' && pending.revision === context.requestRevision}};
 }
 
+function visibility(publication?:Publication):PublicProjectVisibility {
+  const published = publication?.status === 'published';
+  return {published,listed:published && publication.directoryListed === true,
+    revision:publication?.revision ?? null,...(published ? {path:publicProjectPath(publication.key)} : {})};
+}
+
+export async function getProjectPublicVisibility(store:Store,actor:Actor,id:string) {
+  return visibility((await teamProject(store,actor,id)).project.publication);
+}
+
+function disabledDonation(donation?:StoredProjectDonate) {
+  return donation?.enabled ? {donation:{...donation,enabled:false,revision:randomUUID()}} : {};
+}
+
+export async function setProjectPublicVisibility(store:Store,actor:Actor,id:string,input:Record<string,unknown>) {
+  const {project,canDecide} = await teamProject(store,actor,id,true);
+  if (!canDecide) throw new ApiError(403,'เฉพาะเจ้าของทีมเท่านั้นที่เปิดหรือปิดการเผยแพร่ได้');
+  checkProjectWorkspace(project.workspaceId,input.expectedWorkspaceId);
+  if (typeof input.published !== 'boolean') throw new ApiError(400,'กรุณาระบุสถานะการเผยแพร่');
+  const current = project.publication;
+  const previous = visibility(current);
+  if (input.published === previous.published && (!input.published || previous.listed)) return previous;
+  if (input.revision !== previous.revision) throw new ApiError(409,'สถานะการเผยแพร่เปลี่ยนแล้ว กรุณาโหลดข้อมูลล่าสุด');
+
+  const now = new Date().toISOString();
+  const revision = randomUUID();
+  const listingExisting = input.published && previous.published;
+  const pending = current?.status === 'pending' ? current : current?.revisionRequest?.status === 'pending' ? current.revisionRequest : undefined;
+  let publication:Publication;
+  if (listingExisting) {
+    publication = {...current,directoryListed:true,revision};
+  } else if (input.published) {
+    const lastPublic = current?.status === 'revoked' ? current.draft : undefined;
+    const draft = {title:lastPublic?.title ?? project.name,summary:lastPublic?.summary ?? '',includeStatus:lastPublic?.includeStatus ?? false};
+    const snapshot = await snapshotDraft(store,project,draft);
+    publication = {draft,snapshot,key:randomUUID(),status:'published',directoryListed:true,revision,
+      submittedAt:now,decisionAt:now,requestedBy:actor.id};
+  } else {
+    const {revisionRequest,...active} = current;
+    publication = {...active,status:'revoked',revision,decisionAt:now};
+  }
+  // Restore Donate only through an explicit save after publishing again.
+  await projectRows(store).updateOne({_id:id,workspaceId:project.workspaceId},
+    {$set:{publication,...(listingExisting ? {} : disabledDonation(project.donation))}},options(store));
+  const reason = input.published ? 'เจ้าของทีมเผยแพร่สาธารณะ' : 'เจ้าของทีมปิดการเผยแพร่สาธารณะ';
+  const auditId = await recordProjectAudit(store,{projectId:id,workspaceId:project.workspaceId,actorId:actor.id,entity:'sharing',entityId:id,
+    action:input.published ? 'publish' : 'publish-revoke',title:project.name,
+    before:{publicationStatus:current?.status ?? null},
+    after:{publicationStatus:publication.status,reason,...(input.published ? {selectedCount:publication.snapshot.tasks.length} : {})}});
+  if (pending && !listingExisting) await recordPublicationNotification(store,{projectId:id,workspaceId:project.workspaceId,kind:'publication-cancelled',
+    requestRevision:pending.revision,auditId},await publicationRequester(store,project,pending));
+  await updateProjectActivity(store,id);
+  return visibility(publication);
+}
+
 export async function previewProjectPublication(store:Store, actor:Actor, id:string, input:Record<string,unknown>):Promise<PublicationPreview> {
   const {project,canSubmit} = await teamProject(store,actor,id);
   if (!canSubmit) throw noAccess();
@@ -225,7 +281,7 @@ export async function decideProjectPublication(store:Store, actor:Actor, id:stri
   const publication:Publication = editing && action === 'reject'
     ? {...published,revisionRequest:{...reviewed,...decision,status:'rejected'}}
     : {...published,draft:reviewed.draft,snapshot:reviewed.snapshot,submittedAt:reviewed.submittedAt,...decision,status};
-  await projectRows(store).updateOne({_id:id},{$set:{publication}},options(store));
+  await projectRows(store).updateOne({_id:id},{$set:{publication,...(action === 'revoke' ? disabledDonation(project.donation) : {})}},options(store));
   const auditAction:AuditAction = action === 'approve' ? (editing ? 'publish-revision-approve' : 'publish-approve')
     : action === 'reject' ? (editing ? 'publish-revision-reject' : 'publish-reject') : 'publish-revoke';
   const revisionStatus = editing || Boolean(cancelledRevision);
