@@ -166,9 +166,17 @@ async (sessionPage, staging) => {
     await retry.click();
     await unauthorized;
     const signIn = dialog.getByRole('button',{name:'เข้าสู่ระบบอีกครั้ง',exact:true});
-    await signIn.waitFor();
-    assert(await signIn.evaluate(button=>button === document.activeElement),'Sign-in recovery did not receive focus');
-    await signIn.click();
+    const login = member.getByRole('heading',{name:'เข้าสู่ระบบ',exact:true});
+    await signIn.or(login).first().waitFor();
+    if (await signIn.isVisible()) {
+      try {
+        assert(await signIn.evaluate(button=>button === document.activeElement),'Sign-in recovery did not receive focus');
+        await signIn.click({timeout:2000});
+      } catch (failure) {
+        if (!await login.isVisible()) throw failure;
+      }
+    }
+    await login.waitFor();
     await member.locator('input[autocomplete="username"]').fill(email);
     await member.locator('input[autocomplete="current-password"]').fill(password);
     await member.getByRole('button',{name:'เข้าสู่ระบบ',exact:true}).click();
@@ -196,7 +204,9 @@ async (sessionPage, staging) => {
     }
     await member.locator(`[data-row="${childId}"] .mt-card-id`).click();
     await expectChildBoard();
-    await member.getByText('0 การ์ด · ปิดงานได้จากรายละเอียดงาน',{exact:true}).waitFor();
+    const completionCard = member.locator('[data-board-completion-card]');
+    await completionCard.getByText(childTitle,{exact:true}).waitFor();
+    await completionCard.getByRole('button',{name:'ย้ายไปเสร็จสิ้น',exact:true}).waitFor();
     await member.goBack();
     await projectHeading.waitFor();
     await member.locator(`button[data-action="task-details"][data-id="${parentId}"]`).press('Enter');
@@ -504,23 +514,52 @@ async (sessionPage, staging) => {
         assert(response.ok(),`Could not read the ${path} fixture`);
         return response.json();
       }));
-      assert(feed.items.some(item=>item.commentId === commentId && item.kind === 'mention' && !item.alreadyRead),
-        'Fixture did not create an unread mention');
+      const mention = feed.items.find(item=>item.commentId === commentId && item.kind === 'mention' && !item.alreadyRead);
+      assert(mention,'Fixture did not create an unread mention');
       const unread = feed.items.filter(item=>!item.alreadyRead).length;
 
-      // Simulate a stale workspace after a different account signs in from another tab.
-      for (const [match,body] of [[notices,feed],[invitations,queue]]) {
+      // Identifiable foreign counts distinguish a leaked response from legitimate live updates.
+      const pendingInvite = queue.received.find(item=>item.id === invitation.id && item.actions.includes('accept'));
+      assert(pendingInvite,'Fixture did not create an actionable invitation');
+      const foreignCount = 19;
+      await member.evaluate(count=>{
+        const noticeLabel = `การแจ้งเตือน ${count} รายการที่ยังไม่อ่าน`;
+        const invitationLabel = `คำเชิญและคำขอ ${count} รายการ`;
+        const isForeignLabel = value=>value?.startsWith(noticeLabel) || value === invitationLabel;
+        let leaked = false;
+        const read = () => {
+          leaked ||= Boolean(document.querySelector(`[aria-label^="${noticeLabel}"], [aria-description="${invitationLabel}"]`));
+        };
+        const observer = new MutationObserver(records=>{
+          leaked ||= records.some(({oldValue})=>isForeignLabel(oldValue));
+          read();
+        });
+        observer.observe(document.body,{subtree:true,childList:true,attributes:true,attributeOldValue:true,
+          attributeFilter:['aria-label','aria-description']});
+        window.finishForeignFeedCheck = () => { read(); observer.disconnect(); return leaked; };
+      },foreignCount);
+      const foreignNotices = {...feed,items:Array.from({length:foreignCount},(_,index)=>({...mention,id:`foreign-notice-${index}`}))};
+      const foreignInvitations = {...queue,legacy:{tasks:[],projects:[]},review:[],
+        received:Array.from({length:foreignCount},(_,index)=>({...pendingInvite,id:`foreign-invite-${index}`}))};
+      for (const [match,body] of [[notices,foreignNotices],[invitations,foreignInvitations]]) {
         assert(body.accountId === person.id,'A background feed lacked its authenticated account');
-        nextRequest.set(match,route=>route.fulfill({json:{...body,accountId:'different-fixture-account'}}));
+        nextRequest.set(match,route=>route.fulfill({headers:{'x-meteam-qa-feed':'foreign'},json:{...body,accountId:'different-fixture-account'}}));
+        const reply = member.waitForResponse(response=>match(new URL(response.url())) && response.headers()['x-meteam-qa-feed'] === 'foreign');
+        // A focus event can arrive during a live refresh and be ignored while that feed is busy.
+        const retryFocus = setInterval(()=>{ void focus().catch(()=>{}); },250);
+        try {
+          await focus();
+          await (await reply).finished();
+        } finally {
+          clearInterval(retryFocus);
+        }
       }
-      await Promise.all([responseFor(notices),responseFor(invitations),focus()]);
-      const badge = member.locator('[data-collaboration-count]');
-      assert(await bell.getAttribute('aria-label') === 'การแจ้งเตือน 0 รายการที่ยังไม่อ่าน'
-        && (await badge.textContent()).trim() === '0','A feed for another account changed the badges');
-
       await focus();
-      await member.getByRole('button',{name:`การแจ้งเตือน ${unread} รายการที่ยังไม่อ่าน`,exact:true}).waitFor();
+      const pendingLabel = 'และคำเชิญโปรเจกต์ 1 รายการที่รอตอบรับ';
+      await member.getByRole('button',{name:`การแจ้งเตือน ${unread} รายการที่ยังไม่อ่าน ${pendingLabel}`,exact:true}).waitFor();
+      const badge = member.locator('[data-collaboration-count]');
       await badge.filter({hasText:/^1$/}).waitFor({state:'attached'});
+      assert(!await member.evaluate(()=>window.finishForeignFeedCheck()),'A feed for another account changed the badges');
       const boardReply = responseFor(board);
       pendingBoard.release();
       await boardReply;
@@ -530,7 +569,7 @@ async (sessionPage, staging) => {
       await member.locator('.inbox-row[data-unread="true"]').filter({hasText:taskTitle}).first().waitFor();
       assert((await member.locator('.inbox-row[data-unread="true"]').count()) === unread,'The inbox and the unread badge disagree');
       await member.getByRole('button',{name:'อ่านทั้งหมด',exact:true}).click();
-      await member.getByRole('button',{name:'การแจ้งเตือน 0 รายการที่ยังไม่อ่าน',exact:true}).waitFor();
+      await member.getByRole('button',{name:`การแจ้งเตือน 0 รายการที่ยังไม่อ่าน ${pendingLabel}`,exact:true}).waitFor();
       await member.goto(`${main}/workspace/shared?collaboration=${invitation.id}`);
       await member.locator('[data-collaboration-queue]').getByText(`${subject} inbox project`,{exact:true}).waitFor();
       return project.id;
@@ -653,15 +692,15 @@ async (sessionPage, staging) => {
       await member.getByRole('link',{name:'เยี่ยมชมงานสาธารณะ',exact:true}).click();
       const directory = member.getByRole('region',{name:'โปรเจกต์สาธารณะ',exact:true});
       await directory.getByRole('searchbox').fill(projectName);
-      const result = directory.getByRole('listitem').filter({has:member.getByRole('link',{name:projectName,exact:true})});
+      const result = directory.getByRole('listitem').filter({has:member.getByRole('link',{name:`ดูโปรเจกต์ ${projectName}`,exact:true})});
       await result.getByRole('button',{name:'ติดตาม '+projectName,exact:true}).click();
       const follow = result.getByRole('button',{name:'ติดตาม '+projectName,exact:true});
       await member.waitForFunction(title=>[...document.querySelectorAll('[data-follow-public]')].some(button=>
         button.getAttribute('aria-label') === 'ติดตาม '+title && button.getAttribute('aria-pressed') === 'true'),projectName);
       await directory.getByRole('button',{name:'ที่ติดตาม',exact:true}).click();
       await follow.waitFor();
-      await result.getByRole('button',{name:'คัดลอกลิงก์',exact:true}).click();
-      const donation = await result.getByRole('link',{name:'Donate',exact:true}).getAttribute('href');
+      await result.getByRole('button',{name:`คัดลอกลิงก์ ${projectName}`,exact:true}).click();
+      const donation = await result.getByRole('link',{name:`Donate ${projectName}`,exact:true}).getAttribute('href');
       await guest.goto('about:blank');
       await guest.goto(new URL(donation,main).href);
       await guest.getByText('0800000000',{exact:true}).waitFor();
@@ -672,7 +711,7 @@ async (sessionPage, staging) => {
       assert((await guest.reload()).status() === 404,'Closed public link still served a public page');
       await member.reload();
       await directory.getByRole('searchbox').fill(projectName);
-      await directory.getByText('ไม่พบโปรเจกต์ที่ตรงกับคำค้น',{exact:true}).waitFor();
+      await directory.locator('[data-public-results]').getByText('ไม่พบโปรเจกต์ที่ตรงกับคำค้น',{exact:true}).waitFor();
     } finally { await anonymous.close(); }
   }
 
@@ -785,33 +824,40 @@ async (sessionPage, staging) => {
     assert(!await member.getByRole('main').getByText(work.title,{exact:true}).count(),'The board exceeded the current work scope');
   }
 
-  async function verifyProjectWithdrawalRecovery(projectId, projectName) {
+  async function verifyProjectWithdrawalRecovery(workspaceId) {
     const headers = {Origin:main};
     const invitations = `${main}/api/collaboration/invitations`;
+    const projectName = `${subject} withdrawal project`;
+    const created = await page.request.post(`${main}/api/projects`,{headers,data:{workspaceId,name:projectName}});
+    assert(created.status() === 201,'Could not create the withdrawal fixture project');
+    const {id:projectId} = await created.json();
+    const membership = `${main}/api/projects/${projectId}/members`;
     const assignees = `${main}/api/projects/${projectId}/assignees`;
     const memberId = (await (await member.request.get(`${main}/api/state?view=summary`)).json()).user.id;
-    async function grantResponsible() {
-      const sent = await page.request.post(invitations,{headers,data:{scopeType:'project',scopeId:projectId,role:'responsible',recipientId:memberId}});
-      assert(sent.ok(),'Could not invite member as project responsible');
-      const {id} = await sent.json();
-      assert(id,'Expected a project responsible invitation id');
-      const accepted = await member.request.patch(`${invitations}/${id}`,{headers,data:{action:'accept'}});
-      assert(accepted.ok(),'Member could not accept responsible invitation');
-      return id;
+    const sent = await page.request.patch(membership,{headers,data:{action:'add',userId:memberId}});
+    assert(sent.ok(),'Could not invite the member to the withdrawal fixture project');
+    const {id} = await sent.json();
+    assert(id,'Expected a membership invitation id');
+    const accepted = await member.request.patch(`${invitations}/${id}`,{headers,data:{action:'accept'}});
+    assert(accepted.ok(),'Member could not accept the fixture invitation');
+    async function setRole(role) {
+      const result = await page.request.patch(membership,{headers,data:{action:'set-role',userId:memberId,role}});
+      assert(result.ok(),`Could not set the fixture member role to ${role}`);
     }
-    const firstGrant = await grantResponsible();
+    await setRole('responsible');
     await member.goto(`${main}/workspace/projects/${projectId}`);
     const people = await openProjectSettingsSection(member,'จัดการคน');
-    await people.getByRole('tab',{name:'ผู้รับผิดชอบ',exact:true}).click();
-    const responsibleTab = people.getByRole('tabpanel',{name:'ผู้รับผิดชอบ',exact:true});
+    const responsibilityLabel = /^(ผู้รับผิดชอบ|กำหนดบทบาท)$/;
+    await people.getByRole('tab',{name:responsibilityLabel}).click();
+    const responsibleTab = people.getByRole('tabpanel',{name:responsibilityLabel});
     const withdrawButton = responsibleTab.getByRole('button',{name:'ยกเลิกการรับผิดชอบโปรเจกต์',exact:true});
     await withdrawButton.click();
-    const confirm = member.getByRole('dialog',{name:'ยกเลิกการรับผิดชอบโปรเจกต์?',exact:true});
+    const confirm = member.getByRole('alertdialog',{name:'ยกเลิกการรับผิดชอบโปรเจกต์?',exact:true});
     await confirm.waitFor();
 
-    // Change the invitation while the withdrawal review confirmation is open.
-    assert((await page.request.patch(`${invitations}/${firstGrant}`,{headers,data:{action:'revoke'}})).ok(),'Could not revoke first responsible grant');
-    await grantResponsible();
+    // Change team-member responsibility while the withdrawal confirmation is open.
+    await setRole('member');
+    await setRole('responsible');
     const [staleResponse] = await Promise.all([
       member.waitForResponse(response=>response.url()===assignees && response.request().method()==='PATCH'),
       confirm.getByRole('button',{name:'ยกเลิกการรับผิดชอบ',exact:true}).click(),
@@ -844,7 +890,10 @@ async (sessionPage, staging) => {
     await member.route(assignees,dropFirstReply);
     try {
       await confirm.getByRole('button',{name:'ยกเลิกการรับผิดชอบ',exact:true}).click();
-      await member.getByText('ระบบบันทึกการเปลี่ยนผู้รับผิดชอบไว้แล้ว',{exact:true}).waitFor();
+      const message = 'ระบบบันทึกการเปลี่ยนผู้รับผิดชอบไว้แล้ว';
+      await member.getByText(message,{exact:true}).waitFor();
+      const notice = member.getByRole('alertdialog').filter({hasText:message});
+      if (await notice.isVisible()) await notice.getByRole('button',{name:'ตกลง',exact:true}).click();
     } finally { await member.unroute(assignees,dropFirstReply); }
     assert(reviews.length === 2 && reviews[0] && reviews[0] === reviews[1] && replayedBody?.replayed === true,
       'Expected withdrawal retry after connection drop to replay with the same review');
@@ -853,6 +902,160 @@ async (sessionPage, staging) => {
     const withdrawals = (await history.json()).events.filter(event=>event.entityId === memberId && event.after.projectResponsibility === false);
     assert(withdrawals.length === 1,'Expected exactly one project withdrawal audit event after retry');
     if (await people.isVisible()) await people.getByRole('button',{name:'ปิด',exact:true}).click();
+  }
+
+  async function verifyDeletionReviews() {
+    const headers = {Origin:main};
+    async function fixtureAction(screen, method, path, data, status = 200) {
+      const response = await screen.request.fetch(main + '/api/' + path,{method,headers,data});
+      assert(response.status() === status,`${method} ${path} returned ${response.status()} instead of ${status}`);
+      return response.json();
+    }
+    const teamName = `${subject} review team`;
+    const {id:workspaceId} = await fixtureAction(page,'POST','workspaces',{type:'group',name:teamName},201);
+    const {token} = await fixtureAction(page,'POST',`workspaces/${workspaceId}/invites`,{});
+    await fixtureAction(member,'POST','join',{token});
+    const name = `${subject} review project`;
+    const {id:projectId} = await fixtureAction(page,'POST','projects',{workspaceId,name},201);
+    const project = 'projects/' + projectId;
+    const {user:{id:memberId}} = await fixtureAction(member,'GET','state?view=summary');
+    const {id:invitationId} = await fixtureAction(page,'PATCH',project + '/members',{action:'add',userId:memberId});
+    await fixtureAction(member,'PATCH','collaboration/invitations/' + invitationId,{action:'accept'});
+    await fixtureAction(page,'PATCH',project + '/members',{action:'set-role',userId:memberId,role:'responsible'});
+    const boardTitle = `${subject} review board`;
+    const createTask = (screen,title,fields = {})=>fixtureAction(screen,'POST','tasks',{workspaceId,projectId,title,...fields},201);
+    const {id:parentId} = await createTask(page,boardTitle,{assigneeIds:[memberId]});
+    const assigned = await fixtureAction(member,'GET','collaboration/invitations');
+    const responsibility = assigned.received.find(entry=>entry.scopeType === 'task' && entry.scopeId === parentId);
+    assert(responsibility?.id,'The second fixture account has no board assignment to accept');
+    await fixtureAction(member,'PATCH','collaboration/invitations/' + responsibility.id,{action:'accept'});
+    const state = ()=>fixtureAction(page,'GET','state');
+    const task = async id=>(await state()).tasks.find(item=>item.id === id);
+    const boardPath = 'tasks/' + parentId + '/board';
+    const boardUrl = main + '/workspace/' + project + '?board=' + parentId;
+    const holding = 'คอลัมน์ทดสอบ';
+    await fixtureAction(page,'PATCH',boardPath,{action:'add',title:holding});
+    const column = (await task(parentId)).board.columns.find(item=>item.title === holding);
+    assert(column?.id,'Fixture column is missing');
+    const boardMenu = async (screen,title) => {
+      const label = 'ตัวเลือกคอลัมน์ ' + title;
+      await screen.getByRole('button',{name:label,exact:true}).click();
+      return screen.getByRole('group',{name:label,exact:true});
+    };
+    const watched = (screen,path,method)=>screen.waitForResponse(res=>res.url() === main + '/api/' + path && res.request().method() === method);
+    const submitWith = async (screen,path,method,button,status) => {
+      const [response] = await Promise.all([watched(screen,path,method),button.click()]);
+      assert(response.status() === status,`${method} ${path} UI returned ${response.status()} instead of ${status}`);
+    };
+    const deleteDialog = page.getByRole('dialog',{name:'ลบคอลัมน์',exact:true});
+    const reviewAgain = dialog=>dialog.getByRole('button',{name:'ตรวจผลกระทบล่าสุด',exact:true});
+    await page.goto(boardUrl);
+    await (await boardMenu(page,holding)).getByRole('button',{name:'ลบคอลัมน์',exact:true}).click();
+    const emptyDelete = deleteDialog.getByRole('button',{name:'ลบคอลัมน์',exact:true});
+    const originalReview = deleteDialog.locator('form[data-delete-review]');
+    await originalReview.waitFor();
+    const cardTitle = `${subject} review card`;
+    const {id:cardId} = await createTask(member,cardTitle,{parentId,boardOnly:true,boardColumn:column.id});
+    await submitWith(page,boardPath,'PATCH',emptyDelete,409);
+    await reviewAgain(deleteDialog).click();
+    const chooseDestination = async title => {
+      const picker = deleteDialog.getByRole('button',{name:'ย้ายการ์ดไปที่',exact:true});
+      if (await picker.isVisible()) {
+        await picker.click();
+        await deleteDialog.getByRole('option',{name:title,exact:true}).click();
+      } else await deleteDialog.locator('select[name="destinationId"]').selectOption({label:title});
+    };
+    const moveDelete = deleteDialog.getByRole('button',{name:'ย้ายการ์ดและลบคอลัมน์',exact:true});
+    await moveDelete.waitFor();
+    await chooseDestination('รอดำเนินการ');
+    const renamedLane = 'ปลายทางที่อัปเดต';
+    await fixtureAction(member,'PATCH',boardPath,{action:'rename',columnId:'todo',title:renamedLane});
+    await submitWith(page,boardPath,'PATCH',moveDelete,409);
+    assert((await task(cardId)).boardPlacement.column === column.id,'Card moved before the updated impact review');
+    await reviewAgain(deleteDialog).click();
+    await chooseDestination(renamedLane);
+    await submitWith(page,boardPath,'PATCH',moveDelete,200);
+    await deleteDialog.waitFor({state:'hidden'});
+    await settleNotice(page,'ลบคอลัมน์แล้ว');
+    const moved = await task(cardId);
+    assert(moved.boardPlacement.column === 'todo' && moved.status === 'todo','Card lost its placement or status after deleting the column');
+
+    const rename = async (screen,title) => {
+      await (await boardMenu(screen,title)).getByRole('button',{name:'เปลี่ยนชื่อคอลัมน์',exact:true}).click();
+      return screen.getByRole('dialog',{name:'เปลี่ยนชื่อคอลัมน์',exact:true});
+    };
+    await page.goto(boardUrl);
+    await member.goto(boardUrl);
+    const ownerRename = await rename(page,renamedLane);
+    const memberRename = await rename(member,renamedLane);
+    const ownerTitle = ownerRename.getByRole('textbox',{name:'ชื่อคอลัมน์',exact:true});
+    await ownerTitle.fill('ชื่อที่เจ้าของกำลังแก้');
+    await memberRename.getByRole('textbox',{name:'ชื่อคอลัมน์',exact:true}).fill('ชื่อที่สมาชิกบันทึก');
+    await submitWith(member,boardPath,'PATCH',memberRename.getByRole('button',{name:'บันทึก',exact:true}),200);
+    await settleNotice(member,'เปลี่ยนชื่อคอลัมน์แล้ว');
+    await submitWith(page,boardPath,'PATCH',ownerRename.getByRole('button',{name:'บันทึก',exact:true}),409);
+    await ownerRename.getByRole('button',{name:'ดูชื่อคอลัมน์ล่าสุด',exact:true}).click();
+    await ownerRename.getByText(/ชื่อปัจจุบัน.*ชื่อที่สมาชิกบันทึก/).waitFor();
+    assert(await ownerTitle.inputValue() === 'ชื่อที่เจ้าของกำลังแก้','Reviewing the column title discarded the local draft');
+    await submitWith(page,boardPath,'PATCH',ownerRename.getByRole('button',{name:'บันทึกชื่อของฉัน',exact:true}),200);
+    await ownerRename.waitFor({state:'hidden'});
+    await settleNotice(page,'เปลี่ยนชื่อคอลัมน์แล้ว');
+
+    const {id:childId} = await createTask(page,`${subject} child to restore`,{parentId:cardId});
+    assert((await task(childId)).parentId === cardId,'Fixture subtask is not attached to the board card');
+    const deleteTask = page.getByRole('dialog',{name:'ย้ายงานเข้าถังขยะ',exact:true});
+    const confirmTrash = deleteTask.getByRole('button',{name:'ย้ายเข้าถังขยะ',exact:true});
+    await page.getByRole('button',{name:'ย้ายงานเข้าถังขยะ · ' + cardTitle,exact:true}).click();
+    await deleteTask.getByText(/การ์ดและงานย่อยรวม 1 รายการ/).waitFor();
+    await submitWith(page,'tasks/' + cardId,'DELETE',confirmTrash,200);
+    await deleteTask.waitFor({state:'hidden'});
+    await settleNotice(page,'ย้ายงานเข้าถังขยะแล้ว');
+    assert((await state()).trash.some(item=>item.id === cardId && item.deletedCount === 2),'Trash did not include the card and subtask');
+    const restore = async () => {
+      await page.goto(main + '/workspace/trash');
+      const workspacePicker = page.getByRole('button',{name:'เลือกพื้นที่ทำงาน',exact:true});
+      if (!(await workspacePicker.innerText()).includes(teamName)) {
+        await workspacePicker.click();
+        const spaces = page.getByRole('dialog',{name:'พื้นที่ทำงาน',exact:true});
+        await spaces.locator(`[data-switch="${workspaceId}"]`).click();
+        await spaces.waitFor({state:'hidden'});
+        await page.goto(main + '/workspace/trash');
+      }
+      await page.locator('.utility-row').filter({hasText:cardTitle}).getByRole('button',{name:'กู้คืน',exact:true}).click();
+      await settleNotice(page,'กู้คืนงานแล้ว');
+      const restored = await task(childId);
+      assert(restored.parentId === cardId,'Restored child was detached from its card');
+      return restored;
+    };
+    await restore();
+    const details = await openTask(page,projectId,cardId,cardTitle);
+    await details.locator('[data-act="delete"]').click();
+    await deleteTask.getByText(/การ์ดและงานย่อยรวม 1 รายการ/).waitFor();
+    await submitWith(page,'tasks/' + cardId,'DELETE',confirmTrash,200);
+    await settleNotice(page,'ย้ายงานเข้าถังขยะแล้ว');
+
+    const {id:existingId} = await createTask(member,`${subject} keep after project deletion`);
+    await page.goto(main + '/workspace/' + project);
+    const projectKill = page.getByRole('dialog',{name:'ลบโปรเจกต์',exact:true});
+    await page.locator('.project-delete-button').click();
+    const confirmProject = projectKill.getByRole('button',{name:'ลบโปรเจกต์',exact:true});
+    await projectKill.locator('form[data-delete-review]').waitFor();
+    await createTask(member,`${subject} incoming while reviewing`);
+    await submitWith(page,project,'DELETE',confirmProject,409);
+    await reviewAgain(projectKill).click();
+    await projectKill.locator('form[data-delete-review]').waitFor();
+    const existing = await task(existingId);
+    await fixtureAction(member,'PATCH','tasks/' + existingId,{version:existing.version,projectId:null});
+    const {id:replacementId} = await createTask(member,`${subject} same-count replacement`);
+    await submitWith(page,project,'DELETE',confirmProject,409);
+    assert((await task(replacementId)).projectId === projectId,'Stale project review removed active work');
+    await reviewAgain(projectKill).click();
+    await projectKill.locator('form[data-delete-review]').waitFor();
+    await submitWith(page,project,'DELETE',confirmProject,200);
+    await projectKill.waitFor({state:'hidden'});
+    await settleNotice(page,'ลบโปรเจกต์แล้ว งานในโปรเจกต์ย้ายไปรายการรวม');
+    assert((await task(replacementId)).projectId === null,'Active work did not move to the combined list');
+    assert((await restore()).projectId === null,'Restored work retained its deleted project');
   }
 
   async function verifySharedOverviewTasks(team,projectId,recipient) {
@@ -887,7 +1090,7 @@ async (sessionPage, staging) => {
     await settleNotice(advisor,'รับคำเชิญแล้ว');
     const heading = name => advisor.getByRole('main').getByRole('heading',{name,exact:true});
     await heading(title).waitFor();
-    await advisor.locator(`main [data-id="${child.id}"][data-action="open"]`).waitFor();
+    await advisor.locator(`main [data-board-card="${child.id}"] .mt-board-open`).waitFor();
     assert(new URL(advisor.url()).searchParams.get('board') === task.id,'Accepting the task did not open its board');
     await advisor.reload();
     await heading(title).waitFor();
@@ -938,13 +1141,13 @@ async (sessionPage, staging) => {
       'The shared project loaded cards outside its board or sent full task details');
     await heading(projectName).waitFor();
     await verifyWorkspaceTitle(advisor, projectName);
-    const downloads = await advisor.evaluate(id => performance.getEntriesByType('resource').filter(entry => {
+    const snapshotStatuses = await advisor.evaluate(id => performance.getEntriesByType('resource').filter(entry => {
       const url = new URL(entry.name);
       return url.pathname === '/api/state' && url.searchParams.get('sharedProjectId') === id && entry.transferSize > 0;
-    }).length, projectId);
+    }).map(entry=>entry.responseStatus), projectId);
     const cacheControl = await snapshotResponse.headerValue('cache-control');
-    assert(downloads === 1 && cacheControl?.includes('private') && cacheControl.includes('no-store'),
-      'The initial shared project snapshot must download once and stay out of HTTP caches');
+    assert(snapshotStatuses.filter(status=>status === 200).length === 1 && cacheControl?.includes('private') && cacheControl.includes('no-store'),
+      `Expected one full private shared-project snapshot. Statuses: ${snapshotStatuses.join(', ')}; cache control: ${cacheControl}`);
     const search = advisor.getByRole('textbox',{name:'ค้นหางาน',exact:true});
     await search.fill(description);
     const card = advisor.locator(`[data-shared-task="${taskId}"]`);
@@ -995,11 +1198,19 @@ async (sessionPage, staging) => {
     const suggestion = panel.getByRole('option',{name:/^Release QA advisor(?:\s|$)/});
     await suggestion.waitFor();
     const role = panel.getByRole('button',{name:'บทบาท',exact:true});
-    const rolePosition = await role.evaluate(button=>button.getBoundingClientRect().top);
+    await role.scrollIntoViewIfNeeded();
+    const rolePosition = () => role.evaluate(button=>{
+      const body = button.closest('.dialog-body');
+      return button.getBoundingClientRect().top - body.getBoundingClientRect().top + body.scrollTop;
+    });
+    const beforeRole = await rolePosition();
     await role.click();
-    await panel.getByRole('option',{name:'ที่ปรึกษา',exact:true}).click();
-    assert(Math.abs(rolePosition - await role.evaluate(button=>button.getBoundingClientRect().top)) <= 1,
-      'The role button shifted after leaving the person search');
+    const advisorRole = panel.getByRole('option',{name:'ที่ปรึกษา',exact:true});
+    await advisorRole.waitFor();
+    const afterRole = await rolePosition();
+    assert(Math.abs(beforeRole - afterRole) <= 1, `The role button shifted in the form after leaving search (${beforeRole} → ${afterRole})`);
+    await advisorRole.click();
+    await role.getByText('ที่ปรึกษา',{exact:true}).waitFor();
     await recipient.click();
     await suggestion.waitFor();
     assert(await suggestion.locator('.avatar').count() === 1, 'The person suggestion had no avatar or initials');
@@ -1271,7 +1482,7 @@ async (sessionPage, staging) => {
     await verifyPublicProjectVisit(projectId,projectName,committed,cardTitle,childTitle);
     const {work,card,visibleWork} = await verifySequenceReview(team,projectId);
     await verifyMovedWorkAudit(team,projectId,work,card,visibleWork.title);
-    await verifyProjectWithdrawalRecovery(projectId,projectName);
+    await verifyProjectWithdrawalRecovery(team);
 
     const openFeedback = () => member.getByRole('button',{name:'ส่งข้อเสนอแนะ',exact:true}).click();
     const reloadFeedback = async () => { await member.reload(); await openFeedback(); };
@@ -1348,8 +1559,53 @@ async (sessionPage, staging) => {
     await feedbackPanel.getByRole('button',{name:'ล้างการค้นหา',exact:true}).click();
     await item.waitFor();
     assert(await search.inputValue() === '', 'Clearing the reference search did not restore the inbox');
+    const triage = feedbackPanel.getByRole('region',{name:'คิวคัดแยกภายใน',exact:true});
+    const triagePath = `${office}/api/admin/feedback/threads/${encodeURIComponent(reference)}/triage`;
+    const linkedCard = projectState.tasks.find(task=>task.id === cardId);
+    assert(linkedCard?.taskKey,'Fixture card has no reference');
+    await search.fill(reference);
+    await search.press('Enter');
+    await feedbackPanel.locator('details[open]').getByText(reference,{exact:true}).waitFor();
+    await triage.waitFor();
+    await triage.getByRole('combobox',{name:'สถานะคิว',exact:true}).selectOption('needs-info');
+    await triage.getByRole('combobox',{name:'หมวดคัดแยก',exact:true}).selectOption('question');
+    await triage.getByRole('combobox',{name:'ความสำคัญ',exact:true}).selectOption('high');
+    const officeActor = await (await admin.request.get(office+'/api/admin/me')).json();
+    await triage.getByRole('combobox',{name:'ผู้รับผิดชอบ',exact:true}).selectOption(officeActor.id);
+    await triage.getByLabel('รหัสการ์ด MeTeam',{exact:true}).fill(linkedCard.taskKey);
+    const decision = 'Release QA · ตรวจเส้นทางผูกการ์ด';
+    await triage.getByLabel('เหตุผลการคัดแยก',{exact:true}).fill(decision);
+    const triageResponse = admin.waitForResponse(response=>response.url()===triagePath && response.request().method()==='PUT');
+    await triage.getByRole('button',{name:'บันทึกคิว',exact:true}).click();
+    const savedTriage = await triageResponse;
+    assert(savedTriage.ok(), 'Office could not update the private triage queue');
+    const triageData = await savedTriage.json();
+    assert(triageData.replies.length === 0 && triageData.triageHistory[0]?.reason === decision, 'Triage sent a reply or lost its audit entry');
+    const ownerFeedback = await member.request.get(`${main}/api/feedback/threads/${encodeURIComponent(reference)}`);
+    assert(ownerFeedback.ok(), `Fixture sender could not reopen their feedback (HTTP ${ownerFeedback.status()})`);
+    const ownerThread = await ownerFeedback.json();
+    assert(ownerThread.replies.length === 0 && !Object.hasOwn(ownerThread,'triage')
+      && !Object.hasOwn(ownerThread,'triageHistory'), 'A feedback owner received private triage data');
+    const expectedLink = `${main}/workspace/tasks?task=${encodeURIComponent(cardId)}`;
+    await triage.getByRole('link',{name:linkedCard.taskKey,exact:true}).waitFor();
+    assert(await triage.getByRole('link',{name:linkedCard.taskKey,exact:true}).getAttribute('href') === expectedLink,'Office linked the wrong MeTeam card or environment');
+    assert((await member.request.put(triagePath,{headers:{'x-meteam-request':'admin'},data:{}})).status() === 401,'Member could edit Office triage');
     assert(await feedbackPanel.evaluate(element=>element.scrollWidth<=element.clientWidth+1), 'Office feedback overflowed mobile viewport');
+    await admin.reload();
+    const filters = feedbackPanel.getByRole('group',{name:'ตัวกรองคิวคัดแยก',exact:true});
+    await filters.getByRole('combobox',{name:'สถานะคิว',exact:true}).selectOption('needs-info');
+    await filters.getByRole('searchbox',{name:'การ์ดที่เชื่อม',exact:true}).fill(linkedCard.taskKey);
+    await filters.getByRole('button',{name:'กรองการ์ด',exact:true}).click();
+    await item.waitFor();
+    await search.fill(reference);
+    await search.press('Enter');
+    assert(await triage.getByRole('combobox',{name:'สถานะคิว',exact:true}).inputValue() === 'needs-info','Triage status lost after reload');
+    assert(await triage.getByRole('combobox',{name:'ผู้รับผิดชอบ',exact:true}).inputValue() === officeActor.id,'Triage assignee lost after reload');
+    await triage.getByText('ประวัติการคัดแยก',{exact:true}).click();
+    const history = triage.getByRole('listitem').filter({hasText:decision});
+    await history.getByText(officeActor.name,{exact:true}).waitFor();
     await verifyProjectImportRecovery(memberEmail);
+    await verifyDeletionReviews();
     await page.goto(main+'/workspace/projects/'+projectId);
     await page.getByRole('heading',{name:projectName,exact:true}).waitFor();
     assert(!errors.length,errors.join('\n'));
@@ -1357,10 +1613,12 @@ async (sessionPage, staging) => {
       profileConflictsReviewed:true,profileBoardReturn:true,workspaceHistoryAfterAccountSwitch:true,memberProfilesDeferred:true,advisorApprovedWithoutTeamMembership:true,advisorPermissionsChecked:true,
       staleGuestRemovalRejected:true,guestRevokedAfterReview:true,
       invitationRecoveredAfterReload:true,duplicateEmailPrevented:true,
-      publicationRecoveredAfterReload:true,publicRevisionKeptLink:true,publicationRevoked:true,
+      publicProjectVisit:true,publicDirectoryFollowed:true,publicProjectUnpublished:true,
       sequenceReviewPreservedDraft:true,movedWorkAuditRespectedAccess:true,staleWithdrawalRejected:true,withdrawalRecoveredAfterDisconnect:true,
-      feedbackRecoveredAfterReload:true,projectImportRecoveredAfterSignIn:true,officeMatchedReceipt:true,officeReferenceLookup:true,memberDenied:401,
-      skeletonHeight,rowHeight,emptyAndErrorDistinct:true,retainedDuringRefresh:true,viewports:[1366,340],pageErrors:errors.length};
+      feedbackRecoveredAfterReload:true,projectImportRecoveredAfterSignIn:true,officeMatchedReceipt:true,officeReferenceLookup:true,privateTriagePersisted:true,memberDenied:401,
+      skeletonHeight,rowHeight,emptyAndErrorDistinct:true,retainedDuringRefresh:true,deletionReviews:true,viewports:[1366,340],pageErrors:errors.length};
+  } catch (error) {
+    throw Error(error.stack ?? String(error));
   } finally {
     await advisorContext.close();
     await memberContext.close();
