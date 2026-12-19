@@ -1,5 +1,5 @@
 import WorkspacePreviewImage from '../workspace-preview-image';
-import { paths } from '../../client/icons';
+import { paths } from '../../shared/icons';
 import { workspacePath, workspaceRoutePath } from '../../shared/routes';
 import { FaqAccordion, ViewExplorer, WorkflowExplorer } from './guide-interactive';
 import styles from './guide.module.css';

@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import Image from 'next/image';
-import { paths } from '../client/icons';
+import { paths } from '../shared/icons';
 import LegacyWorkspaceLink from './legacy-workspace-link';
 import SiteHeader from './site-header';
 import WorkspacePreviewImage from './workspace-preview-image';

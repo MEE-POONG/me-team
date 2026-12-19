@@ -1,7 +1,7 @@
 import { expectedAccountHeader } from '../shared/request-account';
 import { renderWorkspaceInitials } from '../shared/workspace-view-markup';
 export { workspaceProjectColor as projectColor } from '../shared/workspace-view-markup';
-import { paths } from './icons';
+import { paths } from '../shared/icons';
 import type { AppState, Person, Task } from './types';
 
 export { statusLabel } from '../shared/workflow';

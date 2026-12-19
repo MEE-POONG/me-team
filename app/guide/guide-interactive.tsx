@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { paths } from '../../client/icons';
+import { paths } from '../../shared/icons';
 import { billingPlans, creationLimitText, joinedLimitText } from '../../shared/billing-plans';
 import { defaultTesting, statusLabel, workflowNames, workflowSteps, type Workflow } from '../../shared/workflow';
 import styles from './guide.module.css';

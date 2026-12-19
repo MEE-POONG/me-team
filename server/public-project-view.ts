@@ -1,4 +1,4 @@
-import { paths } from '../client/icons.ts';
+import { paths } from '../shared/icons.ts';
 import { escapePublicText as esc, publicProjectCopyPath, publicProjectPath, renderPublicDonate } from '../shared/project-publication.ts';
 import { statusLabel, statusOrder } from '../shared/workflow.ts';
 import { taskBoardColumn, taskBoardColumnIds, taskBoardColumnTitle, taskBoardDisplayOrder } from '../shared/task-board.ts';
