@@ -11,7 +11,7 @@ export const publicationStatusLabel: Record<PublicationStatus,string> = {
   pending:'รออนุมัติเผยแพร่', published:'เผยแพร่แล้ว', rejected:'ไม่อนุมัติ', revoked:'เพิกถอนแล้ว',
 };
 
-export type PublicationDraft = {title:string; summary:string; includeStatus:boolean; taskIds:string[]};
+export type PublicationDraft = {title:string; summary:string; includeStatus:boolean; taskIds?:string[]};
 export type PublicProject = {title:string; summary:string; tasks:{title:string; status?:Status}[]; donate?:PublicDonateTarget};
 export type PublicationPreview = {content:PublicProject; revision:string};
 export type PublicationSubmission = {revision:string; draft?:PublicationDraft; content?:PublicProject; submittedAt:string;

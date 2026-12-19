@@ -27,7 +27,7 @@ export async function copyTeamPlan(store:Store,actorId:string,taskId:string,requ
   const requestId = readRequestId(request,'รหัสคำขอคัดลอกแผนไม่ถูกต้อง');
   if (!requestId) throw new ApiError(400,'กรุณาระบุรหัสคำขอคัดลอกแผน');
   const task = await getTask(store,actorId,taskId);
-  if (task.shared || !task.team || !task.projectId || (!task.teamPlan && !task.projectFolderId)) throw noAccess();
+  if (task.publishedViewOnly || task.shared || !task.team || !task.projectId || (!task.teamPlan && !task.projectFolderId)) throw noAccess();
   if (task.workAccessRootId) throw new ApiError(403,'แผนที่จำกัดสิทธิ์อยู่ในโปรเจกต์ทีมเท่านั้น');
 
   const options = {session:store.session};

@@ -3,7 +3,7 @@ import { mountProjectDiscovery } from './project-discovery';
 import { mountProjectDonate } from './project-donate';
 import { mountProjectPublication } from './project-publication';
 import { mountProjectSettingsNavigation, type ProjectSettingsNavigation } from './project-settings';
-import type { Project, Task } from './types';
+import type { Project } from './types';
 import { apiForAccount, icon } from './ui';
 
 type Context = {
@@ -22,7 +22,7 @@ function accessHeading(label:string, description:string, glyph:string) {
     <span class="project-access-label"><strong>${label}</strong><small>${description}</small></span>`;
 }
 
-export function openProjectAccessSettings(project:Project,tasks:Task[],context:Context) {
+export function openProjectAccessSettings(project:Project,context:Context) {
   const request = apiForAccount(context.accountId);
   const dialog = document.createElement('dialog');
   const pending = project.pendingJoinRequestCount ?? 0;
@@ -72,7 +72,7 @@ export function openProjectAccessSettings(project:Project,tasks:Task[],context:C
   const team = dialog.querySelector<HTMLDetailsElement>('[data-access-team]');
   if (team) mountProjectDiscovery(team,project,request,context.refresh);
   const publication = dialog.querySelector<HTMLDetailsElement>('[data-access-public]');
-  if (publication) mountProjectPublication(publication,project,tasks,request,context);
+  if (publication) mountProjectPublication(publication,project,request,context);
   const donate = dialog.querySelector<HTMLDetailsElement>('[data-access-donate]');
   if (donate) mountProjectDonate(donate,`/api/projects/${encodeURIComponent(project.id)}/donate`,request);
 

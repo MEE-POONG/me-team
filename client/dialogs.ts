@@ -645,7 +645,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
   if (type === 'task-folder-move' && (!task || sharedFolders && (!sharedFolders.length || task.projectId !== folderProject.id
     || task.shared || task.workAccessRootId && !task.canEdit))) return;
   if (type === 'task-project-move' && (!task || task.teamPlan || task.parentId || task.shared || task.canEdit === false || task.canManageStructure === false)) return;
-  if (type === 'task-plan-copy' && (!task?.teamPlan || task.shared || task.workAccessRootId)) return;
+  if (type === 'task-plan-copy' && (!task?.teamPlan || task.shared || task.workAccessRootId || task.publishedViewOnly)) return;
   if (type === 'task-delete' && (!task || !task.canDelete)) return;
   if (type === 'task-folder-manage' && !folder) return;
   const moveBoardCards = type === 'task-board-column-move' && boardParent?.canManageBoardCards;

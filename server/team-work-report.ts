@@ -9,7 +9,7 @@ import { memberProfileProjection, type MemberProfile } from './member-profiles.t
 import { rows, type Store } from './mongo.ts';
 import { ApiError, idField, noAccess } from './task-validation.ts';
 import { collaborationGrantScopes } from './collaboration-access.ts';
-import { canReadProjectWork, projectAudience } from './project-permissions.ts';
+import { canReadProjectWork, canReadPublishedProjectWork, projectAudience } from './project-permissions.ts';
 
 const reportVersion = 5;
 const snapshotLifetime = 14 * 86_400_000;
@@ -216,7 +216,8 @@ export async function readTeamWorkReport(store:Store, accountId:string, workspac
   const visibility = roots ? createHash('sha256').update(JSON.stringify(roots.sort())).digest('hex') : 'owner';
   const scopedProjects = new Set(projects.filter(project=>{
     const grant = collaboration?.projectGrants.get(project._id);
-    return !canReadProjectWork(project,accountId,role,space.type,grant?.workspaceId === workspaceId ? grant : undefined);
+    return !canReadProjectWork(project,accountId,role,space.type,grant?.workspaceId === workspaceId ? grant : undefined)
+      && !canReadPublishedProjectWork(project,role,space.type);
   }).map(project=>project._id));
   const assignedIds = scopedProjects.size ? await rows(store,'assignments').distinct<string>('taskId',{userId:accountId},options) : [];
   const scopedIds = [...new Set([...assignedIds,...(collaboration?.taskGrants.keys() ?? [])])].sort();

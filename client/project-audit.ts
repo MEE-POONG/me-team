@@ -27,10 +27,11 @@ const actions = {create:'สร้าง',update:'แก้ไข',move:'ย้�
   'publish-revision-request':'ส่งฉบับแก้', 'publish-revision-approve':'อนุมัติฉบับแก้', 'publish-revision-reject':'ปฏิเสธฉบับแก้'};
 const fieldLabels = {name:'ชื่อ',title:'ชื่องาน',status:'สถานะ',priority:'ความสำคัญ',blocked:'ติดปัญหา',startDate:'วันที่เริ่ม',dueDate:'กำหนดส่ง',
   projectVisible:'เห็นโปรเจกต์',projectDetailsReadable:'อ่านรายละเอียดโปรเจกต์',projectRequestsAllowed:'ขอเข้าร่วมโปรเจกต์',
+  projectTeamPublished:'เผยแพร่ให้สมาชิกในทีม',
   workflow:'กระบวนการ',requiresTest:'ขั้นทดสอบ',color:'สี',projectId:'โปรเจกต์',assigneeIds:'ผู้รับผิดชอบ',detailsEdited:'แก้ไขรายละเอียด',
   description:'คำอธิบายโปรเจกต์',repositoryUrls:'ลิงก์ GitHub',workspace:'พื้นที่ทำงาน',
   parent:'งานหลัก',column:'คอลัมน์',deleted:'ถูกลบ',affectedCount:'จำนวนที่ได้รับผล',role:'บทบาท',projectResponsibility:'รับผิดชอบโปรเจกต์',executionMode:'รูปแบบการทำงาน',dependencyIds:'งานที่ต้องรอ',
-  publicationStatus:'การเผยแพร่',publicationRevisionStatus:'ฉบับแก้',selectedCount:'จำนวนงานที่เลือก',reason:'เหตุผล',
+  publicationStatus:'การเผยแพร่',publicationRevisionStatus:'ฉบับแก้',selectedCount:'จำนวนงานในคำขอเผยแพร่',reason:'เหตุผล',
   donateEnabled:'เปิด Donate',donateDestination:'ปลายทาง Donate',donateDestinationChanged:'ยืนยันปลายทางใหม่',
   restricted:'จำกัดสิทธิ์เฉพาะงาน',workMemberIds:'สมาชิกงาน',contributorIds:'ผู้ร่วมงาน'};
 const collaborationStates = {pending_review:'รอทบทวน',pending_approval:'รออนุมัติ',objected:'คัดค้าน',pending_acceptance:'รอตอบรับ',

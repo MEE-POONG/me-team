@@ -5,7 +5,7 @@ import { shareWorkspaceTypes, taskShareRoles } from './task-shares.ts';
 import { listAccountTaskInvites } from './task-invitations.ts';
 import { listAccountProjectInvites } from './project-invitations.ts';
 import { projectShareScopes } from './project-share-access.ts';
-import { canReadProjectWork, canWorkInProject, isProjectVisitor, projectAudience, projectManagementAccess } from './project-permissions.ts';
+import { canReadProjectWork, canReadPublishedProjectWork, canWorkInProject, isProjectVisitor, projectAudience, projectManagementAccess } from './project-permissions.ts';
 import { ownProjectJoinRequests, pendingProjectJoinRequests } from './project-discovery.ts';
 import { defaultProjectDiscovery } from '../shared/project-discovery.ts';
 import { protectedWorkspaceId, workspaceOrder } from './workspace-deletion.ts';
@@ -233,13 +233,15 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     const projectGrant = projectGrants.get(row.id);
     const audience = audienceByProject.get(row.id);
     const ownRequest = ownRequests?.get(row.id);
-    const canOpenTasks = canReadProjectWork(row,user.id,role,workspaceTypes.get(row.workspaceId),
+    const canReadWorkDirectly = canReadProjectWork(row,user.id,role,workspaceTypes.get(row.workspaceId),
       projectGrant?.workspaceId === row.workspaceId ? projectGrant : undefined);
+    const teamPublicationOnly = !canReadWorkDirectly && canReadPublishedProjectWork({discovery},role,workspaceTypes.get(row.workspaceId));
+    const canOpenTasks = canReadWorkDirectly || teamPublicationOnly;
     const management = projectManagementAccess(row,user.id,role);
     const creator = row.creatorId === user.id && memberIds.includes(user.id);
     const guestAssigneeIds = collaborationPeople('responsible','project',row.id,row.workspaceId,row.id,null);
     return { ...row, requiresTest:Boolean(row.requiresTest), memberIds, assigneeIds, managerIds:memberIds.filter(id=>managers.has(id)),
-      canOpenTasks,
+      canOpenTasks,...(teamPublicationOnly ? {teamPublicationOnly:true} : {}),
       ...(!user.demo && group && canOpenTasks && row.id === projectId ? {taskFolders:taskFolders ?? []} : {}),
       ...management,
       ...(!user.demo && group && management.canManage ? {canManageDiscovery:true} : {}),
@@ -265,12 +267,18 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   const scopedRows = loaded.flatMap(row=>row.workAccessRootId ? [{workspaceId:row.workspaceId,workAccessRootId:row.workAccessRootId}] : []);
   const policies = await workPolicies(store,scopedRows);
   const hidden = new Map<string,Document>();
+  const publishedViewOnly = new Set<string>();
   const data = loaded.filter(row=>{
     const project = projectsById.get(row.projectId);
-    const canReadTask = project?.canOpenTasks !== false || row.workAccessRootId || taskGrants.has(row.id)
+    const hasTaskAccess = row.workAccessRootId || taskGrants.has(row.id)
       || row.assigneeIds.includes(user.id) || row.contributorIds?.includes(user.id)
       || row.creatorId === user.id && !row.advisorCreated;
-    if (canReadTask && canReadWork(row as {workspaceId:string;workAccessRootId?:string},user.id,roles.get(row.workspaceId),policies)) return true;
+    const publishedReader = project?.teamPublicationOnly && !hasTaskAccess;
+    const canReadTask = hasTaskAccess || (project?.canOpenTasks !== false && !(publishedReader && row.deletedBatch));
+    if (canReadTask && canReadWork(row as {workspaceId:string;workAccessRootId?:string},user.id,roles.get(row.workspaceId),policies)) {
+      if (publishedReader) publishedViewOnly.add(row.id);
+      return true;
+    }
     hidden.set(row.id,row);
     return false;
   });
@@ -398,6 +406,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     const visibleDependencies = dependencyIds?.filter(id=>!hidden.has(id));
     const memberTask = {
       ...item, creatorId, ...permissions, canEditAsAdvisor:!restricted && canEditAsAdvisor, canInvite:!deletedBatch && !user.demo && permissions.canInvite,
+      ...(publishedViewOnly.has(row.id) ? {publishedViewOnly:true} : {}),
       ...(!user.demo && workspaceType === 'group' && project && (teamPlan || projectFolderId) ? {teamPlan:true} : {}),
       ...(visibleDependencies?.length ? {dependencyIds:visibleDependencies} : {}), ...(pending?.length ? {waitingFor:pending} : {}),
       canChangeStatus: !approvalRestricted && (permissions.canManageStructure || canMoveProjectCards),
@@ -460,7 +469,8 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     if (audience === 'member' || !configuredProjects.has(project.id)) return [project];
     const {id,workspaceId,name,canRequestJoin,joinRequestStatus,joinRequestId} = project;
     return [{id,workspaceId,name,color:project.color,canRequestJoin,joinRequestStatus,joinRequestId,
-      canOpenTasks:false,canReadDetails:true,canManage:false,canManageManagers:false,canShare:false,
+      canOpenTasks:project.canOpenTasks,teamPublicationOnly:project.teamPublicationOnly,taskFolders:project.taskFolders,
+      canReadDetails:true,canManage:false,canManageManagers:false,canShare:false,
       canInvite:false,canCreateTask:false,canWithdrawResponsibility:false,memberIds:[],assigneeIds:[],
       description:project.description,descriptionPreview:project.descriptionPreview,
       repositoryUrls:project.repositoryUrls,imageUrl:project.imageUrl}];

@@ -1,7 +1,7 @@
 import { publicationStatusLabel, renderPublicProject, type PublicationDecision, type PublicationDraft,
   type PublicationPreview, type PublicationSubmission, type PublicationView } from '../shared/project-publication';
 import { publicationResultLabel } from '../shared/notifications';
-import type { Project, Task } from './types';
+import type { Project } from './types';
 import { type api, ApiError, contentSkeleton, createRequestId, esc, setButtonLoading } from './ui';
 import { publicationDraftStore, type PendingPublication, type PublicationMutation } from './publication-draft';
 
@@ -17,9 +17,7 @@ const previewChanged = 'ร่างเปลี่ยนแล้ว กดด�
 
 type Context = {accountId:string;refresh:()=>Promise<void>;notificationId?:string};
 
-export function mountProjectPublication(panel:HTMLDetailsElement,project:Project,allTasks:Task[],request:typeof api,context:Context) {
-  const tasks = allTasks.filter(task=>task.projectId === project.id && task.workspaceId === project.workspaceId && !task.shared && !task.workAccessRootId);
-  const parents = new Map(tasks.map(task=>[task.id,task.title]));
+export function mountProjectPublication(panel:HTMLDetailsElement,project:Project,request:typeof api,context:Context) {
   const draftStore = publicationDraftStore(context.accountId,project.workspaceId,project.id);
   const saved = draftStore.read();
   const dialog = panel.closest('dialog');
@@ -45,22 +43,13 @@ export function mountProjectPublication(panel:HTMLDetailsElement,project:Project
   }
 
   function draftForm(draft?:PublicationDraft) {
-    const selected = new Set(draft?.taskIds);
-    const missing = selected.size - tasks.filter(task=>selected.has(task.id)).length;
     return `<form data-publication-form="draft">
       <label class="field">ชื่อที่จะแสดง<input name="title" maxlength="100" required value="${esc(draft?.title ?? project.name)}"></label>
       <label class="field">คำอธิบายสาธารณะ<textarea name="summary" rows="3" maxlength="4000">${esc(draft?.summary)}</textarea></label>
-      ${tasks.length ? `<fieldset class="board-move-fieldset"><legend>งานที่จะเผยแพร่</legend>
-        <label class="field">ค้นหางาน<input type="search" data-publication-search autocomplete="off"></label>
-        <div class="publication-task-list">${tasks.map(task=>{
-          const parent = parents.get(task.parentId);
-          return `<label class="board-move-item" data-publication-task><input type="checkbox" name="taskId" value="${esc(task.id)}"${selected.has(task.id) ? ' checked' : ''}>
-          <span>${esc(task.title)}${parent || task.taskKey ? `<small>${esc([task.taskKey,parent].filter(Boolean).join(' · '))}</small>` : ''}</span></label>`;
-        }).join('')}</div><p class="form-help" data-publication-empty hidden>ไม่พบงานที่ตรงกับคำค้น</p>
+      <fieldset class="board-move-fieldset"><legend>งานที่จะเผยแพร่</legend>
+        <p class="form-help">รวมชื่องานและการ์ดทั้งหมดที่เผยแพร่ได้ในโปรเจกต์นี้</p>
         <label class="board-move-item"><input type="checkbox" name="includeStatus"${draft?.includeStatus ? ' checked' : ''}>
-          <span>แสดงสถานะของงานที่เลือก</span></label></fieldset>` : ''}
-      ${missing ? `<p class="form-help">มีงานที่เลือกไว้ในร่าง ${missing} รายการที่เข้าถึงไม่ได้ กรุณาตรวจรายการก่อนส่ง</p>` : ''}
-      <p class="form-help">หน้าที่เผยแพร่จะแสดงชื่อ คำอธิบาย และงานที่เลือก</p>
+          <span>แสดงสถานะของงาน</span></label></fieldset>
       <section data-publication-preview class="publication-preview" aria-label="ตัวอย่างหน้าสาธารณะ" tabindex="-1" hidden></section>
       <div class="publication-draft-actions">
         <p id="publication-review-status" class="form-help" data-publication-review role="status">${previewRequired}</p>
@@ -96,14 +85,16 @@ export function mountProjectPublication(panel:HTMLDetailsElement,project:Project
   function draftValues(form:HTMLFormElement) {
     const data = new FormData(form);
     return {title:String(data.get('title') ?? ''),summary:String(data.get('summary') ?? ''),
-      includeStatus:data.has('includeStatus'),taskIds:data.getAll('taskId').map(String)};
+      includeStatus:data.has('includeStatus')};
   }
 
   function finishSave(request:PendingPublication, confirmed:boolean) {
     if (!dialog.open || saved.pending?.requestId !== request.requestId) return;
     if (confirmed && request.method === 'POST' && saved.draft) {
-      const {title,summary,includeStatus,taskIds} = request.fields;
-      if (JSON.stringify(saved.draft) === JSON.stringify({title,summary,includeStatus,taskIds})) saved.draft = undefined;
+      const {title,summary,includeStatus} = request.fields;
+      if (saved.draft.title === title && saved.draft.summary === summary && saved.draft.includeStatus === includeStatus) {
+        saved.draft = undefined;
+      }
     }
     saved.pending = undefined;
     draftStore.write(saved);
@@ -212,13 +203,6 @@ export function mountProjectPublication(panel:HTMLDetailsElement,project:Project
 
   host.addEventListener('input', event=>{
     const field = event.target as HTMLInputElement;
-    if (field.hasAttribute('data-publication-search')) {
-      const query = field.value.trim().toLocaleLowerCase('th');
-      const items = [...host.querySelectorAll<HTMLElement>('[data-publication-task]')];
-      for (const item of items) item.hidden = !item.textContent.toLocaleLowerCase('th').includes(query);
-      host.querySelector<HTMLElement>('[data-publication-empty]').hidden = items.some(item=>!item.hidden);
-      return;
-    }
     if (field.form?.dataset.publicationForm !== 'draft') return;
     const reviewed = preview || field.form.querySelector('button[value="preview"][data-button-loading]');
     ++formRevision;

@@ -1,10 +1,10 @@
 export const projectDiscoveryFields = ['visible', 'readDetails', 'allowRequests'] as const;
 
-export type ProjectDiscovery = Record<typeof projectDiscoveryFields[number], boolean>;
+export type ProjectDiscovery = Record<typeof projectDiscoveryFields[number], boolean> & {teamPublished?:boolean};
 
-export const defaultProjectDiscovery: ProjectDiscovery = {visible:true,readDetails:true,allowRequests:false};
+export const defaultProjectDiscovery: Required<ProjectDiscovery> = {visible:true,readDetails:true,allowRequests:false,teamPublished:false};
 
-export function projectDetailsAreVisible(discovery = defaultProjectDiscovery): boolean {
+export function projectDetailsAreVisible(discovery:ProjectDiscovery = defaultProjectDiscovery): boolean {
   // Legacy settings could list a project while keeping its details private.
   return discovery.visible && discovery.readDetails;
 }

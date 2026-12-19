@@ -19,7 +19,7 @@ function taskScope(task: Task) {
 }
 
 function permissions(task: Task) {
-  return { canManage: !task.shared && task.canManageStructure, canVote: !task.shared || task.canEdit };
+  return { canManage: !task.shared && task.canManageStructure, canVote: !task.publishedViewOnly && (!task.shared || task.canEdit) };
 }
 
 async function activeRound(store: Store, task: Task) {

@@ -51,31 +51,37 @@ export async function readProjectDiscovery(store:Store,actor:Actor,projectId:str
   const items:ProjectJoinRequest[] = pending.flatMap(row=>members.has(row.userId) && !projectMembers.has(row.userId)
     ? [{id:row.requestId,name:names.get(row.userId) ?? 'สมาชิกทีม',requestedAt:row.requestedAt}] : []);
   const visible = projectDetailsAreVisible(discovery);
-  return {discovery:{visible,readDetails:visible,allowRequests:visible && discovery.allowRequests},
+  return {discovery:{visible,readDetails:visible,allowRequests:visible && discovery.allowRequests,
+    teamPublished:visible && discovery.teamPublished === true},
     revision:project.discoveryRevision ?? null,requests:items};
 }
 
-function discoveryInput(input:unknown):ProjectDiscovery {
+function discoveryInput(input:unknown,current:ProjectDiscovery):Required<ProjectDiscovery> {
   if (!input || typeof input !== 'object' || !projectDiscoveryFields.every(field=>typeof input[field] === 'boolean')) {
     throw new ApiError(400,'กรุณาระบุสิทธิ์การเข้าถึงให้ครบ');
   }
-  const {visible,readDetails,allowRequests} = input as ProjectDiscovery;
+  const {visible,readDetails,allowRequests,teamPublished} = input as ProjectDiscovery;
+  if (teamPublished !== undefined && typeof teamPublished !== 'boolean') throw new ApiError(400,'สิทธิ์เผยแพร่ให้ทีมไม่ถูกต้อง');
   if (visible !== readDetails) throw new ApiError(400,'สิทธิ์เห็นและอ่านรายละเอียดโปรเจกต์ต้องตั้งค่าพร้อมกัน');
   if (!visible && allowRequests) throw new ApiError(400,'เปิดสิทธิ์เห็นและอ่านรายละเอียดโปรเจกต์ก่อนอนุญาตให้ส่งคำขอ');
-  return {visible,readDetails,allowRequests};
+  if (!visible && teamPublished) throw new ApiError(400,'เปิดสิทธิ์เห็นและอ่านรายละเอียดโปรเจกต์ก่อนเผยแพร่ให้ทีม');
+  return {visible,readDetails,allowRequests,teamPublished:teamPublished ?? (visible && current.teamPublished === true)};
 }
 
 export async function saveProjectDiscovery(store:Store,actor:Actor,projectId:string,input:Record<string,unknown>) {
   const {project,workspaceId,discovery,canManage} = await projectScope(store,actor,projectId,true);
   if (!canManage) throw noAccess();
   checkProjectWorkspace(workspaceId,input.expectedWorkspaceId);
-  const next = discoveryInput(input.discovery);
-  if (projectDiscoveryFields.every(field=>next[field] === discovery[field])) return readProjectDiscovery(store,actor,projectId);
+  const next = discoveryInput(input.discovery,discovery);
+  if (projectDiscoveryFields.every(field=>next[field] === discovery[field]) && next.teamPublished === (discovery.teamPublished === true)) {
+    return readProjectDiscovery(store,actor,projectId);
+  }
   if (input.revision !== (project.discoveryRevision ?? null)) {
     throw new ApiError(409,'สิทธิ์โปรเจกต์เปลี่ยนแล้ว กรุณาโหลดการตั้งค่าล่าสุด',projectDiscoveryChangedCode);
   }
   await rows(store,'projects').updateOne({_id:projectId,workspaceId},{$set:{discovery:next,discoveryRevision:randomUUID()}},options(store));
-  const audit = (value:ProjectDiscovery) => ({projectVisible:value.visible,projectDetailsReadable:value.readDetails,projectRequestsAllowed:value.allowRequests});
+  const audit = (value:ProjectDiscovery) => ({projectVisible:value.visible,projectDetailsReadable:value.readDetails,
+    projectRequestsAllowed:value.allowRequests,projectTeamPublished:value.teamPublished === true});
   await recordProjectAudit(store,{projectId,workspaceId,actorId:actor.id,entity:'project',entityId:projectId,
     action:'update',title:project.name,before:audit(discovery),after:audit(next)});
   return readProjectDiscovery(store,actor,projectId);

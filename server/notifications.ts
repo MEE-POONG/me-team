@@ -10,7 +10,7 @@ import { ApiError } from './task-validation.ts';
 import { collaborationGrantScopes } from './collaboration-access.ts';
 import { visiblePublicationNotifications } from './publication-notifications.ts';
 import { setOwnFeedbackRead, visibleFeedbackNotifications } from './feedback.ts';
-import { canReadProjectWork } from './project-permissions.ts';
+import { canReadProjectWork, canReadPublishedProjectWork } from './project-permissions.ts';
 
 type AccessEvent = Pick<AccessNotification,'kind' | 'invitationId' | 'accessProjectId'>;
 type StoredAccess = AccessEvent & {_id:string; userId:string; createdAt:Date; alreadyRead:boolean};
@@ -98,7 +98,7 @@ async function visibleActivity(store: Store, userId: string, kinds: TaskActivity
   const collaboration = teamProjectIds.length || tasks.some(task => !workspaceNames.has(task.workspaceId))
     ? await collaborationGrantScopes(store, userId, workspaceIds) : null;
   const teamProjects = new Map(teamProjectIds.length ? (await rows(store,'projects').find(
-    {_id:{$in:teamProjectIds},workspaceId:{$in:workspaceIds}},{...options,projection:{workspaceId:1,creatorId:1,memberIds:1,managerIds:1,assigneeIds:1}},
+    {_id:{$in:teamProjectIds},workspaceId:{$in:workspaceIds}},{...options,projection:{workspaceId:1,creatorId:1,memberIds:1,managerIds:1,assigneeIds:1,discovery:1}},
   ).toArray()).map(project=>[project._id,project]) : []);
   const assigned = new Set(teamProjectIds.length ? await rows(store,'assignments').distinct('taskId',{
     userId,taskId:{$in:teamProjectTasks.map(task=>task._id)},
@@ -108,6 +108,7 @@ async function visibleActivity(store: Store, userId: string, kinds: TaskActivity
     const grant = collaboration?.projectGrants.get(task.projectId);
     return project?.workspaceId === task.workspaceId
       && !canReadProjectWork(project,userId,'member','group',grant?.workspaceId === task.workspaceId ? grant : undefined)
+      && !canReadPublishedProjectWork(project,'member','group')
       && !assigned.has(task._id) && !collaboration?.taskGrants.has(task._id)
       && !(task.creatorId === userId && !task.advisorCreated)
       && !task.workContributions?.some((item:{userId:string})=>item.userId === userId);

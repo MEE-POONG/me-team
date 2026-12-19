@@ -6,6 +6,7 @@ type DiscoveryView = {discovery:ProjectDiscovery;revision:string|null;requests:P
 
 const visibilityOptions = [
   ['visible','เห็นในรายการและอ่านรายละเอียดโปรเจกต์','อ่านคำอธิบายและลิงก์ของโปรเจกต์ได้'],
+  ['teamPublished','เผยแพร่ให้สมาชิกในทีม','เปิดรายการงาน บอร์ด และรายละเอียดการ์ดที่ทีมมีสิทธิ์ดูได้แบบอ่านอย่างเดียว'],
   ['allowRequests','ส่งคำขอเข้าร่วม','ผู้ดูแลพิจารณาคำขอก่อนให้เข้าร่วม'],
 ] as const;
 
@@ -47,8 +48,9 @@ export function mountProjectDiscovery(panel:HTMLDetailsElement,project:Project,r
 
   function syncOptions() {
     const visible = host.querySelector<HTMLInputElement>('[name="visible"]');
-    const allowRequests = host.querySelector<HTMLInputElement>('[name="allowRequests"]');
-    allowRequests.disabled = !visible.checked;
+    for (const option of host.querySelectorAll<HTMLInputElement>('[name="teamPublished"], [name="allowRequests"]')) {
+      option.disabled = !visible.checked;
+    }
   }
 
   async function operate(button:HTMLButtonElement | null, action:()=>Promise<void>, success = '', focusAfter?:string) {
@@ -102,7 +104,7 @@ export function mountProjectDiscovery(panel:HTMLDetailsElement,project:Project,r
     const fields = new FormData(form);
     void operate(form.querySelector('[type="submit"]'),async ()=>{
       const visible = fields.has('visible');
-      const discovery = {visible,readDetails:visible,allowRequests:fields.has('allowRequests')};
+      const discovery = {visible,readDetails:visible,allowRequests:fields.has('allowRequests'),teamPublished:fields.has('teamPublished')};
       const next = await request<DiscoveryView>(`${basePath}/discovery`,'PATCH',{
         discovery,revision:data.revision,expectedWorkspaceId:project.workspaceId,
       });

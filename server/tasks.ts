@@ -10,7 +10,7 @@ import type { Store } from './mongo.ts';
 import type { UploadedImage } from './resource.ts';
 import { taskShareAccess } from './task-shares.ts';
 import { projectShareAccess } from './project-share-access.ts';
-import { canWorkInProject, projectManagementAccess } from './project-permissions.ts';
+import { canReadPublishedProjectWork, canWorkInProject, projectManagementAccess } from './project-permissions.ts';
 import { checkProjectFolder, setTaskFolder } from './task-folders.ts';
 import { readProjectCreationQuota, requireJoinedProjectSlot, requireProjectSlot } from './project-quota.ts';
 import { invalidateProjectBoards, updateProjectActivity } from './project-activity.ts';
@@ -617,8 +617,9 @@ export async function getTask(s:Store, actorId:string, id:unknown, deleted = fal
   // Resolving that parent for a move does not grant access to read its details.
   const canUseBoardParent = access === 'board-parent' && member && project?.memberIds?.includes(actorId);
   const createdOwnTask = task.creatorId === actorId && !task.advisorCreated;
-  if (member && project && !canWorkInProject(project,actorId,member) &&
-      !assigned && !contributes && !createdOwnTask && !grant && !canUseBoardParent) throw noAccess();
+  const needsPublication = Boolean(member && project && !canWorkInProject(project,actorId,member) &&
+    !assigned && !contributes && !createdOwnTask && !grant && !canUseBoardParent);
+  if (needsPublication && (access !== 'read' || deleted || !canReadPublishedProjectWork(project,member,workspace.type))) throw noAccess();
   const unassigned = Boolean(team && member && task.parentId && !assigned &&
     !await rows(s,'assignments').findOne({taskId:task.id},opt(s)) &&
     !await rows(s,'collaboration_invitations').findOne({scopeType:'task',scopeId:task.id,workspaceId:task.workspaceId,
@@ -637,7 +638,8 @@ export async function getTask(s:Store, actorId:string, id:unknown, deleted = fal
   if (!member && write && (access === 'advisor-details' || grant === 'edit' && legacy !== 'edit')) {
     await rows(s,'workspaces').updateOne({_id:task.workspaceId,type:'group'},{$inc:{mutationVersion:1}},opt(s));
   }
-  return {...task,...permissions,role:member ?? 'guest',shared:!member,canEdit,canToggleChecklist:canEdit || contributes,canManageStructure,team} as AuthorizedTask;
+  return {...task,...permissions,role:member ?? 'guest',shared:!member,canEdit,canToggleChecklist:canEdit || contributes,canManageStructure,team,
+    ...(needsPublication ? {publishedViewOnly:true} : {})} as AuthorizedTask;
 }
 
 type AuthorizedTask = Record<string,any> & {
@@ -645,6 +647,7 @@ type AuthorizedTask = Record<string,any> & {
   version:number; description?:string; descriptionHtml?:string | null;
   status:Status; workflow:Plan['workflow']; requiresTest:number; shared:boolean; canEdit:boolean; canToggleChecklist:boolean;
   canManageStructure:boolean; canCreateSubtasks?:boolean; canMoveProjectCards?:boolean; canApprove:boolean; canDelete:boolean; team:boolean;
+  publishedViewOnly?:true;
   workAccessRootId?:string; workPolicy?:WorkPolicy;
 };
 

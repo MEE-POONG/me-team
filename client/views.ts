@@ -252,7 +252,7 @@ function listRow(task: Task, env: ViewEnv) {
 }
 function taskActions(task: Task, env: ViewEnv) {
   const buttons = [copyTaskLinkButton(task.id)];
-  if (env.onCopyTeamPlan && task.teamPlan && !task.shared && !task.workAccessRootId) {
+  if (env.onCopyTeamPlan && task.teamPlan && !task.shared && !task.workAccessRootId && !task.publishedViewOnly) {
     const label = esc('คัดลอกแผนไปพื้นที่ส่วนตัว · '+task.title);
     buttons.push(`<button type="button" class="mt-icon-button mt-folder-action" data-action="copy-team-plan" data-id="${esc(task.id)}" aria-label="${label}" title="${label}">${icon('copy',15)}</button>`);
   }
@@ -261,7 +261,7 @@ function taskActions(task: Task, env: ViewEnv) {
     buttons.push(`<button type="button" class="mt-icon-button mt-folder-action" data-action="move-to-project" data-id="${esc(task.id)}" aria-label="${label}" title="${label}">${icon('layers',15)}</button>`);
   }
   const teamFolders = env.projects.get(task.projectId)?.taskFolders;
-  if (env.onMoveToFolder && (teamFolders ? !task.workAccessRootId || task.canEdit : !task.teamPlan)) {
+  if (env.onMoveToFolder && !task.publishedViewOnly && (teamFolders ? !task.workAccessRootId || task.canEdit : !task.teamPlan)) {
     const label = esc('ย้ายงานเข้าโฟลเดอร์ · '+task.title);
     buttons.push(`<button type="button" class="mt-icon-button mt-folder-action" data-action="move-to-folder" data-id="${esc(task.id)}" aria-label="${label}" title="${label}">${icon('folder',15)}</button>`);
   }

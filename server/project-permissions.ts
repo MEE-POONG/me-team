@@ -30,6 +30,11 @@ export function canReadProjectWork(project:ProjectParticipation,userId:string,wo
   return workspaceType !== 'group' || canWorkInProject(project,userId,workspaceRole) || grant?.access === 'edit' || grant?.advisor === true;
 }
 
+export function canReadPublishedProjectWork(project:ProjectParticipation,workspaceRole?:string,workspaceType?:string) {
+  return Boolean(workspaceRole && workspaceType === 'group' && project.discovery?.teamPublished === true
+    && projectDetailsAreVisible(project.discovery));
+}
+
 export function projectAudience(project:ProjectParticipation,userId:string,workspaceRole:string | undefined,
   workspaceType:string | undefined, hasProjectGrant = false) {
   if (!workspaceRole) return 'hidden';

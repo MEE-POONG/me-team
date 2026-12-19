@@ -52,26 +52,36 @@ async function publicationRequester(store:Store, project:Project, submission:Sub
 }
 
 function publicationDraft(input:Record<string,unknown>):PublicationDraft {
-  if (typeof input.includeStatus !== 'boolean' || !Array.isArray(input.taskIds)) throw new ApiError(400,'เลือกข้อมูลที่จะเผยแพร่ให้ครบถ้วน');
+  if (typeof input.includeStatus !== 'boolean' || input.taskIds !== undefined && !Array.isArray(input.taskIds)) {
+    throw new ApiError(400,'ระบุข้อมูลที่จะเผยแพร่ให้ครบถ้วน');
+  }
   return {
     title:stringField(input.title,'ชื่อที่จะแสดง',100,true), summary:stringField(input.summary,'คำอธิบายสาธารณะ',4000),
-    includeStatus:input.includeStatus, taskIds:[...new Set(input.taskIds.map(idField))],
+    includeStatus:input.includeStatus,
+    ...(Array.isArray(input.taskIds) ? {taskIds:[...new Set(input.taskIds.map(idField))]} : {}),
   };
 }
 
-function currentTasks(store:Store,project:Project,taskIds:string[], fields:Record<string,1>) {
-  return rows(store,'tasks').find({_id:{$in:taskIds},projectId:project._id,workspaceId:project.workspaceId,deletedBatch:null,workAccessRootId:{$exists:false}},
-    {...options(store),projection:fields}).toArray();
+function currentTasks(store:Store,project:Project,taskIds:string[]|undefined, fields:Record<string,1>) {
+  const query = rows(store,'tasks').find({
+    projectId:project._id,workspaceId:project.workspaceId,deletedBatch:null,workAccessRootId:{$exists:false},
+    ...(taskIds ? {_id:{$in:taskIds}} : {}),
+  },{...options(store),projection:fields});
+  return (taskIds ? query : query.sort({seq:1,_id:1})).toArray();
 }
 
 async function snapshotDraft(store:Store, project:Project, draft:PublicationDraft):Promise<Snapshot> {
-  const items = draft.taskIds.length ? await currentTasks(store,project,draft.taskIds,{title:1,status:1}) : [];
-  if (items.length !== draft.taskIds.length) throw new ApiError(409,'งานที่เลือกบางรายการจำกัดสิทธิ์ ย้าย หรือลบแล้ว กรุณาเลือกและดูตัวอย่างอีกครั้ง');
-  const byId = new Map(items.map(task=>[task._id,task]));
-  return {title:draft.title,summary:draft.summary,tasks:draft.taskIds.map(id=>{
-    const task = byId.get(id);
-    return {id,title:task.title,...(draft.includeStatus && statusOrder.includes(task.status) ? {status:task.status} : {})};
-  })};
+  const items = draft.taskIds?.length === 0 ? [] : await currentTasks(store,project,draft.taskIds,{title:1,status:1});
+  let ordered = items;
+  // Older clients and existing approval requests can carry a reviewed subset.
+  if (draft.taskIds) {
+    if (items.length !== draft.taskIds.length) throw new ApiError(409,'งานที่เลือกบางรายการจำกัดสิทธิ์ ย้าย หรือลบแล้ว กรุณาเลือกและดูตัวอย่างอีกครั้ง');
+    const byId = new Map(items.map(task=>[task._id,task]));
+    ordered = draft.taskIds.map(id=>byId.get(id));
+  }
+  return {title:draft.title,summary:draft.summary,tasks:ordered.map(task=>({
+    id:task._id,title:task.title,...(draft.includeStatus && statusOrder.includes(task.status) ? {status:task.status} : {}),
+  }))};
 }
 
 function publicContent(snapshot:Snapshot, available?:Set<string>):PublicProject {
@@ -111,16 +121,17 @@ async function view(store:Store, {project,actorId,canDecide,canSubmit}:TeamProje
   const publication = project.publication;
   if (!publication) return {canDecide,canSubmit,publication:null};
   const {status,key,revisionRequest} = publication;
-  const ids = [...new Set([...publication.draft.taskIds,...(revisionRequest?.draft.taskIds ?? [])])];
+  const ids = [...new Set([...publication.snapshot.tasks,...(revisionRequest?.snapshot.tasks ?? [])].map(task=>task.id))];
   const available = new Set(ids.length ? (await currentTasks(store,project,ids,{_id:1})).map(task=>task._id) : []);
   async function submission(item:Submission, published = false):Promise<PublicationSubmission> {
     const {revision,draft,snapshot,submittedAt,decisionAt,reason} = item;
     const canRead = canDecide || canSubmit && await publicationRequester(store,project,item) === actorId;
     const meta = {revision,submittedAt,decisionAt,...(canRead ? {reason} : {})};
     if (!canRead && !published) return meta;
-    const taskIds = draft.taskIds.filter(id=>available.has(id));
-    const unavailableTaskCount = draft.taskIds.length - taskIds.length;
-    return {...meta,...(canSubmit ? {draft:{...draft,taskIds}} : {}),content:publicContent(snapshot,available),
+    const content = publicContent(snapshot,available);
+    const unavailableTaskCount = snapshot.tasks.length - content.tasks.length;
+    const taskIds = draft.taskIds?.filter(id=>available.has(id));
+    return {...meta,...(canSubmit ? {draft:{...draft,...(taskIds ? {taskIds} : {})}} : {}),content,
       ...(unavailableTaskCount ? {unavailableTaskCount} : {})};
   }
   return {canDecide,canSubmit,publication:{...await submission(publication,status === 'published'),status,
@@ -180,7 +191,7 @@ export async function requestProjectPublication(store:Store, actor:Actor, id:str
   await recordProjectAudit(store,{projectId:id,workspaceId:project.workspaceId,actorId:actor.id,entity:'sharing',entityId:id,
     action:editing ? 'publish-revision-request' : 'publish-request',title:project.name,
     before:editing ? {publicationRevisionStatus:current.revisionRequest?.status ?? null} : {publicationStatus:current?.status ?? null},
-    after:{[editing ? 'publicationRevisionStatus' : 'publicationStatus']:'pending',selectedCount:draft.taskIds.length}});
+    after:{[editing ? 'publicationRevisionStatus' : 'publicationStatus']:'pending',selectedCount:snapshot.tasks.length}});
   await recordPublicationNotification(store,{projectId:id,workspaceId:project.workspaceId,kind:'publication-request',requestRevision:request.revision});
   await updateProjectActivity(store,id);
   return view(store,{...scope,project:{...project,publication}});
@@ -202,7 +213,7 @@ export async function decideProjectPublication(store:Store, actor:Actor, id:stri
   if (action === 'approve') {
     const latest = await snapshotDraft(store,project,reviewed.draft);
     if (previewRevision(latest) !== previewRevision(reviewed.snapshot)) {
-      throw new ApiError(409,'ข้อมูลที่เลือกเปลี่ยนแล้ว กรุณาปฏิเสธคำขอนี้และให้สมาชิกส่งตัวอย่างล่าสุด');
+      throw new ApiError(409,'ข้อมูลที่จะเผยแพร่เปลี่ยนแล้ว กรุณาปฏิเสธคำขอนี้และให้สมาชิกส่งตัวอย่างล่าสุด');
     }
   }
   const status:PublicationStatus = action === 'approve' ? 'published' : action === 'reject' ? 'rejected' : 'revoked';

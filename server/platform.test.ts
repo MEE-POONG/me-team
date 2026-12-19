@@ -1615,6 +1615,44 @@ test('public project revisions keep the existing link and approved content until
   assert.equal(audit.events[0].after.publicationRevisionStatus,'revoked');
 });
 
+test('public project drafts include all eligible work and require review again when that work changes',async t=>{
+  const client = await fixture(t);
+  const owner = client();
+  await owner.register('publish-all-owner@example.test');
+  const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมเผยแพร่งานทั้งหมด'},201);
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'รวมรายการงาน'},201);
+  const create = (title:string, extra = {}) => owner.call('POST','tasks',{workspaceId,projectId,title,description:'รายละเอียดภายใน',...extra},201);
+  const {id:parentId} = await create('งานหลัก');
+  await create('การ์ดในบอร์ด',{parentId,boardOnly:true});
+  const {id:restricted} = await create('งานจำกัดสิทธิ์');
+  const access = `tasks/${restricted}/work-access`;
+  await owner.call('PATCH',access,{revision:(await owner.call('GET',access)).revision,memberIds:[]});
+  const {id:deleted} = await create('งานที่ลบแล้ว');
+  await owner.call('DELETE',`tasks/${deleted}`,{version:(await owner.call('GET',`tasks/${deleted}`)).version});
+  const path = `projects/${projectId}/publication`;
+  const draft = {title:'เผยแพร่รายการงาน',summary:'',includeStatus:false};
+  const preview = () => owner.call('POST',`${path}/preview`,draft);
+  const before = await preview();
+  assert.deepEqual(before.content.tasks,[{title:'งานหลัก'},{title:'การ์ดในบอร์ด'}]);
+  await create('งานเพิ่มก่อนส่ง');
+  await owner.call('POST',path,{...draft,previewRevision:before.revision},409);
+  const submit = async (baseRevision?:string) =>
+    (await owner.call('POST',path,{...draft,baseRevision,previewRevision:(await preview()).revision})).publication;
+  const pending = await submit();
+  const decide = async (revision:string,action:string,status = 200) =>
+    (await owner.call('PATCH',path,{revision,action,reason:'ตรวจรายการแล้ว'},status)).publication;
+  await create('งานเพิ่มก่อนอนุมัติ');
+  await decide(pending.revision,'approve',409);
+  const rejected = await decide(pending.revision,'reject');
+  const approved = await decide((await submit(rejected.revision)).revision,'approve');
+  await create('งานเพิ่มหลังอนุมัติ');
+  const response = await fetch(owner.origin + approved.path);
+  assert.equal(response.status,200);
+  const html = await response.text();
+  assert.match(html,/งานหลัก.*การ์ดในบอร์ด.*งานเพิ่มก่อนส่ง.*งานเพิ่มก่อนอนุมัติ/s);
+  assert.doesNotMatch(html,/งานเพิ่มหลังอนุมัติ|งานจำกัดสิทธิ์|งานที่ลบแล้ว|รายละเอียดภายใน/);
+});
+
 test('publication retries acknowledge committed submissions and decisions without repeating their effects',async t=>{
   const client = await fixture(t);
   const owner = client(), member = client(), outsider = client();
@@ -4222,7 +4260,7 @@ test('project discovery settings protect project details and allow moderated joi
   const catalogOnly = {visible:true,readDetails:false,allowRequests:true};
   const hidden = {visible:false,readDetails:false,allowRequests:false};
   const readable = {visible:true,readDetails:true,allowRequests:true};
-  assert.deepEqual(initial.discovery,{visible:true,readDetails:true,allowRequests:false});
+  assert.deepEqual(initial.discovery,{visible:true,readDetails:true,allowRequests:false,teamPublished:false});
   const previous = await visitor.request('GET',scoped);
   assert.equal(projectIn(await previous.json()).description,description);
   await visitor.call('POST',join,{action:'request'},404);
@@ -4231,9 +4269,10 @@ test('project discovery settings protect project details and allow moderated joi
   await owner.call('PATCH',settings,{discovery:{...hidden,readDetails:true},revision:null},400);
   await owner.call('PATCH',settings,{discovery:catalogOnly,revision:null},400);
   await owner.call('PATCH',settings,{discovery:{...hidden,allowRequests:true},revision:null},400);
+  await owner.call('PATCH',settings,{discovery:{...hidden,teamPublished:true},revision:null},400);
 
   await rows(owner.store,'projects').updateOne({_id:projectId},{$set:{discovery:catalogOnly}});
-  assert.deepEqual((await owner.call('GET',settings)).discovery,hidden);
+  assert.deepEqual((await owner.call('GET',settings)).discovery,{...hidden,teamPublished:false});
   assert.ok(!projectIn(await visitor.call('GET','state?view=summary')));
   assert.ok(!projectIn(await visitor.call('GET',recent)));
   assert.equal((await visitor.request('GET',scoped,undefined,{'If-None-Match':previous.headers.get('etag')!})).status,404);
@@ -4257,7 +4296,35 @@ test('project discovery settings protect project details and allow moderated joi
   await outsider.call('GET',scoped,undefined,404);
   await outsider.call('POST',join,{action:'request'},404);
 
+  const {id:cardId} = await owner.call('POST','tasks',{workspaceId,projectId,parentId:taskId,boardOnly:true,
+    title:'การ์ดที่ทีมอ่านได้',description:'เนื้อหาด้านในการ์ด'},201);
+  const {id:restrictedId} = await owner.call('POST','tasks',{workspaceId,projectId,title:'งานที่ทีมอ่านไม่ได้'},201);
+  const workAccess = `tasks/${restrictedId}/work-access`;
+  await owner.call('PATCH',workAccess,{revision:(await owner.call('GET',workAccess)).revision,memberIds:[]});
+  const published = await owner.call('PATCH',settings,{discovery:{...readable,teamPublished:true},revision:saved.revision});
   await Promise.all([visitor.call('POST',join,{action:'request'}),visitor.call('POST',join,{action:'request'})]);
+  const projectResponse = await visitor.request('GET',scoped);
+  const projectETag = projectResponse.headers.get('etag');
+  const publishedState = await projectResponse.json();
+  assert.equal(projectIn(publishedState).canOpenTasks,true);
+  assert.equal(projectIn(publishedState).canCreateTask,false);
+  assert.equal(projectIn(publishedState).teamPublicationOnly,true);
+  assert.deepEqual(publishedState.tasks.map(task=>[task.id,task.canEdit]),[[taskId,false],[cardId,false]]);
+  assert.equal((await visitor.call('GET',`tasks/${cardId}`)).description,'เนื้อหาด้านในการ์ด');
+  assert.equal((await visitor.call('GET',`tasks/${cardId}/planning-poker`)).canVote,false);
+  await visitor.call('POST',`tasks/${cardId}/planning-poker`,{action:'vote',roundId:null},403);
+  await visitor.call('POST',`tasks/${cardId}/comments`,{body:'ทดสอบสิทธิ์อ่าน'},404);
+  await visitor.call('PATCH',`tasks/${cardId}`,{version:1,title:'ทดสอบสิทธิ์อ่าน'},404);
+  await visitor.call('GET',`tasks/${restrictedId}`,undefined,404);
+  await outsider.call('GET',`tasks/${cardId}`,undefined,404);
+  assert.ok(JSON.stringify(await visitor.call('GET',report)).includes(taskId));
+  const unpublished = await owner.call('PATCH',settings,{discovery:{...readable,teamPublished:false},revision:published.revision});
+  const afterRevoke = await visitor.request('GET',scoped,undefined,{'If-None-Match':projectETag!});
+  assert.equal(afterRevoke.status,200);
+  assert.deepEqual((await afterRevoke.json()).tasks,[]);
+  await visitor.call('GET',`tasks/${cardId}`,undefined,404);
+  assert.ok(!JSON.stringify(await visitor.call('GET',report)).includes(taskId));
+
   assert.equal(projectIn(await visitor.call('GET',scoped)).joinRequestStatus,'pending');
   assert.equal(projectIn(await teammate.call('GET',scoped)).joinRequestStatus,undefined);
   assert.equal(projectIn(await owner.call('GET',scoped)).pendingJoinRequestCount,1);
@@ -4276,7 +4343,7 @@ test('project discovery settings protect project details and allow moderated joi
   await visitor.call('POST',join,{action:'request'});
   const final = (await owner.call('GET',settings)).requests[0].id;
   const approved = {action:'approve',id:final};
-  const joinClosed = await owner.call('PATCH',settings,{discovery:hidden,revision:saved.revision});
+  const joinClosed = await owner.call('PATCH',settings,{discovery:hidden,revision:unpublished.revision});
   await owner.call('PATCH',join,approved,409);
   assert.equal((await visitor.request('GET',scoped,undefined,{'If-None-Match':readerResponse.headers.get('etag')!})).status,404);
   await visitor.call('POST',join,{action:'cancel'},404);

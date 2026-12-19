@@ -14,8 +14,8 @@ function withinLifetime(time:number) {
 function isDraft(draft:PublicationDraft | undefined):draft is PublicationDraft {
   return typeof draft?.title === 'string' && draft.title.length <= 100 &&
     typeof draft.summary === 'string' && draft.summary.length <= 4000 &&
-    typeof draft.includeStatus === 'boolean' && Array.isArray(draft.taskIds) &&
-    draft.taskIds.every(id=>typeof id === 'string');
+    typeof draft.includeStatus === 'boolean' && (draft.taskIds === undefined ||
+      Array.isArray(draft.taskIds) && draft.taskIds.every(id=>typeof id === 'string'));
 }
 
 function isPending(pending:PendingPublication | undefined):pending is PendingPublication {

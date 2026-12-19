@@ -26,6 +26,7 @@ export interface Project extends Plan {
   creatorId?: string; memberIds: string[]; managerIds?: string[]; assigneeIds: string[]; guestAssigneeIds?: string[];
   canShare?: boolean; canManage?: boolean; canManageManagers?: boolean; canInvite?: boolean; canCreateTask?: boolean;
   canOpenTasks?: boolean;
+  teamPublicationOnly?: true;
   canReadDetails?: boolean;
   canManageDiscovery?: boolean;
   canRequestJoin?: boolean;
@@ -43,6 +44,7 @@ export interface Task extends Plan {
   id: string; workspaceId: string; projectId: string | null; parentId: string | null;
   projectFolderId?: string;
   teamPlan?: true;
+  publishedViewOnly?: true;
   boardOnly?: true;
   creatorId?: string; taskKey?: string;
   title: string; description: string; descriptionHtml?: string | null; status: Status; blocked: boolean;

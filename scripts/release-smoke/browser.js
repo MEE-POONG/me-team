@@ -575,7 +575,7 @@ async (sessionPage, staging) => {
     await settleNotice(page,'บันทึกสถานะคำเชิญแล้ว');
     await row.getByText(pending,{exact:true}).waitFor({state:'hidden'});
   }
-  async function verifyPublicationRecovery(projectId, selectedId, selectedTitle, privateTitle) {
+  async function verifyPublicationRecovery(workspaceId, projectId, taskTitle, childTitle) {
     const project = `${main}/workspace/projects/${projectId}`;
     const endpoint = `${main}/api/projects/${projectId}/publication`;
     const dialog = projectSettings;
@@ -598,6 +598,15 @@ async (sessionPage, staging) => {
     const first = `${subject} public first`;
     const revised = `${subject} public revision`;
     const submitLabel = 'ส่งคำขอเผยแพร่';
+    const privateTitle = `${subject} restricted publication task`;
+    const restricted = await page.request.post(`${main}/api/tasks`,{
+      headers:{Origin:main},data:{workspaceId,projectId,title:privateTitle},
+    });
+    assert(restricted.status() === 201,'Could not create a restricted publication fixture');
+    const access = `${main}/api/tasks/${(await restricted.json()).id}/work-access`;
+    const {revision} = await (await page.request.get(access)).json();
+    assert((await page.request.patch(access,{headers:{Origin:main},data:{revision,memberIds:[]}})).ok(),
+      'Could not restrict the publication fixture');
     const anonymous = await browser.newContext();
     const guest = await anonymous.newPage();
     guest.setDefaultTimeout(14000);
@@ -634,15 +643,20 @@ async (sessionPage, staging) => {
       await member.goto(project);
       await open(member);
       await title(member).fill(first);
-      const selected = dialog(member).locator(`input[name="taskId"][value="${selectedId}"]`);
-      await selected.check();
+      assert(!await dialog(member).locator('[data-publication-search], input[name="taskId"]').count(),
+        'Publication still asks the member to select tasks');
+      const includeStatus = dialog(member).getByRole('checkbox',{name:'แสดงสถานะของงาน',exact:true});
+      await includeStatus.check();
       await preview(member,first);
-      await selected.uncheck();
-      assert(await button(member,submitLabel).isDisabled(),'Changing the selected work left the request enabled');
+      const previewRegion = dialog(member).getByRole('region',{name:'ตัวอย่างหน้าสาธารณะ'});
+      await previewRegion.getByText(taskTitle,{exact:true}).waitFor();
+      await previewRegion.getByText(childTitle,{exact:true}).waitFor();
+      await includeStatus.uncheck();
+      assert(await button(member,submitLabel).isDisabled(),'Changing the status option left the request enabled');
       await status(member,'ร่างเปลี่ยนแล้ว กดดูตัวอย่างอีกครั้งก่อนส่งคำขอ');
-      await selected.check();
+      await includeStatus.check();
       await reload(member);
-      assert(await title(member).inputValue() === first && await selected.isChecked(),'Reload lost the unpublished draft');
+      assert(await title(member).inputValue() === first && await includeStatus.isChecked(),'Reload lost the unpublished draft');
       await interruptThenRetry(member,'POST',async () => {
         assert(await button(member,submitLabel).isDisabled(),'A restored draft bypassed preview');
         await preview(member,first);
@@ -665,8 +679,9 @@ async (sessionPage, staging) => {
       assert(url.origin === main && url.pathname.startsWith('/public/projects/'),'Expected a public link on the staging origin');
       assert((await guest.goto(url.href)).status() === 200,'Approved public link did not open');
       await guest.getByRole('heading',{name:first,exact:true}).waitFor();
-      await guest.getByText(selectedTitle,{exact:true}).waitFor();
-      assert(!await guest.getByText(privateTitle,{exact:true}).count(),'Public page exposed an unselected task');
+      await guest.getByText(taskTitle,{exact:true}).waitFor();
+      await guest.getByText(childTitle,{exact:true}).waitFor();
+      assert(!await guest.getByText(privateTitle,{exact:true}).count(),'Public page exposed a restricted task');
 
       await reload(member);
       await button(member,'แก้ไขหน้าสาธารณะ').click();
@@ -1296,7 +1311,7 @@ async (sessionPage, staging) => {
     await currentMemberTask.getByRole('button',{name:'ปิดหน้าต่าง',exact:true}).click();
     await verifyAdvisorInvitation(team,projectId,projectName,parentId,otherProjectId);
     await verifyInvitationAfterDisconnect(projectId,projectName);
-    await verifyPublicationRecovery(projectId,parentId,committed,childTitle);
+    await verifyPublicationRecovery(team,projectId,committed,childTitle);
     const {work,card,visibleWork} = await verifySequenceReview(team,projectId);
     await verifyMovedWorkAudit(team,projectId,work,card,visibleWork.title);
     await verifyProjectWithdrawalRecovery(projectId,projectName);

@@ -114,7 +114,7 @@ function previewBoardMove(tasks: Task[], allTasks: Task[], columns: string[], mo
 }
 
 function canConnectMcp(state: AppState, project: Project | undefined) {
-  if (!project || project.canOpenTasks === false || state.user.demo) return false;
+  if (!project || project.canOpenTasks === false || project.teamPublicationOnly || state.user.demo) return false;
   const workspace = state.workspaces.find(item => item.id === project.workspaceId);
   return Boolean(workspace && (workspace.role === 'owner' || project.memberIds.includes(state.user.id)));
 }
@@ -337,7 +337,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     shareDialog = undefined;
   }
   function allowsProjectAudit(snapshot:AppState, item?:Project) {
-    return Boolean(!snapshot.user.demo && item && item.canOpenTasks !== false
+    return Boolean(!snapshot.user.demo && item && item.canOpenTasks !== false && !item.teamPublicationOnly
       && canReadProjectAudit(snapshot.workspaces.find(space=>space.id === item.workspaceId)?.role,item.memberIds,snapshot.user.id));
   }
   function allowsProjectSequence(snapshot:AppState, item:Project) {
@@ -360,7 +360,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
       && current.discovery === expected.discovery && current.share === expected.share;
   }
   function projectSettingsSections(item:Project, space:Workspace):ProjectSettingsSection[] {
-    if (item.canOpenTasks === false) return [];
+    if (item.canOpenTasks === false || item.teamPublicationOnly) return [];
     const sections:ProjectSettingsSection[] = [];
     if (item.canManage) sections.push('general');
     if (projectPeopleTabs(item,space,state.user).length) sections.push('people');
@@ -412,7 +412,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
       } else {
         const access = projectAccessPermissions(state,selected);
         const openReadShare = access.share ? ()=>openProjectShares(selected,notify,undefined,apiForAccount(accountId)) : undefined;
-        const close = openProjectAccessSettings(selected,state.tasks,{
+        const close = openProjectAccessSettings(selected,{
           accountId,refresh,settings,openReadShare,notificationId:reviewId,canManageDiscovery:access.discovery,
           canViewPublication:Boolean(access.publication),canManageDonate:access.publication === 'owner',
         });
@@ -673,12 +673,12 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     let sectionTitle = '';
     if (p) {
       const cover = entityImageSrc('projects', p.id, p.imageUrl);
+      const pending = p.joinRequestStatus === 'pending';
+      const joinControl = pending || p.canRequestJoin ? `<button type="button" class="${pending ? 'secondary' : 'primary'}"
+        data-action="project-join-request" data-join-action="${pending ? 'cancel' : 'request'}">${pending ? 'ยกเลิกคำขอ' : 'ขอเข้าร่วมโปรเจกต์'}</button>` : '';
+      const joinStatus = projectJoinStatusText(p);
       if (p.canOpenTasks === false) {
-        const pending = p.joinRequestStatus === 'pending';
-        const joinControl = pending || p.canRequestJoin ? `<button type="button" class="${pending ? 'secondary' : 'primary'}"
-          data-action="project-join-request" data-join-action="${pending ? 'cancel' : 'request'}">${pending ? 'ยกเลิกคำขอ' : 'ขอเข้าร่วมโปรเจกต์'}</button>` : '';
         const description = p.canReadDetails === false ? 'โปรเจกต์นี้จำกัดสิทธิ์อ่านรายละเอียด' : 'สิทธิ์ของคุณเปิดอ่านรายละเอียดโปรเจกต์ได้';
-        const joinStatus = projectJoinStatusText(p);
         return `<header class="project-heading team-project-heading"><div class="project-identity">
         <span class="project-symbol" style="--project:${projectColor(p.color)}">${cover ? `<img src="${esc(cover)}" alt="">` : icon('folder',22)}</span>
         <div><h1 id="task-page-title" tabindex="-1">${esc(p.name)}</h1><p class="form-help">${description}</p>
@@ -705,10 +705,12 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
       header = `<header class="project-heading team-project-heading"><div class="project-identity">
       <span class="project-symbol" style="--project:${projectColor(p.color)}">${cover ? `<img src="${esc(cover)}" alt="">` : icon('folder', 22)}</span>
       <div><h1 id="task-page-title" tabindex="-1">${esc(p.name)}</h1>
+      ${p.teamPublicationOnly ? '<p class="form-help">เปิดให้สมาชิกในทีมอ่าน</p>' : ''}
+      ${joinStatus ? `<p class="form-help" role="status">${joinStatus}</p>` : ''}
       <div class="project-completion"><span>เสร็จ ${done} จาก ${tasks.length} งาน</span><strong>${percent}%</strong>
         ${tasks.length ? `<progress aria-label="งานในโปรเจกต์ที่เสร็จแล้ว" value="${done}" max="${tasks.length}"></progress>` : ''}
       </div>${assignees.length ? `<p class="project-assignees"><b>ผู้รับผิดชอบ</b> ${esc(assignees.map(person => person.name).join(', '))}</p>` : ''}</div></div>
-      <div class="heading-actions">${sequenceControl}${auditControl}${mcpControl}${settingsControl}${deleteControl}<div class="heading-actions project-work-actions">${createButton}</div></div></header>${projectDetailsOverview(p)}`;
+      <div class="heading-actions">${sequenceControl}${auditControl}${mcpControl}${settingsControl}${deleteControl}${joinControl}<div class="heading-actions project-work-actions">${createButton}</div></div></header>${projectDetailsOverview(p)}`;
     } else if (ui.page === 'mine') {
       const day = new Intl.DateTimeFormat('th-TH', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Bangkok' }).format(new Date());
       const createProject = state.workspaces.some(isProjectDestination)
