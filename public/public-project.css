@@ -50,9 +50,10 @@
 }
 .public-project-tasks li span { color: #416052; font-size: .875rem; }
 .public-project-donate { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-top: 24px; }
-.public-project-donate a, .public-bank-donate summary { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px;
+.public-project-donate a, .public-bank-donate summary, .public-project-copy { display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px;
   border-radius: 8px; background: #08533d; color: white; font-weight: 700; text-decoration: none; }
 .public-project-donate :is(a,summary,button):focus-visible { outline: 3px solid #0c7757; outline-offset: 3px; }
+.public-project-copy:focus-visible { outline: 3px solid #0c7757; outline-offset: 3px; }
 .public-project-donate span { color: #416052; font-size: .875rem; overflow-wrap: anywhere; }
 .public-bank-donate { display: block; }
 .public-bank-donate summary { cursor: pointer; }

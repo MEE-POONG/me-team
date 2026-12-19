@@ -13,12 +13,14 @@ import { ApiError, choice, idField, noAccess, stringField } from './task-validat
 import { canWorkInProject, projectAudience } from './project-permissions.ts';
 import { hasCollaborationProjectGrant } from './collaboration-access.ts';
 import { checkProjectWorkspace } from './project-details.ts';
+import { discardPublicProjectTemplate, snapshotPublicProjectTemplate } from './public-project-template.ts';
 
 type PublishedTask = {id:string; title:string; status?:Status};
 type Snapshot = {title:string; summary:string; tasks:PublishedTask[]};
 type Submission = {revision:string; draft:PublicationDraft; snapshot:Snapshot; submittedAt:string; requestedBy?:string; decisionAt?:string; reason?:string};
 type RevisionRequest = Submission & {status:'pending' | 'rejected'};
-type Publication = Submission & {key:string; status:PublicationStatus; directoryListed?:true; revisionRequest?:RevisionRequest};
+type Publication = Submission & {key:string; status:PublicationStatus; directoryListed?:true;
+  templateId?:string; revisionRequest?:RevisionRequest};
 type Project = Parameters<typeof projectAudience>[0] & {_id:string; workspaceId:string; name:string;
   publication?:Publication; donation?:StoredProjectDonate};
 type TeamProject = {project:Project; actorId:string; canDecide:boolean; canSubmit:boolean};
@@ -163,7 +165,7 @@ export async function getProjectPublication(store:Store, actor:Actor, id:string,
 
 function visibility(publication?:Publication):PublicProjectVisibility {
   const published = publication?.status === 'published';
-  return {published,listed:published && publication.directoryListed === true,
+  return {published,listed:published && publication.directoryListed === true,copyable:published && Boolean(publication.templateId),
     revision:publication?.revision ?? null,...(published ? {path:publicProjectPath(publication.key)} : {})};
 }
 
@@ -182,7 +184,8 @@ export async function setProjectPublicVisibility(store:Store,actor:Actor,id:stri
   if (typeof input.published !== 'boolean') throw new ApiError(400,'กรุณาระบุสถานะการเผยแพร่');
   const current = project.publication;
   const previous = visibility(current);
-  if (input.published === previous.published && (!input.published || previous.listed)) return previous;
+  const enablingCopy = input.allowCopy === true && input.published && previous.published && !previous.copyable;
+  if (input.published === previous.published && (!input.published || previous.listed && !enablingCopy)) return previous;
   if (input.revision !== previous.revision) throw new ApiError(409,'สถานะการเผยแพร่เปลี่ยนแล้ว กรุณาโหลดข้อมูลล่าสุด');
 
   const now = new Date().toISOString();
@@ -191,25 +194,29 @@ export async function setProjectPublicVisibility(store:Store,actor:Actor,id:stri
   const pending = current?.status === 'pending' ? current : current?.revisionRequest?.status === 'pending' ? current.revisionRequest : undefined;
   let publication:Publication;
   if (listingExisting) {
-    publication = {...current,directoryListed:true,revision};
+    const templateId = current.templateId ?? await snapshotPublicProjectTemplate(store,project,current.snapshot.tasks);
+    publication = {...current,directoryListed:true,templateId,revision};
   } else if (input.published) {
     const lastPublic = current?.status === 'revoked' ? current.draft : undefined;
     const draft = {title:lastPublic?.title ?? project.name,summary:lastPublic?.summary ?? '',includeStatus:lastPublic?.includeStatus ?? false};
     const snapshot = await snapshotDraft(store,project,draft);
+    const templateId = await snapshotPublicProjectTemplate(store,project,snapshot.tasks);
     publication = {draft,snapshot,key:randomUUID(),status:'published',directoryListed:true,revision,
-      submittedAt:now,decisionAt:now,requestedBy:actor.id};
+      templateId,submittedAt:now,decisionAt:now,requestedBy:actor.id};
   } else {
-    const {revisionRequest,...active} = current;
+    const {revisionRequest,templateId,...active} = current;
     publication = {...active,status:'revoked',revision,decisionAt:now};
   }
   // Restore Donate only through an explicit save after publishing again.
   await projectRows(store).updateOne({_id:id,workspaceId:project.workspaceId},
     {$set:{publication,...(listingExisting ? {} : disabledDonation(project.donation))}},options(store));
+  if (current?.templateId && !publication.templateId) await discardPublicProjectTemplate(store,id,current.templateId);
   const reason = input.published ? 'เจ้าของทีมเผยแพร่สาธารณะ' : 'เจ้าของทีมปิดการเผยแพร่สาธารณะ';
   const auditId = await recordProjectAudit(store,{projectId:id,workspaceId:project.workspaceId,actorId:actor.id,entity:'sharing',entityId:id,
     action:input.published ? 'publish' : 'publish-revoke',title:project.name,
-    before:{publicationStatus:current?.status ?? null},
-    after:{publicationStatus:publication.status,reason,...(input.published ? {selectedCount:publication.snapshot.tasks.length} : {})}});
+    before:{publicationStatus:current?.status ?? null,projectCopyEnabled:previous.copyable},
+    after:{publicationStatus:publication.status,projectCopyEnabled:Boolean(publication.templateId),reason,
+      ...(input.published ? {selectedCount:publication.snapshot.tasks.length} : {})}});
   if (pending && !listingExisting) await recordPublicationNotification(store,{projectId:id,workspaceId:project.workspaceId,kind:'publication-cancelled',
     requestRevision:pending.revision,auditId},await publicationRequester(store,project,pending));
   await updateProjectActivity(store,id);
@@ -273,15 +280,16 @@ export async function decideProjectPublication(store:Store, actor:Actor, id:stri
     }
   }
   const status:PublicationStatus = action === 'approve' ? 'published' : action === 'reject' ? 'rejected' : 'revoked';
-  const {revisionRequest, ...published} = current;
+  const {revisionRequest,templateId,...published} = current;
   const cancelledRevision = action === 'revoke' && revisionRequest?.status === 'pending' ? revisionRequest : undefined;
   // The public key belongs to the publication. Approval replaces its content in the same write.
   const requestedBy = await publicationRequester(store,project,reviewed);
   const decision = {revision:randomUUID(),reason,decisionAt:new Date().toISOString(),...(requestedBy ? {requestedBy} : {})};
   const publication:Publication = editing && action === 'reject'
-    ? {...published,revisionRequest:{...reviewed,...decision,status:'rejected'}}
+    ? {...published,templateId,revisionRequest:{...reviewed,...decision,status:'rejected'}}
     : {...published,draft:reviewed.draft,snapshot:reviewed.snapshot,submittedAt:reviewed.submittedAt,...decision,status};
   await projectRows(store).updateOne({_id:id},{$set:{publication,...(action === 'revoke' ? disabledDonation(project.donation) : {})}},options(store));
+  if (templateId && !publication.templateId) await discardPublicProjectTemplate(store,id,templateId);
   const auditAction:AuditAction = action === 'approve' ? (editing ? 'publish-revision-approve' : 'publish-approve')
     : action === 'reject' ? (editing ? 'publish-revision-reject' : 'publish-reject') : 'publish-revoke';
   const revisionStatus = editing || Boolean(cancelledRevision);
@@ -301,8 +309,9 @@ export async function decideProjectPublication(store:Store, actor:Actor, id:stri
 }
 
 export async function readPublicProject(store:Store, key:string):Promise<PublicProject | null> {
-  const project = await projectRows(store).findOne({'publication.key':key,'publication.status':'published'},
-    {...options(store),projection:{workspaceId:1,creatorId:1,donation:1,'publication.snapshot':1}});
+  const project = await projectRows(store).findOne<Project & {copyable:boolean}>({'publication.key':key,'publication.status':'published'},
+    {...options(store),projection:{workspaceId:1,creatorId:1,donation:1,'publication.snapshot':1,
+      copyable:{$eq:[{$type:'$publication.templateId'},'string']}}});
   if (!project) return null;
   const team = await rows(store,'workspaces').findOne({_id:project.workspaceId,type:'group'},
     {...options(store),projection:{_id:1}});
@@ -310,5 +319,5 @@ export async function readPublicProject(store:Store, key:string):Promise<PublicP
   const snapshot = project.publication.snapshot;
   const items = snapshot.tasks.length ? await currentTasks(store,project,snapshot.tasks.map(task=>task.id),{_id:1}) : [];
   const donate = publicDonateTarget(project);
-  return {...publicContent(snapshot,new Set(items.map(item=>item._id))),...(donate ? {donate} : {})};
+  return {...publicContent(snapshot,new Set(items.map(item=>item._id))),...(donate ? {donate} : {}),...(project.copyable ? {copyable:true} : {})};
 }

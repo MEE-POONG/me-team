@@ -192,6 +192,10 @@ h1,h2,h3,h4,p{margin:0}
 .public-directory-pages[hidden],.public-directory [role="status"]:empty{display:none}
 .public-link-status{overflow-wrap:anywhere;user-select:text}
 .skeleton.public-action-loading{width:142px;height:38px;border-radius:8px}
+.public-project-copy-panel{margin-bottom:16px;padding:14px;border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.public-project-copy-panel h2{margin:0 0 6px;font-size:17px;overflow-wrap:anywhere}
+.public-project-copy-panel p{margin:0 0 9px}
+.public-project-copy-panel p:empty{display:none}
 .nav-section{display:grid;flex:1;grid-template-rows:auto minmax(0,1fr);min-height:0;border-top:1px solid var(--line);margin:22px 0 0;padding-top:19px}
 .project-nav-list{overflow-y:auto;overscroll-behavior:contain;scrollbar-color:color-mix(in srgb,var(--accent) 68%,var(--muted)) var(--rail)}
 @supports not (scrollbar-color: auto){

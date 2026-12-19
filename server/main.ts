@@ -43,6 +43,7 @@ import { workspacePath } from '../shared/routes.ts';
 import { readProjectAudit } from './project-audit.ts';
 import { decideProjectPublication, getProjectPublication, getProjectPublicVisibility, previewProjectPublication, readPublicProject, requestProjectPublication, setProjectPublicVisibility } from './project-publication.ts';
 import { followPublicProject, readPublicProjectDirectory } from './public-project-directory.ts';
+import { copyPublicProject } from './public-project-template.ts';
 import { editProjectDonate, getProjectDonate } from './project-donate.ts';
 import { publicProjectKeyPattern, publicProjectPage } from '../shared/project-publication.ts';
 import { sendPublicProjectPage } from './public-project-page.ts';
@@ -76,6 +77,7 @@ const memberProfilePath = /^\/api\/workspaces\/([\w-]+)\/members\/([\w-]+)\/prof
 const recentProjectsPath = /^\/api\/workspaces\/([\w-]+)\/recent-projects$/;
 const teamWorkReportPath = /^\/api\/workspaces\/([\w-]+)\/work-report$/;
 const publicProjectFollowPath = new RegExp(`^/api/public-projects/(${publicProjectKeyPattern})/follow$`);
+const publicProjectCopyApiPath = new RegExp(`^/api/public-projects/(${publicProjectKeyPattern})/copy$`);
 
 function json(res: ServerResponse, status: number, data: unknown) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
@@ -190,6 +192,8 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
   if (path === '/api/public-projects' && method === 'GET') return readPublicProjectDirectory(store,user,url.searchParams);
   const publicFollow = method === 'PATCH' && publicProjectFollowPath.exec(path);
   if (publicFollow) return followPublicProject(store,user,publicFollow[1],body.followed);
+  const publicCopy = method === 'POST' && publicProjectCopyApiPath.exec(path);
+  if (publicCopy) return copyPublicProject(store,user,publicCopy[1],body);
   const publication = /^\/api\/projects\/([\w-]+)\/publication(?:\/(preview|visibility))?$/.exec(path);
   if (publication) {
     const [,projectId,action] = publication;

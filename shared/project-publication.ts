@@ -1,6 +1,7 @@
 import { statusLabel, type Status } from './workflow.ts';
 import type { PublicDonateTarget } from './project-donate.ts';
 import type { PublicationResultKind } from './notifications.ts';
+import { workspaceRoutePath } from './routes.ts';
 
 export const publicationDecisions = ['approve', 'reject', 'revoke'] as const;
 export const publicationRecoveryMs = 24 * 60 * 60 * 1000;
@@ -12,7 +13,7 @@ export const publicationStatusLabel: Record<PublicationStatus,string> = {
 };
 
 export type PublicationDraft = {title:string; summary:string; includeStatus:boolean; taskIds?:string[]};
-export type PublicProject = {title:string; summary:string; tasks:{title:string; status?:Status}[]; donate?:PublicDonateTarget};
+export type PublicProject = {title:string; summary:string; tasks:{title:string; status?:Status}[]; donate?:PublicDonateTarget; copyable?:true};
 export type PublicationPreview = {content:PublicProject; revision:string};
 export type PublicationSubmission = {revision:string; draft?:PublicationDraft; content?:PublicProject; submittedAt:string;
   decisionAt?:string; reason?:string; unavailableTaskCount?:number};
@@ -25,21 +26,32 @@ export type PublicationView = {
   notice?: {kind:'publication-request'; awaitingReview:boolean} | {kind:PublicationResultKind; reason?:string};
 };
 
-export type PublicProjectVisibility = {published:boolean; listed:boolean; revision:string | null; path?:string};
+export type PublicProjectVisibility = {published:boolean; listed:boolean; copyable:boolean; revision:string | null; path?:string};
 
 export type PublicProjectDirectory = {
-  projects:{key:string; title:string; summary:string; followed:boolean; canDonate:boolean}[];
+  projects:{key:string; title:string; summary:string; followed:boolean; canDonate:boolean; canCopy:boolean}[];
   page:number;
   hasNext:boolean;
 };
 
 export const publicProjectKeyPattern = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
+export const publicProjectCopyQuery = 'copyProject';
+const publicProjectKey = new RegExp(`^${publicProjectKeyPattern}$`);
 
 export function publicProjectPath(key:string) {
   return `/public/projects/${encodeURIComponent(key)}`;
 }
 
 export const publicProjectPage = new RegExp(`^/public/projects/(${publicProjectKeyPattern})/?$`);
+
+export function publicProjectCopyPath(key:string) {
+  return `${workspaceRoutePath('public-projects')}?${new URLSearchParams({[publicProjectCopyQuery]:key})}`;
+}
+
+export function readPublicProjectCopy(url:URL) {
+  const key = url.searchParams.get(publicProjectCopyQuery);
+  return url.pathname === workspaceRoutePath('public-projects') && key && publicProjectKey.test(key) ? key : null;
+}
 
 const escapes = {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'};
 export function escapePublicText(value:string) {
@@ -60,13 +72,14 @@ function renderDonate(donate:PublicDonateTarget) {
   </details>`;
 }
 
-export function renderPublicProject(project:PublicProject, preview = false) {
+export function renderPublicProject(project:PublicProject, preview = false, copyPath?:string) {
   const escape = escapePublicText;
   const heading = preview ? 'h3' : 'h1';
   const listHeading = preview ? 'h4' : 'h2';
   return `<div class="public-project-content">
     <${heading}>${escape(project.title)}</${heading}>
     ${project.summary ? `<p class="public-project-summary">${escape(project.summary)}</p>` : ''}
+    ${copyPath ? `<a class="public-project-copy" href="${escape(copyPath)}">คัดลอกโปรเจกต์</a>` : ''}
     ${project.tasks.length ? `<section class="public-project-tasks"><${listHeading}>รายการงาน</${listHeading}>
       <ul>${project.tasks.map(task=>`<li><strong>${escape(task.title)}</strong>${task.status ? `<span>${escape(statusLabel[task.status] ?? '')}</span>` : ''}</li>`).join('')}</ul></section>` : ''}
     ${project.donate && !preview ? renderDonate(project.donate) : ''}

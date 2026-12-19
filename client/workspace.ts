@@ -45,6 +45,7 @@ import { googleTaskBoardLinkKey, googleTaskLinkKey, parseWorkspaceRoute, readTas
 import { canCreateWorkspaceProject } from '../shared/workspace-permissions';
 import { canEditProjectSequence, requiresCompletedPredecessors } from '../shared/project-sequence';
 import { canReadProjectAudit } from '../shared/project-audit';
+import { publicProjectCopyPath, publicProjectCopyQuery, readPublicProjectCopy } from '../shared/project-publication';
 import { unfinishedSubtasksMessage } from '../shared/task-checklist';
 import type { AppState, Project, Task, TaskContext, Workspace } from './types';
 import { collaborationStatusChangedCode, projectRoleChangedCode, type CollaborationRole, type ProjectWithdrawalReview } from '../shared/collaboration';
@@ -54,6 +55,7 @@ import { clearInvitationDrafts, collaborationCount, collaborationEndpoint, colla
   readCollaborationId, renderCollaborationQueue, taskInvitationTrail, type CollaborationEntry, type CollaborationQueue, type InvitationAction } from './collaboration';
 
 const demoAccountKey = 'meteam-selected-demo';
+const publicCopyReturnKey = 'meteam-public-project-copy';
 const workspaceCookie = 'meteam_workspace';
 type WorkspaceHistoryState = {
   meteamWorkspace?: {userId: string; workspaceId: string};
@@ -316,12 +318,13 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     const previous = history.state?.meteamWorkspace;
     const workspaceEntry = state && ui.workspaceId ? {userId:state.user.id, workspaceId:ui.workspaceId} : undefined;
     const sameWorkspace = previous?.userId === workspaceEntry?.userId && previous?.workspaceId === workspaceEntry?.workspaceId;
-    const hasNestedView = [taskBoardQuery, 'task', collaborationQuery, 'audit', 'thread'].some(key => current.searchParams.has(key));
+    const hasNestedView = [taskBoardQuery, 'task', collaborationQuery, 'audit', 'thread', publicProjectCopyQuery].some(key => current.searchParams.has(key));
     if (current.pathname === nextPath && sameWorkspace && !(mode === 'push' && hasNestedView)) return;
     const entry: WorkspaceHistoryState = {...history.state,meteamWorkspace:workspaceEntry};
     if (mode === 'push' || ui.page !== 'profile') delete entry.meteamProfileReturn;
     current.pathname = nextPath;
     if (mode === 'push' || ui.page !== 'feedback') current.searchParams.delete('thread');
+    if (mode === 'push' || ui.page !== 'public-projects') current.searchParams.delete(publicProjectCopyQuery);
     if (mode === 'push' || ui.page !== 'project') for (const key of auditLocationKeys) current.searchParams.delete(key);
     if (mode === 'push') {
       workspaceTraversal = undefined;
@@ -1972,9 +1975,10 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     const showingFeedback = !switching && ui.page === 'feedback' && !state.user.demo;
     const showingTeamReport = !switching && ui.page === 'team-report' && teamReportAvailable();
     const showingPublicDirectory = !switching && ui.page === 'public-projects' && !state.user.demo;
+    const publicCopyKey = showingPublicDirectory ? readPublicProjectCopy(new URL(location.href)) : null;
     if (!showingFeedback) clearFeedbackPage();
     if (!showingTeamReport || teamReportPage?.accountId !== state.user.id || teamReportPage?.workspaceId !== workspace().id) clearTeamReportPage();
-    if (!showingPublicDirectory || publicDirectory?.accountId !== state.user.id) clearPublicDirectory();
+    if (!showingPublicDirectory || publicDirectory?.accountId !== state.user.id || publicDirectory.copyKey !== publicCopyKey) clearPublicDirectory();
     if (!showingGuide) clearGuideHost();
     const showRecentProjects = Boolean(currentRecentProjectScope());
     if (!showRecentProjects) stopRecentProjectRead();
@@ -2046,7 +2050,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     }
     if (showingPublicDirectory) {
       const firstLoad = !publicDirectory;
-      publicDirectory ??= createPublicProjectDirectory(state.user.id);
+      publicDirectory ??= createPublicProjectDirectory(state.user.id,publicCopyKey);
       app.querySelector('#main').append(publicDirectory.element);
       publicFocus?.focus({preventScroll:true});
       if (firstLoad) publicDirectory.refresh();
@@ -2283,7 +2287,21 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     openTask(taskContext, task.id);
   }
 
+  function restorePublicCopyHandoff() {
+    const key = sessionStorage.getItem(publicCopyReturnKey);
+    if (!key) return;
+    const url = new URL(location.href);
+    if (url.pathname !== workspacePath && url.pathname !== workspaceRoutePath('public-projects')) return;
+    sessionStorage.removeItem(publicCopyReturnKey);
+    const target = new URL(publicProjectCopyPath(key),url.origin);
+    if (!readPublicProjectCopy(target) || readPublicProjectCopy(url)) return;
+    url.pathname = target.pathname;
+    url.searchParams.set(publicProjectCopyQuery,key);
+    history.replaceState(history.state,'',url);
+    ui.page = 'public-projects';
+  }
   async function enter() {
+    restorePublicCopyHandoff();
     setTaskBoard(null);
     listScope = 'all';
     activeTaskFolder = null;
@@ -2304,6 +2322,8 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     await enter();
   }
   async function loginPage(resetToken: string | null = null, message = '', googleSetup = false, forgotPassword = false) {
+    const copyKey = readPublicProjectCopy(new URL(location.href));
+    if (copyKey) sessionStorage.setItem(publicCopyReturnKey,copyKey);
     clearBoardCardDrag();
     quickCreateDrafts.clear();
     quickCreateAccountId = undefined;
@@ -2888,6 +2908,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
   window.addEventListener('focus', pollWorkspace, listeners);
   document.addEventListener('visibilitychange', pollWorkspace, listeners);
   async function start() {
+    restorePublicCopyHandoff();
     const resetToken = readResetToken();
     if (resetToken) return loginPage(resetToken);
     const url = new URL(location.href);

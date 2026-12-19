@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { escapePublicText, renderPublicProject } from '../shared/project-publication.ts';
+import { escapePublicText, publicProjectCopyPath, renderPublicProject } from '../shared/project-publication.ts';
 import { readSnapshot, type Store } from './mongo.ts';
 import { readPublicProject } from './project-publication.ts';
 
@@ -24,6 +24,7 @@ export async function sendPublicProjectPage(store:Store, req:IncomingMessage, re
     <title>${escapePublicText(title)} · MeTeam</title><link rel="stylesheet" href="/public-project.css">
     ${content ? '<script src="/public-project-revalidate.js" defer></script>' : ''}</head><body class="public-project-page">
     <header class="public-project-header"><a href="/">MeTeam</a><span>โปรเจกต์สาธารณะ</span></header>
-    <main class="public-project-main">${content ? renderPublicProject(content) : '<h1>ไม่พบหน้าโปรเจกต์</h1><p>ลิงก์นี้ยังไม่เปิดให้เข้าถึง</p>'}</main>
+    <main class="public-project-main">${content ? renderPublicProject(content,false,content.copyable ? publicProjectCopyPath(key) : undefined)
+      : '<h1>ไม่พบหน้าโปรเจกต์</h1><p>ลิงก์นี้ยังไม่เปิดให้เข้าถึง</p>'}</main>
     </body></html>`);
 }

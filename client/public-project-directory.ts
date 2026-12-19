@@ -1,12 +1,13 @@
-import { publicProjectPath, type PublicProjectDirectory } from '../shared/project-publication';
+import { publicProjectCopyPath, publicProjectPath, type PublicProjectDirectory } from '../shared/project-publication';
+import { mountPublicProjectCopy } from './public-project-copy';
 import { apiForAccount, esc, icon, setButtonLoading } from './ui';
 
-export function createPublicProjectDirectory(accountId:string) {
+export function createPublicProjectDirectory(accountId:string,copyKey:string | null) {
   const request = apiForAccount(accountId);
   const element = document.createElement('section');
   element.className = 'public-directory';
   element.setAttribute('aria-label','โปรเจกต์สาธารณะ');
-  element.innerHTML = `<form class="public-directory-filters" role="search">
+  element.innerHTML = `${copyKey ? '<section data-public-project-copy></section>' : ''}<form class="public-directory-filters" role="search">
     <label class="field">ค้นหาโปรเจกต์สาธารณะ<input type="search" name="q" maxlength="120" placeholder="ชื่อหรือคำอธิบายโปรเจกต์"></label>
     <button type="button" class="secondary" data-followed-only aria-pressed="false">${icon('star',16)}ที่ติดตาม</button>
   </form>
@@ -19,6 +20,7 @@ export function createPublicProjectDirectory(accountId:string) {
   const pages = element.querySelector<HTMLElement>('.public-directory-pages');
   const status = element.querySelector<HTMLElement>('[role="status"]');
   const error = element.querySelector<HTMLElement>('[role="alert"]');
+  const disposeCopy = copyKey ? mountPublicProjectCopy(element.querySelector('[data-public-project-copy]'),copyKey,request) : undefined;
   let data:PublicProjectDirectory | undefined;
   let resultQuery = '';
   let followedOnly = false;
@@ -38,6 +40,7 @@ export function createPublicProjectDirectory(accountId:string) {
           <button type="button" class="secondary" data-follow-public aria-pressed="${project.followed}" aria-label="ติดตาม ${esc(project.title)}">
             ${icon('star',16)}${project.followed ? 'ติดตามแล้ว' : 'ติดตาม'}</button>
           <button type="button" class="secondary" data-copy-public>คัดลอกลิงก์</button>
+          ${project.canCopy ? `<a class="secondary" href="${esc(publicProjectCopyPath(project.key))}">คัดลอกโปรเจกต์</a>` : ''}
           ${project.canDonate ? `<a class="secondary" href="${esc(path)}#donate" target="_blank" rel="noopener noreferrer">Donate</a>` : ''}
         </div></li>`;
     }).join('')}</ul>` : `<p class="form-help">${search.value.trim() ? 'ไม่พบโปรเจกต์ที่ตรงกับคำค้น' : followedOnly ? 'ยังไม่มีโปรเจกต์สาธารณะที่ติดตาม' : 'ยังไม่มีโปรเจกต์สาธารณะ'}</p>`;
@@ -135,5 +138,5 @@ export function createPublicProjectDirectory(accountId:string) {
       if (!disposed) {button.focus({preventScroll:true}); await load(cursor,false);}
     }
   });
-  return {accountId,element,refresh:()=>void load(cursor,false),dispose(){disposed = true; clearTimeout(timer);}};
+  return {accountId,copyKey,element,refresh:()=>void load(cursor,false),dispose(){disposed = true; disposeCopy?.(); clearTimeout(timer);}};
 }

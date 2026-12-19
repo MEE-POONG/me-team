@@ -41,7 +41,7 @@ export function openProjectAccessSettings(project:Project,context:Context) {
         ${accessHeading('เฉพาะคนที่เลือก','ให้บัญชี MeTeam ที่ระบุอ่านรายละเอียดงานในโปรเจกต์','user-round')}
         <button type="button" class="secondary" data-open-project-read-share aria-haspopup="dialog">จัดการการแชร์</button></section>` : ''}
       ${context.canViewPublication ? `<section class="project-access-item" data-access-public-settings>
-        <div class="project-access-recipient">${accessHeading('หน้าสาธารณะ','เผยแพร่ให้ปรากฏในแท็บเยี่ยมชม ทุกคนเปิดลิงก์ได้โดยไม่ต้องเข้าสู่ระบบ','link')}</div>
+        <div class="project-access-recipient">${accessHeading('หน้าสาธารณะ','ทุกคนเปิดลิงก์ได้ และผู้มีบัญชี MeTeam คัดลอกโครงสร้างงาน การ์ด และหัวข้อเช็กลิสต์ที่เผยแพร่ได้','link')}</div>
         <div class="project-access-content">
           <div data-public-controls class="dialog-actions"></div><p class="form-help public-link-status" role="status"></p>
           <p class="collaboration-error" role="alert"></p>

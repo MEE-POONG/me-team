@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import type { ChecklistItem } from '../shared/task-checklist.ts';
 import { creationRequestHash, readRequestId } from './creation-request.ts';
 import { rows, type Store } from './mongo.ts';
@@ -6,6 +5,7 @@ import { submitTaskCreation } from './task-creation.ts';
 import { ApiError, noAccess } from './task-validation.ts';
 import { createTask, getTask } from './tasks.ts';
 import { workspaceOrder } from './workspace-deletion.ts';
+import { resetCopiedChecklist } from './plan-copy-checklist.ts';
 
 type PlanSource = {
   id:string; parentId:string | null; title:string; description?:string; descriptionHtml?:string | null;
@@ -88,11 +88,7 @@ export async function copyTeamPlan(store:Store,actorId:string,taskId:string,requ
   }
   // Reset progress and point checklist entries only at copies in the personal plan.
   for (const [copied,items] of checklists) {
-    const checklist = items.flatMap(({title,description,linkedTaskId})=>{
-      const newLink = linkedTaskId && copies.get(linkedTaskId);
-      if (linkedTaskId && !newLink) return [];
-      return [{id:randomUUID(),title,description:description ?? '',done:false,...(newLink && {linkedTaskId:newLink})}];
-    });
+    const checklist = resetCopiedChecklist(items,copies);
     if (checklist.length) await tasks.updateOne({_id:copied},{$set:{checklist}},options);
   }
   return {id:result.id};

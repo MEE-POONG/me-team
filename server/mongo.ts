@@ -55,6 +55,7 @@ const indexes:Record<string,IndexDescription[]> = {
   project_operation_receipts:[{key:{expiresAt:1},expireAfterSeconds:0}],
   publication_receipts:[{key:{workspaceId:1}}, {key:{projectId:1}}, {key:{expiresAt:1},expireAfterSeconds:0}],
   public_project_follows:[{key:{projectId:1}},{key:{workspaceId:1}}],
+  public_project_template_tasks:[{key:{templateId:1,position:1}},{key:{projectId:1}},{key:{workspaceId:1}}],
   task_folders:[{key:{userId:1,seq:-1}}],
   task_folder_links:[{key:{userId:1,taskId:1},unique:true},{key:{userId:1,folderId:1}}],
   comments:[{key:{taskId:1,seq:1}},{key:{taskId:1,createdAt:-1}},{key:{taskId:1,authorId:1,requestId:1},unique:true,

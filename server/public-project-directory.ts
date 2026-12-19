@@ -4,7 +4,7 @@ import { publicDonateTarget, type StoredProjectDonate } from './project-donate.t
 import { ApiError, noAccess, stringField } from './task-validation.ts';
 
 type Actor = {id:string; demo:boolean};
-type Entry = {_id:string; creatorId?:string; donation?:StoredProjectDonate; key:string; title:string; summary:string; followed:boolean};
+type Entry = {_id:string; creatorId?:string; donation?:StoredProjectDonate; key:string; title:string; summary:string; followed:boolean; canCopy:boolean};
 const pageSize = 24;
 const publicListing = {'publication.status':'published','publication.directoryListed':true,demoSeed:{$ne:true}};
 const options = (store:Store) => ({session:store.session});
@@ -21,7 +21,7 @@ export async function readPublicProjectDirectory(store:Store,actor:Actor,search:
     {$match:{...publicListing,...searchFields}},
     {$sort:{'publication.decisionAt':-1,_id:1}},
     {$project:{workspaceId:1,creatorId:1,donation:1,key:'$publication.key',
-      title:'$publication.snapshot.title',summary:'$publication.snapshot.summary'}},
+      title:'$publication.snapshot.title',summary:'$publication.snapshot.summary',canCopy:{$eq:[{$type:'$publication.templateId'},'string']}}},
     {$lookup:{from:'workspaces',localField:'workspaceId',foreignField:'_id',as:'team',
       pipeline:[{$match:{type:'group'}},{$project:{_id:1}}]}},
     {$match:{'team.0':{$exists:true}}},
@@ -32,7 +32,8 @@ export async function readPublicProjectDirectory(store:Store,actor:Actor,search:
     {$set:{followed:{$gt:[{$size:'$follow'},0]}}},
   ],options(store)).toArray();
   return {page,hasNext:projects.length > pageSize,projects:projects.slice(0,pageSize).map(project=>({
-    key:project.key,title:project.title,summary:project.summary,followed:project.followed,canDonate:Boolean(publicDonateTarget(project)),
+    key:project.key,title:project.title,summary:project.summary,followed:project.followed,
+    canDonate:Boolean(publicDonateTarget(project)),canCopy:project.canCopy,
   }))};
 }
 

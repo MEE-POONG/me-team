@@ -18,6 +18,7 @@ export function mountProjectPublicVisibility(section:HTMLElement,project:Project
     controls.innerHTML = `${view.path ? `<a class="secondary" href="${esc(view.path)}" target="_blank" rel="noopener noreferrer">เปิดหน้าสาธารณะ</a>
       <button type="button" class="secondary" data-copy-public-link>คัดลอกลิงก์</button>` : ''}
       ${canPublish && !view.listed ? '<button type="button" class="primary" data-change-public="open">เผยแพร่สาธารณะ</button>' : ''}
+      ${canPublish && view.listed && !view.copyable ? '<button type="button" class="secondary" data-change-public="copy">เปิดให้คัดลอกโปรเจกต์</button>' : ''}
       ${canPublish && view.published ? '<button type="button" class="secondary" data-change-public="close">ปิดเผยแพร่สาธารณะ</button>' : ''}
       ${!view.published && !canPublish ? '<p class="form-help">ยังไม่ได้เผยแพร่</p>' : ''}`;
   }
@@ -58,16 +59,17 @@ export function mountProjectPublicVisibility(section:HTMLElement,project:Project
       return;
     }
     if (!button.hasAttribute('data-change-public') || !canPublish) return;
-    const published = button.dataset.changePublic === 'open';
+    const allowCopy = button.dataset.changePublic === 'copy';
+    const published = button.dataset.changePublic !== 'close';
     busy = true;
     section.dataset.saving = 'true';
     error.textContent = status.textContent = '';
     setButtonLoading(button,true);
     try {
-      const next = await request<PublicProjectVisibility>(endpoint,'PATCH',{published,revision:view.revision,expectedWorkspaceId:project.workspaceId});
+      const next = await request<PublicProjectVisibility>(endpoint,'PATCH',{published,allowCopy,revision:view.revision,expectedWorkspaceId:project.workspaceId});
       if (!dialog.open) return;
       render(next);
-      status.textContent = next.published ? 'เผยแพร่สาธารณะแล้ว' : 'ปิดเผยแพร่สาธารณะแล้ว';
+      status.textContent = allowCopy ? 'เปิดให้คัดลอกโปรเจกต์แล้ว' : next.published ? 'เผยแพร่สาธารณะแล้ว' : 'ปิดเผยแพร่สาธารณะแล้ว';
       controls.querySelector<HTMLElement>('[data-change-public]')?.focus({preventScroll:true});
       await refresh().catch(()=>{});
     } catch (failure) {
