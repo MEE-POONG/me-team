@@ -28,18 +28,22 @@ export type PublicationView = {
 
 export type PublicProjectVisibility = {published:boolean; listed:boolean; copyable:boolean; revision:string | null; path?:string};
 
+export type PublicProjectPerson = {name:string; imageUrl?:string};
 export type PublicProjectDirectory = {
-  projects:{key:string; title:string; summary:string; followed:boolean; canDonate:boolean; canCopy:boolean}[];
+  projects:{key:string; title:string; summary:string; publishedAt?:string; taskCount:number;
+    color?:string; cover?:true; people?:PublicProjectPerson[]; progress?:{total:number;done:number;doing:number;featured?:string;featuredDoing?:boolean};
+    followed:boolean; canDonate:boolean; canCopy:boolean}[];
   page:number;
   hasNext:boolean;
 };
 
+export const publicProjectDirectoryPath = '/public/projects';
 export const publicProjectKeyPattern = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
 export const publicProjectCopyQuery = 'copyProject';
 const publicProjectKey = new RegExp(`^${publicProjectKeyPattern}$`);
 
 export function publicProjectPath(key:string) {
-  return `/public/projects/${encodeURIComponent(key)}`;
+  return `${publicProjectDirectoryPath}/${encodeURIComponent(key)}`;
 }
 
 export const publicProjectPage = new RegExp(`^/public/projects/(${publicProjectKeyPattern})/?$`);

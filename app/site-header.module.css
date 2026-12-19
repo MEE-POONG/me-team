@@ -122,7 +122,8 @@
     gap: 4px 10px;
   }
 
-  .guideLink {
+  .guideLink,
+  .visitLink {
     justify-content: center;
     text-align: center;
     white-space: normal;

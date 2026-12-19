@@ -2,6 +2,7 @@ import { api, apiForAccount, apiJson, ApiError, avatar, canMoveAcrossBoardColumn
 import { BoardMoveUnconfirmed, createBoardMove, sendBoardMove, type BoardMoveRequest } from './board-move';
 import { readWorkspaceData, readWorkspaceNotifications, readWorkspaceSnapshot, readWorkspaceState } from './workspace-state';
 import { projectScopeForRoute, sharedOverviewScope, type WorkspaceScope } from '../shared/workspace-state';
+import { renderWorkspaceProjectHeader } from '../shared/workspace-view-markup';
 import { readResetToken } from './recovery';
 import { closeTaskDialog, openTask, refreshOpenTaskComments, syncTaskAccess } from './task';
 import { clearQuickCreateDrafts, quickCreateDraftKey, quickCreateRequestLifetime, readQuickCreateDrafts, writeQuickCreateDraft,
@@ -22,7 +23,7 @@ import { openAdvisorTask } from './advisor-task';
 import { openProjectSequence } from './project-sequence';
 import { auditLocationKeys, openProjectAudit, writeAuditLocation } from './project-audit';
 import { openProjectAccessSettings } from './project-access-settings';
-import { createPublicProjectDirectory } from './public-project-directory';
+import { createPublicProjectDirectory, publicDirectoryTitle } from './public-project-directory';
 import { clearPublicationDrafts } from './publication-draft';
 import { clearFeedbackDraft, clearFeedbackReceipt } from './feedback-dialog';
 import { createFeedbackPage, readFeedbackThreadLocation } from './feedback-page';
@@ -141,7 +142,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
   let activeTaskFolder: string | null = null;
   let selectedDueDate = '';
   const sharedPage = 'งานที่แชร์กับฉัน';
-  const pageNames = { overview: 'ภาพรวมงาน', 'team-report': 'รายงานการทำงานของทีม', tasks: 'รายการงาน', mine: 'งานของฉัน', shared: sharedPage, 'public-projects':'เยี่ยมชมงานสาธารณะ', inbox: 'การแจ้งเตือน', feedback: 'ข้อเสนอแนะ', trash: 'ถังขยะ', profile: 'แก้ไขโปรไฟล์', project: 'โปรเจกต์', projects: 'โปรเจกต์ทั้งหมด', guide: 'คู่มือการใช้งาน' };
+  const pageNames = { overview: 'ภาพรวมงาน', 'team-report': 'รายงานการทำงานของทีม', tasks: 'รายการงาน', mine: 'งานของฉัน', shared: sharedPage, 'public-projects':publicDirectoryTitle, inbox: 'การแจ้งเตือน', feedback: 'ข้อเสนอแนะ', trash: 'ถังขยะ', profile: 'แก้ไขโปรไฟล์', project: 'โปรเจกต์', projects: 'โปรเจกต์ทั้งหมด', guide: 'คู่มือการใช้งาน' };
   const subtaskTabs = [
     ['board', 'columns-3', 'บอร์ดงาน'],
     ['calendar', 'calendar-days', 'ปฏิทิน'],
@@ -708,15 +709,16 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
       const canSetSequence = canEditProjectSequence(ws.type,ws.role);
       const sequenceControl = canSetSequence ? `<button type="button" class="secondary" data-action="project-sequence" aria-haspopup="dialog">${icon('route',16)}ลำดับงาน</button>` : '';
       const auditControl = allowsProjectAudit(state,p) ? `<button type="button" class="secondary" data-action="project-audit" aria-haspopup="dialog">${icon('history',16)}ประวัติโปรเจกต์</button>` : '';
-      header = `<header class="project-heading team-project-heading"><div class="project-identity">
-      <span class="project-symbol" style="--project:${projectColor(p.color)}">${cover ? `<img src="${esc(cover)}" alt="">` : icon('folder', 22)}</span>
-      <div><h1 id="task-page-title" tabindex="-1">${esc(p.name)}</h1>
+      header = renderWorkspaceProjectHeader({
+      symbol:`<span class="project-symbol" style="--project:${projectColor(p.color)}">${cover ? `<img src="${esc(cover)}" alt="">` : icon('folder',22)}</span>`,
+      identity:`<h1 id="task-page-title" tabindex="-1">${esc(p.name)}</h1>
       ${p.teamPublicationOnly ? '<p class="form-help">เปิดให้สมาชิกในทีมอ่าน</p>' : ''}
       ${joinStatus ? `<p class="form-help" role="status">${joinStatus}</p>` : ''}
       <div class="project-completion"><span>เสร็จ ${done} จาก ${tasks.length} งาน</span><strong>${percent}%</strong>
         ${tasks.length ? `<progress aria-label="งานในโปรเจกต์ที่เสร็จแล้ว" value="${done}" max="${tasks.length}"></progress>` : ''}
-      </div>${assignees.length ? `<p class="project-assignees"><b>ผู้รับผิดชอบ</b> ${esc(assignees.map(person => person.name).join(', '))}</p>` : ''}</div></div>
-      <div class="heading-actions">${sequenceControl}${auditControl}${mcpControl}${settingsControl}${deleteControl}${joinControl}<div class="heading-actions project-work-actions">${createButton}</div></div></header>${projectDetailsOverview(p)}`;
+      </div>${assignees.length ? `<p class="project-assignees"><b>ผู้รับผิดชอบ</b> ${esc(assignees.map(person => person.name).join(', '))}</p>` : ''}`,
+      actions:`${sequenceControl}${auditControl}${mcpControl}${settingsControl}${deleteControl}${joinControl}<div class="heading-actions project-work-actions">${createButton}</div>`,
+    })+projectDetailsOverview(p);
     } else if (ui.page === 'mine') {
       const day = new Intl.DateTimeFormat('th-TH', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Bangkok' }).format(new Date());
       const createProject = state.workspaces.some(isProjectDestination)
@@ -1991,7 +1993,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
       : ui.page === 'projects' ? workspaceProjectsSkeleton(workspaceProjects().length)
       : ui.page === 'team-report' ? teamReportSkeleton()
       : ui.page === 'profile' ? contentSkeleton('กำลังโหลดโปรไฟล์…','form') : contentSkeleton('กำลังโหลดรายการงาน…','detail'))
-      : showingPublicDirectory ? `<div class="heading basic"><div><h1>${pageNames['public-projects']}</h1></div></div>${workSections()}`
+      : showingPublicDirectory ? workSections()
       : ui.page === 'profile' || showingGuide || showingFeedback || showingTeamReport ? '' : parent ? taskBoardPage(parent)
       : ui.page === 'overview' ? renderOverview(state.tasks.filter(t=>t.workspaceId === ui.workspaceId), state.people, workspace(), selectedDueDate,
           showRecentProjects ? `<div data-recent-workspace-projects>${recentWorkspaceProjectsMarkup()}</div>` : '',teamReportAvailable())

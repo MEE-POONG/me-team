@@ -409,10 +409,13 @@
 .mt-board-people { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .mt-board-people .mt-avatars { gap: 3px; }
 .mt-board-people .mt-avatars > * { width: 22px; height: 22px; margin: 0; box-shadow: none; }
-.mt-view .mt-board-roster-trigger { padding: 0 7px; min-width: 26px; min-height: 26px; border: 1px solid var(--line);
-  border-radius: 6px; background: var(--surface); color: var(--muted); font-size: 11px; }
+.mt-view .mt-board-roster-trigger { display: inline-flex; align-items: center; justify-content: center;
+  padding: 2px 3px; min-width: 30px; min-height: 30px; border: 0; border-radius: 999px; background: transparent; }
 .mt-board-people:has(.mt-board-roster:popover-open) .mt-board-roster-trigger, .mt-board-roster-trigger:is(:hover,:focus-visible) {
-  background: var(--accent-soft); color: var(--accent-strong); }
+  background: var(--accent-soft); }
+@media (pointer: coarse) {
+  .mt-view .mt-board-roster-trigger { min-width: 44px; min-height: 44px; }
+}
 .mt-board-roster { position: fixed; inset: auto; margin: 0; width: 272px; max-width: calc(100vw - 16px); overflow: auto;
   padding: 9px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface); color: var(--text); box-shadow: var(--shadow); }
 .mt-board-roster > header { display: flex; justify-content: space-between; align-items: center; gap: 8px; }

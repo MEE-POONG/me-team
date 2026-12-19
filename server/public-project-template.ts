@@ -44,7 +44,7 @@ export async function discardPublicProjectTemplate(store:Store,projectId:string,
 
 export function readPublicTemplateStructure(store:Store,project:SourceProject,templateId:string) {
   return templates(store).find({templateId,workspaceId:project.workspaceId,projectId:project._id},options(store))
-    .project<Pick<PublicTemplateTask,'sourceId'|'parentId'|'checklist'>>({_id:0,sourceId:1,parentId:1,checklist:1})
+    .project<Pick<PublicTemplateTask,'sourceId'|'parentId'|'boardOnly'|'checklist'>>({_id:0,sourceId:1,parentId:1,boardOnly:1,checklist:1})
     .toArray();
 }
 

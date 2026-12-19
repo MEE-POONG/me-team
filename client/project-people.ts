@@ -117,11 +117,11 @@ function memberPanel(panel: HTMLElement, project: Project, workspace: Workspace,
     if (accepted.has(person.id) || entries.length) labels.push('ตอบรับแล้ว');
     let control = '';
     const managesOwnerParticipation = team && owner && workspace.role === 'owner' && project.canManage;
-    if (!team && person.id === user.id && !user.demo && !owner) {
-      control = `<form data-people-mutation="members"><input type="hidden" name="action" value="leave">
+    if (person.id === user.id && !user.demo && (team || !owner)) {
+      control = `<form data-people-mutation="members" data-team-owner="${team && owner}"><input type="hidden" name="action" value="leave">
           <input type="hidden" name="expectedRole" value="${role}">
           <input type="hidden" name="expectedWorkspaceId" value="${esc(workspace.id)}">
-          <button class="secondary danger" type="submit">ถอนตัว</button></form>`;
+          <button class="secondary danger" type="submit">ถอนตัวจากโปรเจกต์</button></form>`;
     } else if (managesOwnerParticipation || !owner && !creator && project.canManage && person.id !== user.id) {
       control = roleControl('members', person.id, person.name, role,
         project.canManageManagers ? memberRoles : [], project.canManageManagers || !managers.has(person.id));
@@ -464,7 +464,9 @@ export function openProjectPeople(project: Project, workspace: Workspace, contex
           if (action === 'leave' || action === 'remove') {
             const leaving = action === 'leave';
             const confirmed = await confirmAction(leaving
-              ? 'คุณจะเสียสิทธิ์จากการเป็นสมาชิกโปรเจกต์ และชื่อคุณจะถูกนำออกจากงานที่ได้รับมอบหมาย'
+              ? form.dataset.teamOwner === 'true'
+                ? 'ชื่อของคุณจะออกจากรายชื่อสมาชิกโปรเจกต์ โปรเจกต์และงานทั้งหมดจะอยู่ต่อ คุณยังเข้าถึงได้ในฐานะหัวหน้าทีม'
+                : 'โปรเจกต์และงานทั้งหมดจะอยู่ต่อ สิทธิ์จากการเป็นสมาชิกโปรเจกต์จะสิ้นสุด และชื่อคุณจะถูกนำออกจากงานที่ได้รับมอบหมาย'
               : 'ผู้ร่วมงานจะเสียสิทธิ์ที่ได้รับจากบทบาทนี้', {
               title: leaving ? 'ถอนตัวจากโปรเจกต์?' : 'นำออกจากโปรเจกต์?',
               confirmLabel: leaving ? 'ถอนตัว' : 'นำออก', destructive: true,

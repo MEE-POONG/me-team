@@ -1650,10 +1650,11 @@ test('public project drafts include all eligible work and require review again w
   assert.equal(response.status,200);
   const html = await response.text();
   assert.match(html,/mt-task-grid.*งานหลัก.*งานเพิ่มก่อนส่ง.*งานเพิ่มก่อนอนุมัติ/s);
-  assert.doesNotMatch(html,/การ์ดในบอร์ด|งานเพิ่มหลังอนุมัติ|งานจำกัดสิทธิ์|งานที่ลบแล้ว|รายละเอียดภายใน/);
+  assert.doesNotMatch(html,/การ์ดในบอร์ด/);
+  assert.doesNotMatch(html,/งานเพิ่มหลังอนุมัติ|งานจำกัดสิทธิ์|งานที่ลบแล้ว|รายละเอียดภายใน/);
   const board = await fetch(`${owner.origin}${approved.path}?board=1`);
   assert.equal(board.status,200);
-  assert.match(await board.text(),/mt-subtask-board.*href="[^"]+board=1&amp;card=2"><strong>การ์ดในบอร์ด<\/strong>/s);
+  assert.match(await board.text(),/mt-subtask-board.*class="mt-board-open"[^>]+href="[^"]+board=1&amp;card=2">\s*<span><strong>การ์ดในบอร์ด<\/strong>/s);
 });
 
 test('publication retries acknowledge committed submissions and decisions without repeating their effects',async t=>{
@@ -1912,7 +1913,7 @@ test('direct public projects can be found and followed and expose payment detail
   const {id:workspaceId} = await owner.call('POST','workspaces',{name:'ทีมเผยแพร่ทันที',type:'group'},201);
   const {token} = await owner.call('POST',`workspaces/${workspaceId}/invites`);
   await member.call('POST','join',{token});
-  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'คู่มือ [MeTeam]',description:'ข้อความภายในทีม'},201);
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'คู่มือ [MeTeam]',color:'#438d7e',description:'คำอธิบายต้นฉบับ'},201);
   const {id:taskId} = await owner.call('POST','tasks',{workspaceId,projectId,title:'งานเผยแพร่'},201);
   const {id:restrictedId} = await owner.call('POST','tasks',{workspaceId,projectId,title:'งานจำกัดสิทธิ์'},201);
   const access = `tasks/${restrictedId}/work-access`;
@@ -1926,6 +1927,7 @@ test('direct public projects can be found and followed and expose payment detail
   await owner.call('PATCH',donate,{enabled:true,payment:bank,revision:null},409);
   await member.call('PATCH',path,{published:true,revision:null},403);
   await anonymous.call('GET',directory,undefined,401);
+  assert.deepEqual((await anonymous.call('GET','public/projects')).projects,[]);
   assert.deepEqual(await search(),[]);
   const published = await owner.call('PATCH',path,{published:true,revision:null,expectedWorkspaceId:workspaceId});
   assert.equal(published.listed,true);
@@ -1934,13 +1936,20 @@ test('direct public projects can be found and followed and expose payment detail
   const key = read.split('/').at(-1);
   assert.deepEqual(await anonymous.call('GET',read),{title:'คู่มือ [MeTeam]',summary:'',tasks:[{title:'งานเผยแพร่'}],copyable:true});
   await visitor.call('GET',`tasks/${taskId}`,undefined,404);
-  assert.deepEqual(await search(visitor,'[MeTeam]'),[{key,title:'คู่มือ [MeTeam]',summary:'',followed:false,canDonate:false,canCopy:true}]);
-  assert.deepEqual(await search(visitor,'ข้อความภายในทีม'),[]);
+  const listing = await search(visitor,'[MeTeam]');
+  assert.ok(Number.isFinite(Date.parse(listing[0].publishedAt)));
+  assert.deepEqual(listing,[{key,title:'คู่มือ [MeTeam]',summary:'คำอธิบายต้นฉบับ',publishedAt:listing[0].publishedAt,
+    taskCount:1,followed:false,canDonate:false,canCopy:true,color:'#438d7e',people:[{name:'สมาชิก'}],
+    progress:{total:1,done:0,doing:0}}]);
+  assert.deepEqual((await anonymous.call('GET','public/projects?q=%5BMeTeam%5D')).projects,listing);
+  assert.deepEqual((await anonymous.call('GET','public/projects?q='+encodeURIComponent('คำอธิบายต้นฉบับ'))).projects,listing);
+  assert.deepEqual(await search(visitor,'งานจำกัดสิทธิ์'),[]);
   assert.deepEqual(await search(visitor,'.*'),[]);
   const follow = `${directory}/${key}/follow`;
   await visitor.call('PATCH',follow,{followed:true});
   await visitor.call('PATCH',follow,{followed:true});
   assert.deepEqual((await search(visitor,'',true)).map(project=>project.key),[key]);
+  assert.deepEqual((await anonymous.call('GET','public/projects?followed=1')).projects,listing);
   assert.deepEqual(await search(member,'',true),[]);
   await visitor.call('PATCH',follow,{followed:false});
   assert.deepEqual(await search(visitor,'',true),[]);
@@ -1961,6 +1970,7 @@ test('direct public projects can be found and followed and expose payment detail
   assert.doesNotMatch(JSON.stringify(await owner.call('GET',`projects/${projectId}/audit?entity=donate`)),/0800000000|0001234567|ธนาคารทดสอบ/);
   const closed = await owner.call('PATCH',path,{published:false,revision:published.revision});
   assert.deepEqual(await search(visitor,'',true),[]);
+  assert.deepEqual((await anonymous.call('GET','public/projects')).projects,[]);
   await visitor.call('PATCH',follow,{followed:true},404);
   await anonymous.call('GET',read,undefined,404);
   const settings = await owner.call('GET',donate);
@@ -1979,6 +1989,7 @@ test('direct public projects can be found and followed and expose payment detail
   const requested = await owner.call('POST',legacyPath,{...draft,previewRevision:preview.revision});
   const approved = (await owner.call('PATCH',legacyPath,{action:'approve',revision:requested.publication.revision,reason:'ตรวจแล้ว'})).publication;
   assert.deepEqual(await search(visitor,'คำอธิบายสาธารณะ'),[]);
+  assert.deepEqual((await anonymous.call('GET','public/projects?q='+encodeURIComponent('คำอธิบายสาธารณะ'))).projects,[]);
   await anonymous.call('GET',approved.path.slice(1));
   const listed = await owner.call('PATCH',`${legacyPath}/visibility`,{published:true,revision:approved.revision});
   assert.equal(listed.path,approved.path);
@@ -1988,25 +1999,33 @@ test('direct public projects can be found and followed and expose payment detail
 test('a public project copy preserves the published work structure and starts cards and checklists fresh',async t=>{
   const client = await fixture(t);
   const owner = client(), visitor = client(), anonymous = client();
-  await owner.register('public-copy-owner@example.test');
+  const {id:workerId} = await owner.register('public-copy-owner@example.test');
+  await rows(owner.store,'users').updateOne({_id:workerId},{$set:{name:'ผู้ทำงาน <ตัวอย่าง>'}});
   await visitor.register('public-copy-visitor@example.test');
   const {id:workspaceId} = await owner.call('POST','workspaces',{type:'group',name:'ทีมต้นแบบ'},201);
-  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'คู่มือจัดงาน',description:'คำอธิบายภายใน'},201);
+  const {id:projectId} = await owner.call('POST','projects',{workspaceId,name:'คู่มือจัดงาน',description:'ภาพรวมคู่มือจัดงาน'},201);
   const create = (title:string,extra = {})=>owner.call('POST','tasks',{workspaceId,projectId,title,...extra},201);
   const {id:work} = await create('วางแผนงาน',{description:'รายละเอียดภายใน'});
-  const {id:card} = await create('การ์ดเตรียมของ',{parentId:work,boardOnly:true});
+  const {id:card} = await create('การ์ดเตรียมของ',{parentId:work,boardOnly:true,assigneeIds:[workerId],
+    descriptionHtml:'<p><strong>ข้อมูลการเตรียมของ</strong> ใช้เทียบรายการ</p>'});
   const {id:child} = await create('สั่งของ',{parentId:card});
   const {id:restricted} = await create('งานเปลี่ยนเป็นส่วนตัว');
   const checklist = `tasks/${card}/checklist`;
-  const {id:itemId} = (await owner.call('PATCH',checklist,{action:'add',title:'ตรวจรายการของ',description:'บันทึกภายใน'})).checklist[0];
+  const {id:itemId} = (await owner.call('PATCH',checklist,{action:'add',title:'ตรวจรายการของ',description:'บันทึกรายการของ'})).checklist[0];
   await owner.call('PATCH',checklist,{action:'toggle',itemId,done:true});
-  await owner.call('POST',`tasks/${card}/comments`,{body:'ความเห็นภายใน'},201);
+  await owner.call('POST',`tasks/${card}/comments`,{body:'ความเห็นเกี่ยวกับการเตรียมของ'},201);
+  const attachment = new FormData();
+  attachment.append('files',new File(['public attachment bytes'],'รายการของ.txt',{type:'text/plain'}));
+  assert.equal((await owner.request('POST',`tasks/${card}/files`,attachment)).status,201);
+  const {attachments:[file]} = await owner.call('GET',`tasks/${card}`);
   await owner.advance(child,'doing');
   const settings = `projects/${projectId}/publication/visibility`;
   const published = await owner.call('PATCH',settings,{published:true,revision:null});
   assert.equal(published.copyable,true);
   assert.equal(await rows(owner.store,'public_project_template_tasks').countDocuments({projectId}),4);
   await owner.call('PATCH',checklist,{action:'add',title:'เช็กลิสต์เพิ่มหลังเผยแพร่'});
+  const {id:liveBoard} = await create('งานเพิ่มหลังเผยแพร่จริง',{parentId:card});
+  await create('การ์ดเพิ่มในงานย่อย',{parentId:liveBoard,boardOnly:true});
   const access = `tasks/${restricted}/work-access`;
   await owner.call('PATCH',access,{revision:(await owner.call('GET',access)).revision,memberIds:[]});
   const key = published.path.split('/').at(-1);
@@ -2017,18 +2036,45 @@ test('a public project copy preserves the published work structure and starts ca
   await visitor.call('GET',`tasks/${card}`,undefined,404);
   const html = await (await fetch(owner.origin+published.path)).text();
   assert.match(html,new RegExp(`/workspace/mine/public\\?copyProject=${key}">คัดลอกโปรเจกต์`));
-  assert.doesNotMatch(html,/ตรวจรายการของ|บันทึกภายใน|เปลี่ยนเป็นส่วนตัว/);
+  assert.match(html,/ภาพรวมคู่มือจัดงาน.*วางแผนงาน.*รายละเอียดภายใน/s);
+  assert.doesNotMatch(html,/การ์ดเตรียมของ|สั่งของ|ตรวจรายการของ|เปลี่ยนเป็นส่วนตัว/);
   const publicUrl = owner.origin+published.path;
-  assert.match(await (await fetch(`${publicUrl}?view=list`)).text(),/public-work-list.*วางแผนงาน/s);
+  const boardHtml = await (await fetch(`${publicUrl}?board=1`)).text();
+  assert.deepEqual([...boardHtml.matchAll(/data-lane="([^"]+)"/g)].map(match=>match[1]),['todo','doing','done']);
+  assert.doesNotMatch(boardHtml,/data-board-drag-card|data-column-drag|data-column-action|draggable="true"/);
+  const livePath = boardHtml.match(/href="([^"]+\?board=w[0-9a-f]+)"[^>]*>\s*<svg[^]*?<span data-work-title>งานเพิ่มหลังเผยแพร่จริง<\/span>/)?.[1];
+  assert.ok(livePath);
+  assert.match(await (await fetch(owner.origin+livePath)).text(),/mt-board-card.*การ์ดเพิ่มในงานย่อย/s);
+  assert.equal((await anonymous.call('GET','public/projects')).projects[0].taskCount,5);
+  assert.ok((await anonymous.call('GET',published.path.slice(1))).tasks.some(task=>task.title === 'งานเพิ่มหลังเผยแพร่จริง'));
+  const listHtml = await (await fetch(`${publicUrl}?view=list`)).text();
+  assert.match(listHtml,/public-work-list.*mt-table.*วางแผนงาน/s);
+  assert.doesNotMatch(listHtml,/การ์ดเตรียมของ|สั่งของ/);
+  assert.match(boardHtml,/task-board-heading.*mt-subtask-board.*การ์ดเตรียมของ.*board=3">.*?<span data-work-title>สั่งของ<\/span>/s);
+  assert.match(await (await fetch(`${publicUrl}?detail=1`)).text(),/<dialog[^>]+td-dialog.*td-title[^>]*>วางแผนงาน.*การ์ดและงานย่อย.*board=1&amp;card=2/s);
   const publicCardUrl = `${publicUrl}?board=1&card=2`;
   const publicCard = await fetch(publicCardUrl);
   assert.equal(publicCard.status,200);
   assert.match(publicCard.headers.get('cache-control'),/no-store/);
   const cardHtml = await publicCard.text();
-  assert.match(cardHtml,/เช็กลิสต์.*ตรวจรายการของ.*href="[^"]+board=3">สั่งของ<\/a>/s);
-  assert.doesNotMatch(cardHtml,/บันทึกภายใน|ความเห็นภายใน|เช็กลิสต์เพิ่มหลังเผยแพร่|กำลังทำ|รอดำเนินการ/);
+  const dialog = cardHtml.match(/<dialog[\s\S]*?<\/dialog>/)?.[0];
+  assert.ok(dialog);
+  assert.match(dialog,/td-title[^>]*>การ์ดเตรียมของ.*เช็กลิสต์.*href="[^"]+board=3"><span>สั่งของ<\/span>.*ตรวจรายการของ/s);
+  assert.equal(dialog.match(/<span>สั่งของ<\/span>/g)?.length,1);
+  assert.match(dialog,/ผู้ทำงาน &lt;ตัวอย่าง&gt;[^]*ผู้รับผิดชอบ/);
+  assert.match(dialog,/กำลังทำ/);
+  assert.match(dialog,/เช็กลิสต์เพิ่มหลังเผยแพร่/);
+  assert.match(dialog,/<strong>ข้อมูลการเตรียมของ<\/strong>.*บันทึกรายการของ.*ความเห็นเกี่ยวกับการเตรียมของ/s);
+  assert.doesNotMatch(cardHtml,/เพิ่มงานย่อย|ตั้งค่าโปรเจกต์|public-copy-owner@example\.test/);
+  const publicFileUrl = `${owner.origin}/api${published.path}/work/2/files/${file.id}`;
+  const publicFile = await fetch(publicFileUrl);
+  assert.equal(publicFile.status,200);
+  assert.match(publicFile.headers.get('content-disposition'),/^attachment/);
+  assert.equal(await publicFile.text(),'public attachment bytes');
+  assert.equal((await fetch(publicFileUrl.replace('/work/2/','/work/4/'))).status,404);
   assert.equal((await fetch(`${publicUrl}?board=1&card=3`)).status,404);
   assert.equal((await fetch(`${publicUrl}?board=4`)).status,404);
+  assert.equal((await fetch(`${publicUrl}?detail=4`)).status,404);
   const [copy,replayed] = await Promise.all([visitor.call('POST',copyPath,request),visitor.call('POST',copyPath,request)]);
   assert.deepEqual(replayed,copy);
   const copied = await visitor.call('GET',`state?view=summary&projectId=${copy.id}`);
@@ -2056,9 +2102,25 @@ test('a public project copy preserves the published work structure and starts ca
   assert.equal((await owner.call('GET',`tasks/${card}`)).checklist.find(item=>item.id===itemId).done,true);
   await owner.call('DELETE',`tasks/${child}`,{version:(await owner.call('GET',`tasks/${child}`)).version});
   assert.doesNotMatch(await (await fetch(publicCardUrl)).text(),/สั่งของ/);
+  assert.doesNotMatch(await (await fetch(publicUrl)).text(),/สั่งของ/);
   assert.equal((await fetch(`${publicUrl}?board=3`)).status,404);
+  assert.equal((await fetch(owner.origin+livePath)).status,200);
+  const boardApi = `tasks/${work}/board`;
+  await owner.call('PATCH',boardApi,{action:'add',title:'คอลัมน์ตรวจงาน'});
+  const custom = (await owner.state()).tasks.find(task=>task.id === work).board.columns[0];
+  await owner.call('PATCH',boardApi,{action:'reorder',columnId:custom.id,targetColumnId:'todo',expectedOrder:['todo','doing','done',custom.id]});
+  await owner.call('PATCH',boardApi,{action:'place',taskId:card,columnId:custom.id,sourceColumnId:'todo',confirmResponsibility:true});
+  const updatedBoard = await (await fetch(`${publicUrl}?board=1`)).text();
+  assert.deepEqual([...updatedBoard.matchAll(/data-lane="([^"]+)"/g)].map(match=>match[1]),[custom.id,'todo','doing','done']);
+  assert.match(updatedBoard.split('data-lane="todo"')[0],/คอลัมน์ตรวจงาน.*การ์ดเตรียมของ/s);
+  const {id:folder} = await owner.call('POST',`projects/${projectId}/task-folders`,{name:'โฟลเดอร์แผนงาน'});
+  await owner.call('PATCH',`tasks/${work}/folder`,{projectId,projectFolderId:folder});
+  const folderPage = await (await fetch(`${publicUrl}?folder=${folder}&view=list`)).text();
+  assert.match(folderPage,/task-folder-bar.*aria-current="page"[^>]*>.*โฟลเดอร์แผนงาน.*วางแผนงาน/s);
+  assert.doesNotMatch(folderPage,/การ์ดเตรียมของ|งานเปลี่ยนเป็นส่วนตัว/);
   await owner.call('PATCH',settings,{published:false,revision:published.revision});
   assert.equal((await fetch(publicCardUrl)).status,404);
+  assert.equal((await fetch(publicFileUrl)).status,404);
   assert.equal(await rows(owner.store,'public_project_template_tasks').countDocuments({projectId}),0);
   await visitor.call('POST',copyPath,{requestId:randomUUID().replaceAll('-','')},404);
   assert.deepEqual(await visitor.call('POST',copyPath,request),copy);
@@ -4576,6 +4638,7 @@ test('project members can leave their own project while retaining team membershi
   assert.equal(await rows(owner.store,'project_audit').countDocuments({projectId,entityId:memberId,actorId:memberId,'after.role':null}),1);
   await member.call('PATCH',path,{action:'remove',userId:creatorId},403);
 
+  const publication = await owner.call('PATCH',`projects/${projectId}/publication/visibility`,{published:true,revision:null});
   await creator.call('PATCH',path,leave);
   const after = await creator.state();
   assert.equal(after.projects.find(project=>project.id===projectId).canManage,false);
@@ -4583,6 +4646,10 @@ test('project members can leave their own project while retaining team membershi
   assert.ok(!after.tasks.some(task=>task.id===taskId));
   assert.deepEqual((await owner.state()).tasks.find(task=>task.id===taskId).assigneeIds,[]);
   assert.ok((await owner.state()).workspaces.find(workspace=>workspace.id===workspaceId).ownerIds.includes(ownerId));
+  const reading = await fetch(owner.origin + publication.path);
+  assert.equal(reading.status,200);
+  assert.match(await reading.text(),/งานที่มอบหมาย/);
+  assert.equal((await outsider.call('GET','public/projects')).projects[0].taskCount,1);
 });
 
 test('team ownership grants access separately from project participation and can be transferred before leaving',async t=>{
@@ -4602,7 +4669,7 @@ test('team ownership grants access separately from project participation and can
   const scope = `state?view=summary&projectId=${projectId}`;
   await successor.call('GET',scope,undefined,404);
 
-  await owner.call('PATCH',project+'/members',{action:'remove',expectedRole:'member',userId:ownerId});
+  await owner.call('PATCH',project+'/members',{action:'leave',expectedRole:'member',expectedWorkspaceId:workspaceId});
   const afterProjectRemoval = await owner.call('GET',scope);
   assert.deepEqual(afterProjectRemoval.projects.find(row=>row.id === projectId).memberIds,[]);
   assert.deepEqual(afterProjectRemoval.workspaces.find(row=>row.id === workspaceId).ownerIds,[ownerId]);

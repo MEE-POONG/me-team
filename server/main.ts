@@ -28,7 +28,7 @@ import { loadThemeImage, saveTheme } from './theme.ts';
 import { changePlanningPoker, readPlanningPoker } from './planning-poker.ts';
 import { checkOrigin, readJson } from './request.ts';
 import { addTaskAttachments, loadCommentImage, loadFileAttachment, postCommentWithAttachments, removeTaskAttachment, saveTaskWithAttachments, type ImageService } from './comment-files.ts';
-import { downloadFileHeader } from './attachments.ts';
+import { sendFileAttachment } from './attachments.ts';
 import { readJsonResponse } from './read-response.ts';
 import { ImageStorageError, redirectImage } from './image-resource.ts';
 import * as resource from './resource.ts';
@@ -45,8 +45,9 @@ import { decideProjectPublication, getProjectPublication, getProjectPublicVisibi
 import { followPublicProject, readPublicProjectDirectory } from './public-project-directory.ts';
 import { copyPublicProject } from './public-project-template.ts';
 import { editProjectDonate, getProjectDonate } from './project-donate.ts';
-import { publicProjectKeyPattern, publicProjectPage } from '../shared/project-publication.ts';
+import { publicProjectDirectoryPath, publicProjectKeyPattern, publicProjectPage } from '../shared/project-publication.ts';
 import { sendPublicProjectPage } from './public-project-page.ts';
+import { handlePublicProjectAsset } from './public-project-assets.ts';
 import { editWorkAccess, getWorkAccess, migrateWorkImages } from './work-access.ts';
 import { brandingImageDefaults, parseBrandingImagePath } from '../shared/branding.ts';
 import { beginCheckout, billingConfig, billingStatus, receiveMeCoinBillingEvent, receiveStripeEvent } from './billing.ts';
@@ -189,7 +190,9 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
   if (method === 'GET' && creationQuota) return projectCreationQuota(store,user.id,creationQuota[1]);
   const projectAudit = /^\/api\/projects\/([\w-]+)\/audit$/.exec(path);
   if (projectAudit && method === 'GET' && !user.demo) return readProjectAudit(store,user.id,projectAudit[1],url.searchParams);
-  if (path === '/api/public-projects' && method === 'GET') return readPublicProjectDirectory(store,user,url.searchParams);
+  if (path === '/api/public-projects' && method === 'GET') {
+    return readSnapshot(store,tx=>readPublicProjectDirectory(tx,user,url.searchParams));
+  }
   const publicFollow = method === 'PATCH' && publicProjectFollowPath.exec(path);
   if (publicFollow) return followPublicProject(store,user,publicFollow[1],body.followed);
   const publicCopy = method === 'POST' && publicProjectCopyApiPath.exec(path);
@@ -391,6 +394,16 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       const method = req.method;
       const publicPage = publicProjectPage.exec(path);
       if (publicPage) return await sendPublicProjectPage(store,req,res,publicPage[1]);
+      if (await handlePublicProjectAsset(store,req,res,path,service)) return;
+      if (path === `/api${publicProjectDirectoryPath}`) {
+        res.setHeader('X-Robots-Tag','noindex, nofollow, noarchive');
+        if (method !== 'GET' && method !== 'HEAD') {
+          res.setHeader('Allow','GET, HEAD');
+          return json(res,405,{error:'หน้านี้เปิดให้อ่านอย่างเดียว'});
+        }
+        throttle(req,path,600);
+        return json(res,200,await readSnapshot(store,tx=>readPublicProjectDirectory(tx,null,url.searchParams)));
+      }
       const publicData = path.startsWith('/api/public/') && publicProjectPage.exec(path.slice('/api'.length));
       if (publicData) {
         res.setHeader('X-Robots-Tag','noindex, nofollow, noarchive');
@@ -514,19 +527,7 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
         const [, taskId, commentId, fileId] = fileRoute;
         if (method === 'GET' && fileId) {
           const file = await loadFileAttachment(store, req, taskId, commentId ?? null, fileId);
-          const headers = { 'Accept-Ranges': 'bytes', 'Cache-Control': 'private, no-store', ETag: file.tag };
-          if (file.status === 304 || file.status === 416) {
-            res.writeHead(file.status, { ...headers, ...(file.status === 416 ? { 'Content-Range': `bytes */${file.size}` } : {}) });
-            return res.end();
-          }
-          res.writeHead(file.status, {
-            ...headers, 'Content-Type': 'application/octet-stream', 'Content-Length': file.last - file.first + 1,
-            ...(file.status === 206 ? { 'Content-Range': `bytes ${file.first}-${file.last}/${file.size}` } : {}),
-            'Content-Disposition': downloadFileHeader(file.name),
-            'Content-Security-Policy': "sandbox; default-src 'none'",
-          });
-          for (const part of file.parts) res.write(part);
-          return res.end();
+          return sendFileAttachment(res,file);
         }
         if (!commentId && method === 'POST' && !fileId) return json(res, 201, await addTaskAttachments(store, req, taskId));
         if (!commentId && method === 'DELETE' && fileId) return json(res, 200, await removeTaskAttachment(store, req, taskId, fileId));

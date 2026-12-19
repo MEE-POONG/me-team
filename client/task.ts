@@ -26,6 +26,7 @@ import { canRetryChecklistAdd, isTaskStructureField, taskDraftStore, taskStructu
   type TaskStructureDraft } from './task-drafts';
 import { expectedAccountConflictCode } from '../shared/request-account';
 import type { StoryPoints } from '../shared/planning-poker';
+import { linkedWorkspaceText as linkedText, renderWorkspaceTaskDocument } from '../shared/workspace-view-markup';
 
 type TaskDefaults = Partial<Pick<Task, 'workspaceId' | 'projectId' | 'parentId' | 'boardOnly' | 'title' | 'priority' | 'assigneeIds' | 'startDate' | 'dueDate'>> & {
   folderId?:string; projectFolderId?:string; activity?: { tab:'comments' | 'history'; id:string };
@@ -116,19 +117,6 @@ function comparisonValue(field: string, value: FieldChange['before'], html?: str
   const content = html ? `<div class="td-rich-content">${html}</div>` : esc(value);
   if (value.length <= 120) return content;
   return `<details><summary>${esc(Array.from(value).slice(0, 110).join(''))}… <span>อ่านทั้งหมด</span></summary>${html ? content : `<p>${content}</p>`}</details>`;
-}
-
-function linkedText(body: string) {
-  // Only HTTP(S) links are interactive. Escape each part, including the link text.
-  return String(body || '').split(/(https?:\/\/[^\s<>"']+)/igu).map((part, index) => {
-    if (index % 2 === 0) return esc(part);
-    try {
-      const url = new URL(part);
-      return `<a href="${esc(url.href)}" target="_blank" rel="noopener noreferrer">${esc(part)}</a>`;
-    } catch {
-      return esc(part);
-    }
-  }).join('');
 }
 
 function taskDescendants(task: DraftTask, tasks: Task[]) {
@@ -1153,9 +1141,10 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     const compact = Boolean(task.parentId);
     subtaskMarkup = subtasks(state);
     const checklist = checklistBody();
-    return `<article class="td-document" aria-labelledby="td-title">
-      <div class="td-document-cover" data-task-cover>${taskCover()}</div>
-      <div data-task-overview>${taskOverview(state)}</div>
+    return renderWorkspaceTaskDocument({
+      cover:`<div class="td-document-cover" data-task-cover>${taskCover()}</div>`,
+      intro:`<div data-task-overview>${taskOverview(state)}</div>`,
+      sections:`
       ${!task.shared ? '<section class="td-section" data-work-contributions aria-labelledby="work-contribution-title"></section>' : ''}
       <p class="td-description-status" data-task-field-status role="status"></p>
       ${descriptionSection(compact)}
@@ -1167,7 +1156,8 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       </section>
       <div data-task-subtasks>${subtaskMarkup}</div>
       <section class="td-section td-activity" aria-label="กิจกรรมของงาน"><div class="td-tabbar">${['comments', 'history'].map(item => `<button type="button" data-act="tab" data-tab="${item}" aria-pressed="${tab === item}">${icon(item === 'comments' ? 'message-square' : 'history', 16)}${item === 'comments' ? 'ความคิดเห็น' : 'ประวัติ'}</button>`).join('')}</div><div class="td-activity-panel"></div></section>
-    </article>`;
+    `,
+    });
   }
 
   function renderWorkContributions() {

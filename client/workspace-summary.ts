@@ -1,5 +1,6 @@
 import { avatar, dateLabel, entityImageSrc, esc, icon, projectColor, shiftDate, statusLabel, terminal, todayKey } from './ui';
 import { workspaceRoutePath } from '../shared/routes';
+import { renderWorkspaceProjectCard, renderWorkspaceProjectProgress, renderWorkspaceProjectRoster } from '../shared/workspace-view-markup';
 import type { AppState, Person, Project, Task, Workspace } from './types';
 
 export const overviewMetrics = [
@@ -17,7 +18,6 @@ export function matchesOverviewMetric(task:Task, key:string, today = todayKey())
   return task.status === key;
 }
 
-const projectDate = new Intl.DateTimeFormat('th-TH',{dateStyle:'medium',timeZone:'Asia/Bangkok'});
 const recentProjectLimit = 12;
 type ProjectWorkSummary = {total:number; done:number; doing:number; featuredTask?:Task};
 
@@ -63,22 +63,8 @@ function projectPeople(project: Project, people: ReadonlyMap<string,Person>) {
   const ids = new Set([...project.assigneeIds, ...(project.guestAssigneeIds ?? [])]);
   if (!project.creatorResponsibilityWithdrawn && project.memberIds.includes(project.creatorId)) ids.add(project.creatorId);
   const responsible = [...ids].map(id => people.get(id)).filter(Boolean);
-  if (!responsible.length) return '';
-
-  const rosterId = `workspace-project-roster-${esc(project.id)}`;
-  const label = `ผู้รับผิดชอบ · ${esc(project.name)}`;
-  const visible = responsible.slice(0,3);
-  const remaining = responsible.length - visible.length;
   const portrait = (person:Person) => avatar(person.hideProfilePhoto ? {...person,imageUrl:undefined} : person);
-  return `<button type="button" class="workspace-project-people" data-project-roster="${rosterId}" popovertarget="${rosterId}"
-      aria-haspopup="dialog" aria-label="ดูรายชื่อ${label} (${responsible.length} คน)">
-      <span class="workspace-project-avatars" aria-hidden="true">${visible.map(portrait).join('')}${remaining ? `<span class="avatar workspace-project-people-more">+${remaining}</span>` : ''}</span>
-    </button>
-    <div class="workspace-project-roster" id="${rosterId}" popover="auto" role="dialog" aria-labelledby="${rosterId}-title">
-      <header><strong id="${rosterId}-title">${label}</strong>
-        <button type="button" class="icon-btn" popovertarget="${rosterId}" popovertargetaction="hide" aria-label="ปิดรายชื่อ" autofocus>${icon('x',15)}</button></header>
-      <ul>${responsible.map(person => `<li><span aria-hidden="true">${portrait(person)}</span><span>${esc(person.name)}</span></li>`).join('')}</ul>
-    </div>`;
+  return renderWorkspaceProjectRoster(`workspace-project-roster-${project.id}`,`ผู้รับผิดชอบ · ${project.name}`,responsible,portrait,icon('x',15));
 }
 
 export function renderWorkspaceProjects(projects: readonly Project[], tasks:readonly Task[], people:readonly Person[],
@@ -104,24 +90,19 @@ export function renderWorkspaceProjects(projects: readonly Project[], tasks:read
     const description = project.descriptionPreview?.trim();
     const detailsOnly = project.canOpenTasks === false;
     const canOpenSettings = project.canManage || project.canManageDiscovery;
-    return `<li class="workspace-project-card">
-      <span class="workspace-project-card-head">
-        <span class="project-symbol" style="--project:${projectColor(project.color)}" aria-hidden="true">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy" draggable="false">` : icon('folder',18)}</span>
-        <span class="workspace-project-name">${detailsOnly ? `<strong>${name}</strong>` :
-          `<a class="workspace-project-open" href="${href}" data-project="${projectId}" aria-label="${name}"><strong>${name}</strong></a>`}${timestamp === undefined ? '' : `<time datetime="${new Date(timestamp).toISOString()}">${projectDate.format(timestamp)}</time>`}</span>
-        ${canOpenSettings ? `<button type="button" class="icon-btn workspace-project-settings" data-action="project-settings" data-project-id="${projectId}"
-          title="ตั้งค่าโปรเจกต์" aria-label="ตั้งค่าโปรเจกต์ ${name}" aria-haspopup="dialog">${icon('settings',17)}</button>` : ''}
-      </span>
-      ${description ? `<span class="workspace-project-excerpt">${esc(description)}</span>`
-        : !detailsOnly && featuredTask ? `<span class="workspace-project-excerpt"><small>งานหลัก${featuredTask.status === 'doing' ? 'ที่กำลังทำ' : ''}</small>${esc(featuredTask.title)}</span>` : ''}
-      <span class="workspace-project-work">
-        ${detailsOnly ? `<button type="button" class="workspace-project-read" data-action="project-details" data-project-id="${projectId}" aria-haspopup="dialog"
-          aria-label="อ่านรายละเอียดโปรเจกต์ ${name}">${icon('clipboard-list',14)}อ่านรายละเอียดโปรเจกต์</button>
-          ${project.joinRequestStatus === 'pending' ? '<small>คำขอเข้าร่วมรออนุมัติ</small>' : ''}` : total ? `<span class="workspace-project-work-count"><span>เสร็จ <strong>${done}/${total}</strong> งาน</span>${doing ? `<span>กำลังทำ <strong>${doing}</strong></span>` : ''}</span>
-          <progress class="workspace-project-meter" aria-label="งานในโปรเจกต์ที่เสร็จแล้ว" value="${done}" max="${total}"></progress>` : 'ยังไม่มีงาน'}
-      </span>
-      ${detailsOnly ? '' : projectPeople(project,peopleById)}
-    </li>`;
+    return renderWorkspaceProjectCard({
+      symbol:`<span class="project-symbol" style="--project:${projectColor(project.color)}" aria-hidden="true">${cover ? `<img src="${esc(cover)}" alt="" loading="lazy" draggable="false">` : icon('folder',18)}</span>`,
+      name:detailsOnly ? `<strong>${name}</strong>` : `<a class="workspace-project-open" href="${href}" data-project="${projectId}" aria-label="${name}"><strong>${name}</strong></a>`,
+      timestamp,
+      settings:canOpenSettings ? `<button type="button" class="icon-btn workspace-project-settings" data-action="project-settings" data-project-id="${projectId}"
+        title="ตั้งค่าโปรเจกต์" aria-label="ตั้งค่าโปรเจกต์ ${name}" aria-haspopup="dialog">${icon('settings',17)}</button>` : '',
+      excerpt:description ? esc(description)
+        : !detailsOnly && featuredTask ? `<small>งานหลัก${featuredTask.status === 'doing' ? 'ที่กำลังทำ' : ''}</small>${esc(featuredTask.title)}` : '',
+      work:detailsOnly ? `<button type="button" class="workspace-project-read" data-action="project-details" data-project-id="${projectId}" aria-haspopup="dialog"
+        aria-label="อ่านรายละเอียดโปรเจกต์ ${name}">${icon('clipboard-list',14)}อ่านรายละเอียดโปรเจกต์</button>
+        ${project.joinRequestStatus === 'pending' ? '<small>คำขอเข้าร่วมรออนุมัติ</small>' : ''}` : renderWorkspaceProjectProgress(total,done,doing),
+      people:detailsOnly ? '' : projectPeople(project,peopleById),
+    });
   }).join('');
   const empty = projects.length ? 'ยังไม่มีข้อมูลกิจกรรมล่าสุดของโปรเจกต์' : 'ยังไม่มีโปรเจกต์ในพื้นที่นี้';
   return workspaceProjectPanel(rows ? `<ul class="my-project-list workspace-projects-list">${rows}</ul>`

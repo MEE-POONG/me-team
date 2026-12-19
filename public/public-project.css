@@ -1,29 +1,51 @@
 .public-project-header a:first-child { font-size: 18px; font-weight: 750; }
-.public-project-main { display: grid; gap: 18px; padding: 24px clamp(12px, 3vw, 48px) 64px; }
+.public-project-main { margin-inline: auto; padding: 29px clamp(15px, 2.5vw, 42px) 50px; }
 .public-project-main[hidden] { display: none; }
 .public-project-main > .secondary { justify-self: start; }
-.public-project-main .project-symbol { --project: var(--accent); }
 .public-project-main .heading-actions { flex-wrap: wrap; }
 .public-project-main .heading-actions .secondary { white-space: normal; overflow-wrap: anywhere; }
-.public-project-main .section-title { margin-bottom: 12px; }
-.public-list-mode { margin: 0 0 0 auto; background: var(--surface); }
-.public-list-mode a { display: flex; align-items: center; gap: 5px; padding: 5px 8px; min-height: 36px; border-radius: 5px; color: var(--muted); }
+.public-project-main > .public-project-donate { margin-block-start: 14px; }
+.public-project-main .public-list-mode { margin: 0 0 0 auto; }
+.public-list-mode a { display: flex; align-items: center; gap: 5px; padding: 3px 7px; min-height: 30px; border-radius: 5px; color: var(--muted); font-size: 12px; }
 .public-list-mode a:is(:hover,[aria-current]) { background: var(--accent-soft); color: var(--accent-strong); }
 .public-work-neutral { --status-color: var(--accent); }
-.mt-view .public-work-tile { --progress-color: var(--status-color); justify-content: space-between; color: var(--text); }
-.public-work-tile strong, .public-project-main .mt-board-open strong { overflow-wrap: anywhere; }
-.public-work-tile .mt-title-line { display: flex; align-items: start; gap: 8px; }
-.public-work-tile .mt-title-line svg { color: var(--accent); }
-.public-work-card-foot, .public-work-card-foot > span:last-child { display: flex; align-items: center; gap: 5px; }
-.public-work-card-foot { flex-wrap: wrap; justify-content: space-between; color: var(--muted); font-size: 12px; }
-.public-work-card-foot > span:last-child { margin-inline-start: auto; }
-.public-work-list { display: grid; gap: 8px; }
-.mt-view.public-work-list .public-work-tile { flex-direction: row; flex-wrap: wrap; align-items: center; min-height: 54px; gap: 8px; }
+.public-project-main .mt-card { cursor: default; min-width: 0; }
+.public-project-main [data-public-click-open] { cursor: pointer; }
+.public-project-main .task-folder-bar [aria-current="page"] { color:var(--accent-strong); background:var(--accent-soft); border-color:var(--accent); }
+.public-project-main :is(.mt-title-button,.mt-board-open,td) { overflow-wrap: anywhere; }
+.public-project-main .mt-title-button { color:var(--text); }
+.public-project-main .mt-title-button:is(:hover,:focus-visible) { color:var(--accent-strong); }
+.public-project-main .mt-board-open { min-height: 44px; }
+.public-task-list-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.public-work-list .mt-table { min-width: 0; }
+.public-work-list .mt-table .mt-task-col { width: auto; }
+.public-work-list .mt-people-col { min-width: 90px; }
+.public-project-main [hidden] { display: none !important; }
 .mt-view .mt-board.public-board-single { grid-auto-columns: minmax(0,1fr); }
 .public-board-single .mt-card-list { grid-template-columns: repeat(auto-fill,minmax(min(100%,235px),1fr)); }
-.public-work-checklist { margin-block: 12px; }
-.public-work-checklist ul { margin-block: 6px; padding-inline-start: 24px; overflow-wrap: anywhere; }
-.public-work-checklist a:hover, .public-project-header a:hover { text-decoration: underline; }
+.public-work-tree { margin: 0; padding: 0; list-style: none; }
+.public-board-subtasks { margin:0 10px 7px; padding-block-start:5px; border-block-start:1px solid var(--line); }
+.public-board-subtasks summary { color:var(--accent-strong); cursor:pointer; }
+.public-work-tree:empty { display: none; }
+.public-work-tree .public-work-tree { margin-inline-start: 8px; padding-inline-start: 7px; border-inline-start: 1px solid var(--line); }
+.public-work-tree-row { display: flex; align-items: center; flex-wrap: wrap; gap: 0 6px; }
+.public-work-tree a { display: flex; flex: 1 1 130px; align-items: center; gap: 7px; min-height: 36px; padding: 4px; color: var(--accent-strong); overflow-wrap: anywhere; }
+.public-work-tree a:is(:hover,:focus-visible), .public-project-header a:hover, .public-task-details .td-trail a:hover { text-decoration: underline; }
+.public-work-tree svg { flex: none; }
+.public-task-details .td-trail a { max-width: min(180px,32vw); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.public-task-details .td-trail svg, .public-task-details .td-checklist-child > svg { flex: none; color: var(--muted); }
+.public-task-details .td-checklist-child, .public-task-details .td-subtask-row { overflow-wrap: anywhere; }
+.public-task-details .td-checklist-child a { min-height: 32px; }
+.public-task-details .td-checklist-child > span { min-width: 0; }
+.public-task-people { display: grid; gap: 5px; padding: 3px 0; margin: 0; list-style: none; }
+.public-task-people li { display: flex; align-items: center; gap: 6px; }
+.public-task-people small { color: var(--muted); }
+.public-task-details .td-checklist-note p { white-space: pre-wrap; overflow-wrap: anywhere; padding-block: 3px; }
+.public-project-main .mt-board-roster { max-height: min(360px,65dvh); }
+@supports (position-area: block-end) {
+  .public-project-main .mt-board-roster { position-area: block-end span-inline-start; position-try-fallbacks: flip-block,flip-inline; }
+}
+.public-task-details:not(:modal) { position: relative; margin-block-start: 16px; }
 .public-project-main a:focus-visible, .public-project-main summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .public-project-donate { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
 .public-project-donate a, .public-bank-donate summary, .public-donate-details button {
@@ -40,6 +62,7 @@
 .public-donate-details button[hidden] { display: none; }
 
 @media (max-width: 620px) {
-  .public-project-main { gap: 12px; padding-block-start: 14px; }
-  .public-list-mode a { min-height: 44px; }
+  .public-project-main { padding-block-start:14px; }
+  .public-list-mode a, .public-work-tree a, .public-task-details .td-checklist-child a { min-height:44px; }
+  .public-project-main .task-board-heading .secondary { min-height:44px; }
 }

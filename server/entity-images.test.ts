@@ -9,6 +9,64 @@ import { makeServer } from './main.ts';
 import { rows } from './mongo.ts';
 import { testStore } from './test-mongo.ts';
 
+test('public project images follow the current work and publication scope',async t=>{
+  const store = await testStore(t);
+  const key = '99f12546-4986-4ea9-a89a-38e7befcd09d';
+  const image = (resourceId:string)=>({resourceId,mimeType:'image/png',size:resourceId.length});
+  await rows(store,'workspaces').insertOne({_id:'public-team',type:'group'});
+  await rows(store,'projects').insertOne({_id:'public-project',workspaceId:'public-team',image:image('project image'),
+    memberIds:['photo-person','hidden-person','another-person'],
+    publication:{key,status:'published',liveWorkspace:true,directoryListed:true,snapshot:{title:'หน้าสาธารณะ',summary:'',tasks:[{id:'public-task'}]}}});
+  await rows(store,'users').insertMany([
+    {_id:'photo-person',name:'สมาชิกที่แสดงรูป',image:image('member portrait'),email:'member-private@example.test'},
+    {_id:'hidden-person',name:'สมาชิกที่ซ่อนรูป',image:image('hidden portrait'),profileDisplay:{showPhoto:false}},
+    {_id:'another-person',name:'สมาชิกอีกคน'},
+    {_id:'nonmember',name:'คนนอกโปรเจกต์',image:image('nonmember portrait')},
+  ]);
+  await rows(store,'tasks').insertOne({_id:'public-task',workspaceId:'public-team',projectId:'public-project',image:image('task image')});
+  await rows(store,'comments').insertOne({_id:'work-comment',taskId:'public-task'});
+  await rows(store,'comment_images').insertOne({_id:'work-comment',taskId:'public-task',...image('comment image')});
+  const reads:string[] = [];
+  const server = makeServer(store,{
+    async readImage(id) { reads.push(id); return {bytes:Buffer.from(id),mimeType:'image/png'}; },
+    async uploadImage() { throw new Error('unexpected write'); },
+    async deleteImage() { throw new Error('unexpected deletion'); },
+  });
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>new Promise<void>(done=>server.close(()=>done())));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const base = `http://127.0.0.1:${address.port}/api/public/projects/${key}`;
+  const directory = base.slice(0,-key.length-1);
+  const {projects:[project]} = await (await fetch(directory)).json();
+  assert.deepEqual(project.people.map(person=>person.name),['สมาชิกที่แสดงรูป','สมาชิกที่ซ่อนรูป','สมาชิกอีกคน']);
+  const [member,hidden] = project.people;
+  assert.ok(member.imageUrl);
+  assert.equal(hidden.imageUrl,undefined);
+  assert.doesNotMatch(JSON.stringify(project),/member-private|photo-person|nonmember/);
+  const portrait = new URL(member.imageUrl,base);
+  assert.equal(await (await fetch(portrait)).text(),'member portrait');
+  await rows(store,'users').updateOne({_id:'photo-person'},{$set:{'profileDisplay.showPhoto':false}});
+  assert.equal((await fetch(portrait)).status,404);
+  await rows(store,'users').updateOne({_id:'photo-person'},{$set:{'profileDisplay.showPhoto':true}});
+  await rows(store,'projects').updateOne({_id:'public-project'},{$set:{memberIds:['hidden-person','another-person']}});
+  assert.equal((await fetch(portrait)).status,404);
+  for (const [path,body] of [['/cover','project image'],['/work/1/cover','task image'],['/work/1/comments/work-comment/image','comment image']]) {
+    const response = await fetch(base+path);
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('content-type'),'image/png');
+    assert.match(response.headers.get('cache-control'),/no-store/);
+    assert.equal(await response.text(),body);
+  }
+  await rows(store,'tasks').updateOne({_id:'public-task'},{$set:{workAccessRootId:'public-task'}});
+  assert.equal((await fetch(base+'/work/1/cover')).status,404);
+  assert.equal((await fetch(base+'/work/1/comments/work-comment/image')).status,404);
+  await rows(store,'projects').updateOne({_id:'public-project'},{$set:{'publication.status':'revoked'}});
+  assert.equal((await fetch(base+'/cover')).status,404);
+  assert.deepEqual(reads,['member portrait','project image','task image','comment image']);
+});
+
 test('entity images follow membership and ownership, handle racing replacements and retry detached-file deletion', async t => {
   const store = await testStore(t);
   const tokens:Record<string,string> = {};

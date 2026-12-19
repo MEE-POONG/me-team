@@ -1,8 +1,9 @@
 import Image from 'next/image';
+import { publicProjectDirectoryPath } from '../shared/project-publication';
 import { workspacePath } from '../shared/routes';
 import styles from './site-header.module.css';
 
-export default function SiteHeader({ currentPage }: { currentPage: 'home' | 'guide' }) {
+export default function SiteHeader({ currentPage }: { currentPage: 'home' | 'guide' | 'projects' }) {
   return (
     <header className={styles.header}>
       <div className={styles.inner}>
@@ -13,6 +14,9 @@ export default function SiteHeader({ currentPage }: { currentPage: 'home' | 'gui
         <nav className={styles.actions} aria-label="เมนูหลัก">
           <a className={styles.link} href="/" aria-current={currentPage === 'home' ? 'page' : undefined}>
             หน้าแรก
+          </a>
+          <a className={`${styles.link} ${styles.visitLink}`} href={publicProjectDirectoryPath} aria-current={currentPage === 'projects' ? 'page' : undefined}>
+            เยี่ยมชมโปรเจกต์
           </a>
           <a className={`${styles.link} ${styles.guideLink}`} href="/guide" aria-current={currentPage === 'guide' ? 'page' : undefined}>
             คู่มือและกฏการใช้งาน

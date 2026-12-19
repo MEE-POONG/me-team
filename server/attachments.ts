@@ -4,6 +4,7 @@ import { nextSeq, rows, type Store } from './mongo.ts';
 import { ApiError, noAccess } from './task-validation.ts';
 import { maxAttachmentUploadBytes, type Attachment } from '../shared/attachments.ts';
 import { matchesEntityTag } from './read-response.ts';
+import type { ServerResponse } from 'node:http';
 
 // Each chunk stays well below MongoDB's per-document size limit.
 const chunkSize = 1024 * 1024;
@@ -79,4 +80,19 @@ export function downloadFileHeader(name: string) {
     '%' + character.charCodeAt(0).toString(16).toUpperCase(),
   );
   return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
+}
+
+export function sendFileAttachment(res:ServerResponse,file:Awaited<ReturnType<typeof readAttachment>>) {
+  const headers = {'Accept-Ranges':'bytes','Cache-Control':'private, no-store',ETag:file.tag};
+  if (file.status === 304 || file.status === 416) {
+    res.writeHead(file.status,{...headers,...(file.status === 416 ? {'Content-Range':`bytes */${file.size}`} : {})});
+    return res.end();
+  }
+  res.writeHead(file.status,{
+    ...headers,'Content-Type':'application/octet-stream','Content-Length':file.last-file.first+1,
+    ...(file.status === 206 ? {'Content-Range':`bytes ${file.first}-${file.last}/${file.size}`} : {}),
+    'Content-Disposition':downloadFileHeader(file.name),'Content-Security-Policy':"sandbox; default-src 'none'",
+  });
+  for (const part of file.parts) res.write(part);
+  return res.end();
 }

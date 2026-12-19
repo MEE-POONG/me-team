@@ -1,4 +1,6 @@
 import { expectedAccountHeader } from '../shared/request-account';
+import { renderWorkspaceInitials } from '../shared/workspace-view-markup';
+export { workspaceProjectColor as projectColor } from '../shared/workspace-view-markup';
 import { paths } from './icons';
 import type { AppState, Person, Task } from './types';
 
@@ -7,7 +9,6 @@ export const priorityLabel = { low: 'ต่ำ', normal: 'ปกติ', high: '
 export const terminal = new Set(['done', 'cancelled', 'closed', 'mixed']);
 const aliases = { 'alert-circle': 'circle-alert', 'check-circle': 'circle-check', 'gantt-chart': 'chart-gantt',
   'bar-chart-3': 'chart-no-axes-column', 'home': 'house', 'more-horizontal': 'ellipsis', 'menu-square': 'list' };
-const colors = ['#7c67af', '#3977a4', '#a5684b', '#a35779', '#458567', '#55759a'];
 const escapeMap = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 export const esc = (value) => String(value ?? '').replace(/[&<>"']/g, c => escapeMap[c]);
 
@@ -79,10 +80,7 @@ export function avatar(person) {
   const name = String(person.name ?? '').trim();
   const photo = entityImageSrc('users', person.id, person.imageUrl);
   if (photo) return `<span class="avatar" title="${esc(name)}"><img alt="${esc(name)}" src="${esc(photo)}"></span>`;
-  let hash = 0;
-  for (const c of name) hash = ((hash * 31) + c.codePointAt(0)) >>> 0;
-  const initials = name.split(/\s+/u).slice(0, 2).map(word => Array.from(word)[0]).join('').toUpperCase();
-  return '<span class="avatar" title="' + esc(name) + '" aria-label="' + esc(name) + '" style="--avatar:' + colors[hash % colors.length] + '">' + esc(initials) + '</span>';
+  return renderWorkspaceInitials(name);
 }
 
 export function assigneeChoices(people: Person[], selected: string[] = []) {
@@ -114,9 +112,6 @@ export function shiftDate(value, days) {
   const date = new Date(value + 'T12:00:00Z');
   date.setUTCDate(date.getUTCDate() + days);
   return date.toISOString().slice(0, 10);
-}
-export function projectColor(value) {
-  return /^#[\da-f]{6}$/i.test(value || '') ? value : '#438d7e';
 }
 
 export class ApiError extends Error {
