@@ -1649,8 +1649,11 @@ test('public project drafts include all eligible work and require review again w
   const response = await fetch(owner.origin + approved.path);
   assert.equal(response.status,200);
   const html = await response.text();
-  assert.match(html,/งานหลัก.*การ์ดในบอร์ด.*งานเพิ่มก่อนส่ง.*งานเพิ่มก่อนอนุมัติ/s);
-  assert.doesNotMatch(html,/งานเพิ่มหลังอนุมัติ|งานจำกัดสิทธิ์|งานที่ลบแล้ว|รายละเอียดภายใน/);
+  assert.match(html,/mt-task-grid.*งานหลัก.*งานเพิ่มก่อนส่ง.*งานเพิ่มก่อนอนุมัติ/s);
+  assert.doesNotMatch(html,/การ์ดในบอร์ด|งานเพิ่มหลังอนุมัติ|งานจำกัดสิทธิ์|งานที่ลบแล้ว|รายละเอียดภายใน/);
+  const board = await fetch(`${owner.origin}${approved.path}?board=1`);
+  assert.equal(board.status,200);
+  assert.match(await board.text(),/mt-subtask-board.*href="[^"]+board=1&amp;card=2"><strong>การ์ดในบอร์ด<\/strong>/s);
 });
 
 test('publication retries acknowledge committed submissions and decisions without repeating their effects',async t=>{
@@ -2015,6 +2018,17 @@ test('a public project copy preserves the published work structure and starts ca
   const html = await (await fetch(owner.origin+published.path)).text();
   assert.match(html,new RegExp(`/workspace/mine/public\\?copyProject=${key}">คัดลอกโปรเจกต์`));
   assert.doesNotMatch(html,/ตรวจรายการของ|บันทึกภายใน|เปลี่ยนเป็นส่วนตัว/);
+  const publicUrl = owner.origin+published.path;
+  assert.match(await (await fetch(`${publicUrl}?view=list`)).text(),/public-work-list.*วางแผนงาน/s);
+  const publicCardUrl = `${publicUrl}?board=1&card=2`;
+  const publicCard = await fetch(publicCardUrl);
+  assert.equal(publicCard.status,200);
+  assert.match(publicCard.headers.get('cache-control'),/no-store/);
+  const cardHtml = await publicCard.text();
+  assert.match(cardHtml,/เช็กลิสต์.*ตรวจรายการของ.*href="[^"]+board=3">สั่งของ<\/a>/s);
+  assert.doesNotMatch(cardHtml,/บันทึกภายใน|ความเห็นภายใน|เช็กลิสต์เพิ่มหลังเผยแพร่|กำลังทำ|รอดำเนินการ/);
+  assert.equal((await fetch(`${publicUrl}?board=1&card=3`)).status,404);
+  assert.equal((await fetch(`${publicUrl}?board=4`)).status,404);
   const [copy,replayed] = await Promise.all([visitor.call('POST',copyPath,request),visitor.call('POST',copyPath,request)]);
   assert.deepEqual(replayed,copy);
   const copied = await visitor.call('GET',`state?view=summary&projectId=${copy.id}`);
@@ -2040,7 +2054,11 @@ test('a public project copy preserves the published work structure and starts ca
   assert.notEqual(detail.checklist[0].id,itemId);
   assert.deepEqual(detail.comments,[]);
   assert.equal((await owner.call('GET',`tasks/${card}`)).checklist.find(item=>item.id===itemId).done,true);
+  await owner.call('DELETE',`tasks/${child}`,{version:(await owner.call('GET',`tasks/${child}`)).version});
+  assert.doesNotMatch(await (await fetch(publicCardUrl)).text(),/สั่งของ/);
+  assert.equal((await fetch(`${publicUrl}?board=3`)).status,404);
   await owner.call('PATCH',settings,{published:false,revision:published.revision});
+  assert.equal((await fetch(publicCardUrl)).status,404);
   assert.equal(await rows(owner.store,'public_project_template_tasks').countDocuments({projectId}),0);
   await visitor.call('POST',copyPath,{requestId:randomUUID().replaceAll('-','')},404);
   assert.deepEqual(await visitor.call('POST',copyPath,request),copy);

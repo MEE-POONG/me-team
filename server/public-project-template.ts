@@ -42,6 +42,12 @@ export async function discardPublicProjectTemplate(store:Store,projectId:string,
   await templates(store).deleteMany({projectId,templateId},options(store));
 }
 
+export function readPublicTemplateStructure(store:Store,project:SourceProject,templateId:string) {
+  return templates(store).find({templateId,workspaceId:project.workspaceId,projectId:project._id},options(store))
+    .project<Pick<PublicTemplateTask,'sourceId'|'parentId'|'checklist'>>({_id:0,sourceId:1,parentId:1,checklist:1})
+    .toArray();
+}
+
 export async function copyPublicProject(store:Store,actor:Actor,key:string,input:Record<string,unknown>) {
   if (actor.demo) throw noAccess();
   const requestId = readRequestId(input.requestId,'รหัสคำขอคัดลอกโปรเจกต์ไม่ถูกต้อง');

@@ -13,7 +13,7 @@ import { ApiError, choice, idField, noAccess, stringField } from './task-validat
 import { canWorkInProject, projectAudience } from './project-permissions.ts';
 import { hasCollaborationProjectGrant } from './collaboration-access.ts';
 import { checkProjectWorkspace } from './project-details.ts';
-import { discardPublicProjectTemplate, snapshotPublicProjectTemplate } from './public-project-template.ts';
+import { discardPublicProjectTemplate, readPublicTemplateStructure, snapshotPublicProjectTemplate } from './public-project-template.ts';
 
 type PublishedTask = {id:string; title:string; status?:Status};
 type Snapshot = {title:string; summary:string; tasks:PublishedTask[]};
@@ -308,16 +308,53 @@ export async function decideProjectPublication(store:Store, actor:Actor, id:stri
   return view(store,{...scope,project:{...project,publication}});
 }
 
-export async function readPublicProject(store:Store, key:string):Promise<PublicProject | null> {
-  const project = await projectRows(store).findOne<Project & {copyable:boolean}>({'publication.key':key,'publication.status':'published'},
-    {...options(store),projection:{workspaceId:1,creatorId:1,donation:1,'publication.snapshot':1,
-      copyable:{$eq:[{$type:'$publication.templateId'},'string']}}});
+async function publicProjectSource(store:Store,key:string) {
+  const project = await projectRows(store).findOne({'publication.key':key,'publication.status':'published'},
+    {...options(store),projection:{workspaceId:1,creatorId:1,donation:1,'publication.snapshot':1,'publication.templateId':1}});
   if (!project) return null;
   const team = await rows(store,'workspaces').findOne({_id:project.workspaceId,type:'group'},
     {...options(store),projection:{_id:1}});
-  if (!team) return null;
+  return team ? project : null;
+}
+
+function publicProjectMetadata(project:Project) {
+  const {title,summary} = project.publication.snapshot;
+  const donate = publicDonateTarget(project);
+  return {title,summary,...(donate ? {donate} : {}),...(typeof project.publication.templateId === 'string' ? {copyable:true as const} : {})};
+}
+
+export async function readPublicProject(store:Store, key:string):Promise<PublicProject | null> {
+  const project = await publicProjectSource(store,key);
+  if (!project) return null;
   const snapshot = project.publication.snapshot;
   const items = snapshot.tasks.length ? await currentTasks(store,project,snapshot.tasks.map(task=>task.id),{_id:1}) : [];
-  const donate = publicDonateTarget(project);
-  return {...publicContent(snapshot,new Set(items.map(item=>item._id))),...(donate ? {donate} : {}),...(project.copyable ? {copyable:true} : {})};
+  return {...publicProjectMetadata(project),tasks:publicContent(snapshot,new Set(items.map(item=>item._id))).tasks};
+}
+
+export type PublicProjectWork = {number:number; parent?:number; title:string; status?:Status;
+  checklist:{title:string; work?:number}[]};
+export type PublicProjectWorkspace = ReturnType<typeof publicProjectMetadata> & {work:PublicProjectWork[]};
+
+export async function readPublicProjectWorkspace(store:Store,key:string):Promise<PublicProjectWorkspace | null> {
+  const project = await publicProjectSource(store,key);
+  if (!project) return null;
+  const {snapshot,templateId} = project.publication;
+  if (!snapshot.tasks.length) return {...publicProjectMetadata(project),work:[]};
+  const items = await currentTasks(store,project,snapshot.tasks.map(task=>task.id),templateId ? {_id:1} : {_id:1,parentId:1});
+  const available = new Map(items.map(item=>[item._id,item]));
+  const template = templateId ? await readPublicTemplateStructure(store,project,templateId) : [];
+  const structure = new Map(template.map(item=>[item.sourceId,item]));
+  const published = new Map(snapshot.tasks.flatMap((task,index)=>available.has(task.id) ? [[task.id,{task,number:index+1}] as const] : []));
+  const work = Array.from(published.values(),({task,number})=>{
+    const item = structure.get(task.id);
+    const parentId = templateId ? item?.parentId : available.get(task.id)?.parentId;
+    const parent = parentId === task.id ? undefined : published.get(parentId)?.number;
+    const checklist = (item?.checklist ?? []).flatMap(entry=>{
+      if (!entry.linkedTaskId) return [{title:entry.title}];
+      const linked = published.get(entry.linkedTaskId);
+      return linked && linked.number !== number ? [{title:linked.task.title,work:linked.number}] : [];
+    });
+    return {number,parent,title:task.title,status:task.status,checklist};
+  });
+  return {...publicProjectMetadata(project),work};
 }

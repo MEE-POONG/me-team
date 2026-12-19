@@ -31,11 +31,12 @@ export function createPublicProjectDirectory(accountId:string,copyKey:string | n
   let saving = false;
 
   function draw() {
-    results.innerHTML = data.projects.length ? `<ul class="public-directory-grid">${data.projects.map(project=>{
+    results.innerHTML = data.projects.length ? `<ul class="my-project-list workspace-projects-list">${data.projects.map(project=>{
       const path = publicProjectPath(project.key);
-      return `<li class="public-directory-card" data-public-key="${esc(project.key)}"><h2>
-        <a href="${esc(path)}" target="_blank" rel="noopener noreferrer">${esc(project.title)}</a></h2>
-        ${project.summary ? `<p>${esc(project.summary)}</p>` : ''}
+      return `<li class="workspace-project-card" data-public-key="${esc(project.key)}">
+        <div class="workspace-project-card-head"><span class="project-symbol" aria-hidden="true">${icon('folder',18)}</span>
+        <div class="workspace-project-name"><a class="workspace-project-open" href="${esc(path)}" target="_blank" rel="noopener noreferrer"><strong>${esc(project.title)}</strong></a></div></div>
+        ${project.summary ? `<p class="workspace-project-excerpt">${esc(project.summary)}</p>` : ''}
         <div class="public-directory-actions">
           <button type="button" class="secondary" data-follow-public aria-pressed="${project.followed}" aria-label="ติดตาม ${esc(project.title)}">
             ${icon('star',16)}${project.followed ? 'ติดตามแล้ว' : 'ติดตาม'}</button>
@@ -59,7 +60,10 @@ export function createPublicProjectDirectory(accountId:string,copyKey:string | n
     error.textContent = '';
     if (firstLoad) {
       status.textContent = 'กำลังโหลดโปรเจกต์สาธารณะ';
-      results.innerHTML = `<div class="public-directory-grid" aria-hidden="true">${'<div class="public-directory-card"><span class="skeleton skeleton-heading"></span><span class="skeleton skeleton-medium"></span><span class="skeleton public-action-loading"></span></div>'.repeat(3)}</div>`;
+      const card = `<li class="workspace-project-card"><div class="workspace-project-card-head"><span class="project-symbol skeleton"></span>
+        <div class="workspace-project-name"><span class="skeleton skeleton-medium"></span></div></div>
+        <div class="public-directory-actions">${'<span class="skeleton public-action-loading"></span>'.repeat(2)}</div></li>`;
+      results.innerHTML = `<ul class="my-project-list workspace-projects-list" aria-hidden="true">${card.repeat(3)}</ul>`;
     }
     const params = new URLSearchParams({page:String(page),q:search.value.trim(),followed:followedOnly ? '1' : '0'});
     try {

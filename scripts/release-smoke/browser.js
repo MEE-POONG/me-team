@@ -575,7 +575,7 @@ async (sessionPage, staging) => {
     await settleNotice(page,'บันทึกสถานะคำเชิญแล้ว');
     await row.getByText(pending,{exact:true}).waitFor({state:'hidden'});
   }
-  async function verifyPublicProjectVisit(projectId, projectName, taskTitle, childTitle) {
+  async function verifyPublicProjectVisit(projectId, projectName, taskTitle, cardTitle, childTitle) {
     await page.goto(main + '/workspace/projects/' + projectId);
     const settings = await openProjectSettingsSection(page,'การเข้าถึงและแชร์');
     const publicSettings = settings.locator('[data-access-public-settings]');
@@ -595,8 +595,9 @@ async (sessionPage, staging) => {
       const guest = await anonymous.newPage();
       guest.on('pageerror', error=>errors.push(error.message));
       assert((await guest.goto(url.href)).status() === 200,'Public link required a session');
-      await guest.getByText(taskTitle,{exact:true}).waitFor();
-      await guest.getByText(childTitle,{exact:true}).waitFor();
+      await guest.getByRole('link',{name:taskTitle,exact:true}).click();
+      await guest.getByRole('link',{name:cardTitle,exact:true}).click();
+      await guest.getByRole('link',{name:childTitle,exact:true}).waitFor();
 
       await donate.click();
       await donateSettings.getByRole('button',{name:'ช่องทางรับเงิน',exact:true}).click();
@@ -1222,7 +1223,7 @@ async (sessionPage, staging) => {
     await currentMemberTask.getByRole('button',{name:'ปิดหน้าต่าง',exact:true}).click();
     await verifyAdvisorInvitation(team,projectId,projectName,parentId,otherProjectId);
     await verifyInvitationAfterDisconnect(projectId,projectName);
-    await verifyPublicProjectVisit(projectId,projectName,committed,childTitle);
+    await verifyPublicProjectVisit(projectId,projectName,committed,cardTitle,childTitle);
     const {work,card,visibleWork} = await verifySequenceReview(team,projectId);
     await verifyMovedWorkAudit(team,projectId,work,card,visibleWork.title);
     await verifyProjectWithdrawalRecovery(projectId,projectName);

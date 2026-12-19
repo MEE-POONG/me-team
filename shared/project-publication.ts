@@ -58,7 +58,7 @@ export function escapePublicText(value:string) {
   return value.replace(/[&<>"']/g,character=>escapes[character]);
 }
 
-function renderDonate(donate:PublicDonateTarget) {
+export function renderPublicDonate(donate:PublicDonateTarget) {
   if ('url' in donate) return `<div id="donate" class="public-project-donate"><a href="${escapePublicText(donate.url)}" target="_blank" rel="noopener noreferrer">Donate</a>
     <span>${escapePublicText(donate.label)} · เปิดแท็บใหม่</span></div>`;
   return `<details id="donate" class="public-project-donate public-bank-donate"><summary>Donate</summary>
@@ -82,6 +82,6 @@ export function renderPublicProject(project:PublicProject, preview = false, copy
     ${copyPath ? `<a class="public-project-copy" href="${escape(copyPath)}">คัดลอกโปรเจกต์</a>` : ''}
     ${project.tasks.length ? `<section class="public-project-tasks"><${listHeading}>รายการงาน</${listHeading}>
       <ul>${project.tasks.map(task=>`<li><strong>${escape(task.title)}</strong>${task.status ? `<span>${escape(statusLabel[task.status] ?? '')}</span>` : ''}</li>`).join('')}</ul></section>` : ''}
-    ${project.donate && !preview ? renderDonate(project.donate) : ''}
+    ${project.donate && !preview ? renderPublicDonate(project.donate) : ''}
   </div>`;
 }
