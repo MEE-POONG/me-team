@@ -91,6 +91,49 @@ async (sessionPage, staging) => {
     assert(await screen.title() === `${name} · MeTeam` && await screen.locator('head > title').count() === 1,
       `The browser tab did not keep the title for ${name}`);
   }
+  async function verifyWorkspaceHistoryAfterAccountSwitch(ownerEmail, nextEmail, projectId, projectName, taskId) {
+    const context = await browser.newContext({ viewport: desktop });
+    try {
+      const original = await context.newPage();
+      const signIn = await context.newPage();
+      const projectUrl = `${main}/workspace/projects/${projectId}`;
+      const login = await context.request.post(`${main}/api/login`,{
+        headers:{Origin:main}, data:{identifier:ownerEmail,password},
+      });
+      assert(login.ok(),'Could not sign in to the original workspace account');
+      await original.goto(projectUrl);
+      const project = original.getByRole('heading',{name:projectName,exact:true});
+      await project.waitFor();
+      await original.locator('#sidebar').getByRole('button',{name:'ภาพรวมงาน',exact:true}).click();
+      await original.getByRole('heading',{name:'ภาพรวมงาน',exact:true}).waitFor();
+      await original.locator(`.project-link[data-project="${projectId}"]`).click();
+      await project.waitFor();
+
+      await signIn.goto(projectUrl);
+      await signIn.locator('button.account').click();
+      await Promise.all([signIn.waitForURL(`${main}/`),signIn.locator('button[data-logout]').click()]);
+      await original.bringToFront();
+      await original.getByRole('heading',{name:'เข้าสู่ระบบ',exact:true}).waitFor();
+      await signIn.goto(projectUrl);
+      await signIn.locator('[name="identifier"]').fill(nextEmail);
+      await signIn.locator('[name="password"]').fill(password);
+      await signIn.getByRole('button',{name:'เข้าสู่ระบบ',exact:true}).click();
+      const workspace = screen => screen.locator('.ws-picker').getByText('พื้นที่ส่วนตัว',{exact:true});
+      await workspace(signIn).waitFor();
+
+      const state = await readProbe(context.request,`${main}/api/state?view=summary`,'Could not read the new account');
+      assert(state.user.email === nextEmail && !state.projects.some(project=>project.id === projectId),
+        'The new account can read the original project');
+      await original.bringToFront();
+      await original.goBack();
+      await workspace(original).waitFor();
+      await original.goForward();
+      await workspace(original).waitFor();
+      await original.locator('button.account').getByText(state.user.name,{exact:true}).waitFor();
+      assert(!(await project.count()) && (await context.request.get(`${main}/api/tasks/${taskId}`)).status() === 404,
+        'The new account could reopen work from the original history');
+    } finally { await context.close(); }
+  }
   async function verifyProjectImportRecovery(email) {
     const endpoint = `${main}/api/projects/import`;
     const title = `import-${nonce}`;
@@ -1066,6 +1109,7 @@ async (sessionPage, staging) => {
     await advisor.goto(`${shared}/projects/${projectId}?task=${createdId}`);
     await settleNotice(advisor,'ไม่พบงานนี้ หรือบัญชีนี้ไม่มีสิทธิ์เข้าถึง');
     assert(advisor.url() === shared, 'Revoked advisor link retained a protected project or task');
+    return email;
   }
 
   try {
@@ -1221,7 +1265,8 @@ async (sessionPage, staging) => {
     await memberDraft.getByRole('button',{name:'ยกเลิก',exact:true}).click();
     assert((await latest()).title === committed, 'Review or cancellation changed the committed title');
     await currentMemberTask.getByRole('button',{name:'ปิดหน้าต่าง',exact:true}).click();
-    await verifyAdvisorInvitation(team,projectId,projectName,parentId,otherProjectId);
+    const advisorEmail = await verifyAdvisorInvitation(team,projectId,projectName,parentId,otherProjectId);
+    await verifyWorkspaceHistoryAfterAccountSwitch(ownerEmail,advisorEmail,projectId,projectName,parentId);
     await verifyInvitationAfterDisconnect(projectId,projectName);
     await verifyPublicProjectVisit(projectId,projectName,committed,cardTitle,childTitle);
     const {work,card,visibleWork} = await verifySequenceReview(team,projectId);
@@ -1309,7 +1354,7 @@ async (sessionPage, staging) => {
     await page.getByRole('heading',{name:projectName,exact:true}).waitFor();
     assert(!errors.length,errors.join('\n'));
     return {smtpVerifiedAccounts:3,pairedFixtureAccount:true,joinedTeam:true,createdProject:true,subtaskSaved:true,taskWritesBoundToAccount:true,boardNavigation:true,backgroundInboxIndependent:true,sharedProjectsScoped:true,sharedOverviewScoped:true,differentFieldsPreserved:true,sameFieldDraftPreserved:true,
-      profileConflictsReviewed:true,profileBoardReturn:true,memberProfilesDeferred:true,advisorApprovedWithoutTeamMembership:true,advisorPermissionsChecked:true,
+      profileConflictsReviewed:true,profileBoardReturn:true,workspaceHistoryAfterAccountSwitch:true,memberProfilesDeferred:true,advisorApprovedWithoutTeamMembership:true,advisorPermissionsChecked:true,
       staleGuestRemovalRejected:true,guestRevokedAfterReview:true,
       invitationRecoveredAfterReload:true,duplicateEmailPrevented:true,
       publicationRecoveredAfterReload:true,publicRevisionKeptLink:true,publicationRevoked:true,

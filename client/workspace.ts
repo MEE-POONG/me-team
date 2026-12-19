@@ -1,7 +1,7 @@
 import { api, apiForAccount, apiJson, ApiError, avatar, canMoveAcrossBoardColumns, canMoveCardsOnBoard, canReorderBoardCard, contentSkeleton, createRequestId, dateLabel, entityImageSrc, esc, icon, projectColor, setButtonLoading, setLoadingNotice, shiftDate, terminal, todayKey, waitingNotice } from './ui';
 import { BoardMoveUnconfirmed, createBoardMove, sendBoardMove, type BoardMoveRequest } from './board-move';
 import { readWorkspaceData, readWorkspaceNotifications, readWorkspaceSnapshot, readWorkspaceState } from './workspace-state';
-import { projectScopeForRoute, sharedOverviewScope, type WorkspaceScope } from '../shared/workspace-state';
+import { initialWorkspaceScope, projectScopeForRoute, sharedOverviewScope, type WorkspaceScope } from '../shared/workspace-state';
 import { renderWorkspaceProjectHeader } from '../shared/workspace-view-markup';
 import { readResetToken } from './recovery';
 import { closeTaskDialog, openTask, refreshOpenTaskComments, syncTaskAccess } from './task';
@@ -2302,7 +2302,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     history.replaceState(history.state,'',url);
     ui.page = 'public-projects';
   }
-  async function enter() {
+  async function enter(requireAccount = false) {
     restorePublicCopyHandoff();
     setTaskBoard(null);
     listScope = 'all';
@@ -2311,7 +2311,8 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     Object.assign(ui, { page: route.page, projectId: route.projectId, workspaceId: null, listMode: 'card', query: '', menu: false });
     linkedWorkLocation = new URL(location.href);
     clearFilters();
-    await withLoading('กำลังโหลดพื้นที่ทำงาน…', () => refresh());
+    await withLoading('กำลังโหลดพื้นที่ทำงาน…', () => refresh(requireAccount));
+    if (!state || lifetime.signal.aborted) return;
     clearSignInRequest();
     if (shareInvite && !state?.user.demo) navigate('shared', null, '', 'replace');
     else if (linkedCollaboration && !state?.user.demo && ui.page !== 'shared') navigate('shared', null, '', 'replace');
@@ -2987,7 +2988,6 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     openBillingReturn();
   }
   window.addEventListener('popstate', async event => {
-    if (!state) return;
     const destination = new URL(location.href);
     workspaceTraversal = {
       href: destination.href,
@@ -2997,6 +2997,15 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     const sameCollaboration = linkedCollaboration === nextCollaboration;
     linkedCollaboration = nextCollaboration;
     focusedCollaboration = null;
+    if (!state) {
+      // This tab may have seen sign-out before a new account signed in elsewhere.
+      if (initialWorkspaceScope(destination) === undefined || !app.querySelector('.login-page')) return;
+      try { await enter(true); }
+      catch (error) {
+        if (!(error instanceof ApiError && error.status === 401)) notify(error.message,'เปิดพื้นที่ทำงานไม่ได้');
+      }
+      return;
+    }
     const route = parseWorkspaceRoute(destination.pathname);
     if (!route) return navigate('overview', null, '', 'replace');
     if ((route.page === 'shared' || route.page === 'profile' || route.page === 'feedback' || route.page === 'public-projects') && state.user.demo) return navigate('overview', null, '', 'replace');
