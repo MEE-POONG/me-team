@@ -773,7 +773,7 @@ h1,h2,h3,h4,p{margin:0}
 .billing-summary-top p{font-size:13px;font-weight:640}
 .billing-summary-top small{color:var(--muted)}
 .billing-total{flex:none;line-height:1.15}
-.billing-summary .billing-terms{display:flex;align-items:flex-start;gap:6px;margin:8px 0 0}
+.billing-summary .billing-terms:not([hidden]){display:flex;align-items:flex-start;gap:6px;margin:8px 0 0}
 .billing-terms .icon{flex:none;margin-top:2px;color:var(--accent-strong)}
 .billing-unavailable{margin:9px 0 0;padding:7px 8px;border-inline-start:2px solid var(--accent);background:var(--surface);font-size:13px;color:var(--muted)}
 .billing-checkout{width:100%;min-height:44px;margin-top:10px;white-space:normal}

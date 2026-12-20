@@ -147,7 +147,9 @@ export function bindBillingPanel(
     destination.hidden = !workspace;
     price.textContent = plan ? currency.format(plan.priceBaht) : '—';
     meCoinMethods.hidden = !allowed || !meCoin;
-    checkoutButton.textContent = `${renewing ? 'ต่ออายุ' : 'ซื้อแพ็กเกจ'}${meCoin && allowed ? 'ผ่าน MeCoin' : ''}`;
+    checkoutButton.textContent = selectedPlan
+      ? `${renewing ? 'ต่ออายุ' : 'ซื้อแพ็กเกจ'}${meCoin && allowed ? 'ผ่าน MeCoin' : ''}`
+      : 'ไปชำระเงิน';
     checkoutButton.disabled = busy || awaitingConfirmation(billing) || !allowed;
     refresh.disabled = busy;
     workspaceSelect.disabled = busy || !selectedPlan || !planWorkspaces[selectedPlan].length;
