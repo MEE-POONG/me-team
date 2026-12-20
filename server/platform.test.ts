@@ -82,6 +82,41 @@ async function fixture(t, getShareMail?:()=>TaskShareMail | null) {
   };
 }
 
+test('workspace state exposes active package labels only to the account and workspace that receive the benefit', async t => {
+  const fixtureClient = await fixture(t);
+  const owner = fixtureClient(), member = fixtureClient(), outsider = fixtureClient();
+  const { id: ownerId } = await owner.register('workspace-package-owner@example.test');
+  await member.register('workspace-package-member@example.test');
+  await outsider.register('workspace-package-outsider@example.test');
+  const { id: paidTeam } = await owner.call('POST', 'workspaces', { type: 'group', name: 'ทีมแพ็กเกจ' }, 201);
+  const { id: freeTeam } = await owner.call('POST', 'workspaces', { type: 'group', name: 'ทีมฟรี' }, 201);
+  const { token } = await owner.call('POST', `workspaces/${paidTeam}/invites`);
+  await member.call('POST', 'join', { token });
+  const paidUntil = new Date(Date.now() + 86400000).toISOString();
+  const expired = new Date(Date.now() - 86400000).toISOString();
+  const teams = rows(owner.store, 'workspaces');
+  const users = rows(owner.store, 'users');
+  await users.updateOne({ _id: ownerId }, { $set: { individualPaidUntil: paidUntil } });
+  await teams.updateOne({ _id: paidTeam }, { $set: { paidUntil } });
+
+  const ownerSpaces = (await owner.state()).workspaces;
+  assert.deepEqual(ownerSpaces.find(space => space.type === 'personal').subscription, { plan: 'individual', paidUntil });
+  assert.deepEqual(ownerSpaces.find(space => space.id === paidTeam).subscription, { plan: 'team', paidUntil });
+  assert.equal(ownerSpaces.find(space => space.id === freeTeam).subscription, undefined);
+  const memberSpaces = (await member.state()).workspaces;
+  assert.deepEqual(memberSpaces.find(space => space.id === paidTeam).subscription, { plan: 'team', paidUntil });
+  assert.equal(memberSpaces.find(space => space.type === 'personal').subscription, undefined);
+  assert.equal((await outsider.state()).workspaces.some(space => space.id === paidTeam), false);
+
+  await teams.updateOne({ _id: paidTeam }, { $set: { paidUntil: expired, teamProLifetime: true } });
+  assert.deepEqual((await member.state()).workspaces.find(space => space.id === paidTeam).subscription, { plan: 'team_lifetime' });
+  await teams.updateOne({ _id: paidTeam }, { $unset: { teamProLifetime: '' } });
+  await users.updateOne({ _id: ownerId }, { $set: { individualPaidUntil: expired } });
+  const expiredSpaces = (await owner.state()).workspaces;
+  assert.equal(expiredSpaces.find(space => space.type === 'personal').subscription, undefined);
+  assert.equal(expiredSpaces.find(space => space.id === paidTeam).subscription, undefined);
+});
+
 test('workspace events refresh real accounts without signaling private work to other members', {timeout:30000}, async t => {
   const client = await fixture(t);
   const owner = client(), member = client();

@@ -8,6 +8,9 @@ export const billingPlans = {
 export type CheckoutPlan = 'individual' | 'team';
 export type AccountBillingPlan = 'free' | 'individual' | 'legacy_plus';
 export type BillingPlan = keyof typeof billingPlans;
+export type WorkspaceSubscription =
+  | { plan: Exclude<BillingPlan, 'free'>; paidUntil: string }
+  | { plan: 'team_lifetime' };
 
 export const projectCreationQuotaCode = 'project_creation_quota';
 

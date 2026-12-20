@@ -1,6 +1,6 @@
-import { billingPlans, checkoutPlanBenefits, checkoutTermText, type BillingStatus, type CheckoutPlan } from '../shared/billing-plans';
+import { activeBillingExpiry, billingPlans, checkoutPlanBenefits, checkoutTermText, type BillingStatus, type CheckoutPlan } from '../shared/billing-plans';
 import type { Workspace } from './types';
-import { ApiError, api, contentSkeleton, icon, setLoadingNotice } from './ui';
+import { ApiError, api, contentSkeleton, esc, icon, setLoadingNotice } from './ui';
 
 export type BillingReturn = {
   outcome: 'success' | 'cancelled';
@@ -19,6 +19,19 @@ const closedNotices = {
   cancelled: 'รายการชำระเงินถูกยกเลิก',
   refunded: 'รายการนี้คืนเงินเต็มจำนวนแล้ว ตรวจสิทธิ์ปัจจุบันได้ในหน้าแพ็กเกจ',
 };
+
+export function workspacePackageLabel(workspace: Workspace) {
+  const subscription = workspace.subscription;
+  if (!subscription) return '';
+  if (subscription.plan === 'team_lifetime') return 'Pro ถาวร';
+  if (!activeBillingExpiry(subscription.paidUntil)) return '';
+  const label = billingPlans[subscription.plan].label;
+  return subscription.plan === 'legacy_plus' ? label : `แพ็กเกจ${label}`;
+}
+
+export function workspacePackageBadge(label: string) {
+  return label ? `<span class="workspace-package-badge">${icon('circle-check', 13)}${esc(label)}</span>` : '';
+}
 
 export const billingMarkup = `<div data-billing-panel>
   <section class="billing-account" aria-label="แพ็กเกจปัจจุบัน">
@@ -84,6 +97,7 @@ export function bindBillingPanel(
   dialog: HTMLDialogElement,
   workspaces: Workspace[],
   returned?: BillingReturn,
+  onConfirmed?: () => void,
 ) {
   const panel = dialog.querySelector<HTMLElement>('[data-billing-panel]');
   const loading = panel.querySelector<HTMLElement>('[data-billing-loading]');
@@ -111,6 +125,7 @@ export function bindBillingPanel(
   const active = () => dialog.open && panel.isConnected;
   let billing: BillingStatus | null = null;
   let attempts = 0;
+  let confirmed = false;
   let timer: ReturnType<typeof setTimeout>;
 
   const planWorkspaces = {
@@ -199,6 +214,10 @@ export function bindBillingPanel(
     const pending = !notice && sessionId ? 'กำลังรอระบบยืนยันการชำระเงิน กดตรวจสถานะอีกครั้งได้' : '';
     if (status.textContent !== (notice || pending)) status.textContent = notice || pending;
     status.toggleAttribute('data-confirmed', Boolean(checkoutConfirmed && !checkoutWorkspaceMissing && !cancelledReturn));
+    if (checkoutConfirmed && !confirmed && !checkoutWorkspaceMissing) {
+      confirmed = true;
+      onConfirmed?.();
+    }
     if (checkoutConfirmed || checkoutWorkspaceMissing || checkoutClosed || cancelledReturn) returned?.clear();
   }
 

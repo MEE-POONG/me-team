@@ -17,6 +17,7 @@ import { auditWorkEntities } from '../shared/project-audit.ts';
 import { boardMoveNeedsProjectMembership } from '../shared/task-board.ts';
 import { canReadWork, workPolicies } from './work-visibility.ts';
 import { memberProfileProjection, visibleMemberProfile, type MemberProfile } from './member-profiles.ts';
+import { accountBillingPlan, activeBillingExpiry, type WorkspaceSubscription } from '../shared/billing-plans.ts';
 
 type CollaborationParticipant = {
   scopeType:'project'|'task'; scopeId:string; workspaceId:string; projectId:string|null; parentId:string|null; recipientId:string;
@@ -112,7 +113,7 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
     { $match:{userId:user.id} },
     { $lookup:{
       from:'workspaces',localField:'workspaceId',foreignField:'_id',as:'workspace',
-      pipeline:[{ $project:{id:1,seq:1,name:1,type:1,description:1,imageUrl:imageUrlFor('workspaces')} }],
+      pipeline:[{ $project:{id:1,seq:1,name:1,type:1,description:1,paidUntil:1,teamProLifetime:1,imageUrl:imageUrlFor('workspaces')} }],
     } },
     { $unwind:{path:'$workspace',preserveNullAndEmptyArrays:true} },
     { $sort:{'workspace.seq':1,'workspace._id':1} },
@@ -205,10 +206,24 @@ export async function getState(store: Store, user: { id: string, demo?: boolean 
   const taskScope = boardScope ?? (sharedBoard ? {...sharedBoard,deletedBatch:null}
     : sharedOverview ? {...individuallyShared,workspaceId:{$nin:workspaceIds}}
       : externalTaskScopes.length ? {$or:[inWorkspace,...externalTaskScopes]} : inWorkspace);
+  const account = !user.demo && memberships.some(row => row.workspace?.type === 'personal' && row.role === 'owner')
+    ? await rows(store, 'users').findOne({ _id: user.id }, { ...options, projection: { paidUntil: 1, individualPaidUntil: 1 } })
+    : null;
+  const now = Date.now();
+  const accountPlan = account && accountBillingPlan(account, now);
   const available = memberships.flatMap(({ workspace, memberIds, ownerIds }) => {
     if (!workspace) return [];
-    const { _id, seq, ...profile } = workspace;
-    return [{ ...profile, role: roles.get(profile.id), memberIds, ownerIds }];
+    const { _id, seq, paidUntil, teamProLifetime, ...profile } = workspace;
+    const role = roles.get(profile.id);
+    let subscription: WorkspaceSubscription | undefined;
+    if (!user.demo && profile.type === 'group') {
+      const expiry = activeBillingExpiry(paidUntil, now);
+      if (teamProLifetime === true) subscription = { plan: 'team_lifetime' };
+      else if (expiry) subscription = { plan: 'team', paidUntil: expiry };
+    } else if (profile.type === 'personal' && role === 'owner' && accountPlan && accountPlan.plan !== 'free' && accountPlan.paidUntil) {
+      subscription = { plan: accountPlan.plan, paidUntil: accountPlan.paidUntil };
+    }
+    return [{ ...profile, role, memberIds, ownerIds, ...(subscription && { subscription }) }];
   });
   const protectedId = protectedWorkspaceId(available.map(row => ({ id: row.id, type: row.type, role: row.role })));
   const workspaces = available.map(row => ({ ...row, canDelete: !user.demo && row.role === 'owner' && row.id !== protectedId }));

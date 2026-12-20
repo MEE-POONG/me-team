@@ -7,7 +7,7 @@ import { bindImagePreviews, entityImageSrc, imageEditor, saveEntityImage, valida
 import type { Person, Project, Task, Workspace } from './types';
 import { memberProfile, memberProfileIdentity, profilePath } from './profile';
 import { boardColumnDeleteReviewChangedCode, boardColumnRenameConflictCode, boardMoveMembershipMessage, taskBoardColumn, taskBoardColumnIds, taskBoardColumnTitle, taskBoardStatuses, type BoardColumnDeleteReview } from '../shared/task-board';
-import { billingMarkup, bindBillingPanel, type BillingReturn } from './billing';
+import { billingMarkup, bindBillingPanel, workspacePackageBadge, workspacePackageLabel, type BillingReturn } from './billing';
 import { projectCreationQuotaMarkup, projectQuotaBlocksSubmit, refreshProjectCreationQuota, syncProjectCreationSubmit } from './project-creation-quota';
 import { projectCreationFields, retryingProjectCreation, submitProjectCreation } from './project-creation';
 import { projectCreationQuotaCode } from '../shared/billing-plans';
@@ -211,7 +211,7 @@ function workspaces() {
   content('พื้นที่ทำงาน', `<div class="picker-list workspace-picker-list">${state.workspaces.map((w: Workspace) => {
     const current = w.id === currentId, canEdit = !user.demo && w.role === 'owner';
     return `<div class="workspace-picker-row${current ? ' current' : ''}">
-      <button type="button" class="pick-row workspace-choice" data-switch="${esc(w.id)}" aria-current="${current ? 'true' : 'false'}">${spaceIcon(w)}<span class="row-text"><b>${esc(w.name)}</b><small>${wsLabel[w.type]}</small></span></button>
+      <button type="button" class="pick-row workspace-choice" data-switch="${esc(w.id)}" aria-current="${current ? 'true' : 'false'}">${spaceIcon(w)}<span class="row-text"><b>${esc(w.name)}</b><span class="workspace-choice-meta"><small>${wsLabel[w.type]}</small>${workspacePackageBadge(workspacePackageLabel(w))}</span></span></button>
       ${canEdit ? `<button type="button" class="workspace-edit" data-edit-workspace="${esc(w.id)}" aria-label="แก้ไขพื้นที่ทำงาน ${esc(w.name)}" title="แก้ไขพื้นที่ทำงาน">${icon('pencil', 16)}<span>แก้ไข</span></button>` : ''}
       ${w.canDelete ? `<button type="button" class="workspace-delete" data-delete-workspace="${esc(w.id)}" aria-label="ลบพื้นที่ทำงาน ${esc(w.name)}" title="ลบพื้นที่ทำงาน">${icon('trash-2', 16)}<span>ลบ</span></button>` : ''}
     </div>`;
@@ -526,7 +526,7 @@ function panel(type, returned?: BillingReturn, projectWorkspaceId?: string, targ
   if (type === 'billing') {
     if (user.demo) return account();
     content('แพ็กเกจและโควตาโปรเจกต์', billingMarkup);
-    return bindBillingPanel(modal, context.state().workspaces, returned);
+    return bindBillingPanel(modal, context.state().workspaces, returned, () => { void context.refresh().catch(() => {}); });
   }
   if (type === 'workspaces') return workspaces();
   if (type === 'members') return members();

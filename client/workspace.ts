@@ -13,6 +13,7 @@ import { openMcpConnections } from './mcp-connections';
 import { clearBoardCardDrag, quickCreateTitleSelector, renderViews, setBoardQuickCreateOpen, type BoardCardMove, type ViewContext } from './views';
 import { matchesOverviewMetric, overviewMetrics, renderOverview, renderWorkspaceProjects, workspaceProjectsSkeleton } from './workspace-summary';
 import { createTeamWorkReportPage, teamReportSkeleton, teamReportUnavailable } from './team-work-report';
+import { workspacePackageBadge, workspacePackageLabel } from './billing';
 import { showDialog, closeDialog, setupDialogs, isProjectDestination } from './dialogs';
 import { createProfilePage } from './profile';
 import { clearProfileDraft } from './profile-draft';
@@ -554,10 +555,11 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
   }
   function sidebar() {
     const ws = workspace();
+    const packageLabel = workspacePackageLabel(ws);
     const canCreateProject = canCreateWorkspaceProject(ws.role, ws.type);
     const logo = entityImageSrc('workspaces', ws.id, ws.imageUrl);
     return `<aside class="sidebar" id="sidebar"><a class="brand" href="${workspaceRoutePath('overview')}" data-page="overview"><img width="36" height="36" src="/api/branding/logo" alt=""><span>MeTeam</span></a>
-    <button class="ws-picker" data-action="workspaces" aria-haspopup="dialog" aria-label="พื้นที่ทำงานปัจจุบัน: ${esc(ws.name)} เปิดรายการพื้นที่ทำงาน"><span class="ws-symbol">${logo ? `<img src="${esc(logo)}" alt="">` : icon(ws.type === 'personal' ? 'user-round' : ws.type === 'organization' ? 'building-2' : 'layers', 18)}</span><span class="ws-lines"><b>${esc(ws.name)}</b></span>${icon('chevrons-up-down', 15)}</button>
+    <button class="ws-picker" data-action="workspaces" aria-haspopup="dialog" aria-label="พื้นที่ทำงานปัจจุบัน: ${esc(ws.name)}${packageLabel ? ` · ${esc(packageLabel)}` : ''} เปิดรายการพื้นที่ทำงาน"><span class="ws-symbol">${logo ? `<img src="${esc(logo)}" alt="">` : icon(ws.type === 'personal' ? 'user-round' : ws.type === 'organization' ? 'building-2' : 'layers', 18)}</span><span class="ws-lines"><b>${esc(ws.name)}</b>${workspacePackageBadge(packageLabel)}</span>${icon('chevrons-up-down', 15)}</button>
     <nav class="side-nav" aria-label="เมนูหลัก"><div class="workspace-nav"><div class="nav-label">พื้นที่ทำงาน</div>
     ${navButton('overview', 'ภาพรวมงาน', 'layout-dashboard')}${navButton('mine', 'งานของฉัน', 'circle-check-big')}
     ${ws.type === 'group' ? `<button type="button" class="nav-link" data-action="members">${icon('users', 19)}<span>ทีมและสมาชิก</span></button>` : ''}
@@ -574,12 +576,13 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
   function topbar(onTaskBoard: boolean) {
     const count = notificationCount();
     const inProject = ui.page === 'project';
+    const packageLabel = workspacePackageLabel(workspace());
     const back = onTaskBoard && parentBoard() ? 'กลับบอร์ดงานหลัก' : ui.page === 'overview' ? 'กลับภาพรวมงาน' : ui.page === 'mine' ? 'กลับงานของฉัน' : 'กลับไปรายการงาน';
     const navigation = onTaskBoard ? `<button type="button" class="task-board-return" data-action="back-task-board">${icon('arrow-left',15)}<span>${back}</span></button>`
       : inProject ? (project()?.canOpenTasks === false
         ? `<a class="project-overview-link" href="${workspaceRoutePath('projects')}" data-page="projects">${icon('arrow-left',15)}<span>โปรเจกต์ทั้งหมด</span></a>`
         : `<button class="project-overview-link" data-page="overview">${icon('arrow-left', 15)}<span>ภาพรวมงาน</span></button>`) :
-      `${ui.page === 'shared' ? '' : `<button data-action="workspaces" aria-label="เลือกพื้นที่ทำงาน">${icon('layers', 16)}<span>${esc(workspace().name)}</span></button>${icon('chevron-right', 13)}`}<b>${esc(title())}</b>`;
+      `${ui.page === 'shared' ? '' : `<button data-action="workspaces" aria-label="เลือกพื้นที่ทำงาน"${packageLabel ? ` aria-description="${esc(packageLabel)}"` : ''}>${icon('layers', 16)}<span>${esc(workspace().name)}</span>${packageLabel ? `<span class="mobile-workspace-package" title="${esc(packageLabel)}">${icon('circle-check', 15)}</span>` : ''}</button>${icon('chevron-right', 13)}`}<b>${esc(title())}</b>`;
     const showSearch = stateScope === projectScope() && !scopeError && !boardTask() && !['overview', 'team-report', 'mine', 'tasks', 'project', 'projects', 'guide'].includes(ui.page);
     return `<header class="topbar"><button class="mobile-menu icon-btn" data-action="menu" aria-label="เปิดเมนู" aria-expanded="${ui.menu}" aria-controls="sidebar">${icon('menu')}</button>
     <div class="breadcrumbs">${navigation}</div>

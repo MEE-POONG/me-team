@@ -4,6 +4,7 @@ import type { ProfileDetail, ProfileDetailRow, ProfileDisplay } from '../shared/
 import type { ExecutionMode, TaskDependency } from '../shared/project-sequence';
 import type { PublicationStatus } from '../shared/project-publication';
 import type { ProjectJoinStatus } from '../shared/project-discovery';
+import type { WorkspaceSubscription } from '../shared/billing-plans';
 
 export interface Person {
   id: string; name: string; imageUrl?: string; bio?: string;
@@ -19,6 +20,7 @@ export interface User extends Person {
 export interface Workspace {
   id: string; name: string; type: 'personal' | 'group' | 'organization';
   role: 'owner' | 'manager' | 'member'; canDelete: boolean; memberIds: string[]; ownerIds?: string[]; description?: string; imageUrl?: string;
+  subscription?: WorkspaceSubscription;
 }
 export interface Project extends Plan {
   id: string; workspaceId: string; name: string; color: string; imageUrl?: string;
