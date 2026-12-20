@@ -22,7 +22,7 @@ import type { AuditValues } from '../shared/project-audit.ts';
 import { workContributionChangedCode, workContributionRevision, type WorkContribution, type WorkContributionChange } from '../shared/work-access.ts';
 import { recordAccessNotification, recordTaskActivity } from './notifications.ts';
 import { attachmentPath, type Attachment } from '../shared/attachments.ts';
-import { canCreateWorkspaceProject } from '../shared/workspace-permissions.ts';
+import { canCreateWorkspaceProject, projectCreationDenied } from '../shared/workspace-permissions.ts';
 import { collaborationTaskGrant, hasCollaborationProjectGrant, taskCollaborationPermissions } from './collaboration-access.ts';
 import { checkProjectRoleExpectation, closeCollaborationGrants, queueCollaborationForMember, readProjectCollaborationClosure, withdrawProjectGrants, type CollaborationInvitation } from './collaboration-invitations.ts';
 import { projectRoleChangedCode, type ProjectWithdrawalReview } from '../shared/collaboration.ts';
@@ -101,7 +101,7 @@ export async function projectCreationWorkspace(s:Store, actorId:string, workspac
   const workspace = await rows(s,'workspaces').findOne<{_id:string;name:string;type:string;paidUntil?:string;teamProLifetime?:boolean}>(
     {_id:workspaceId},{...opt(s),projection:{name:1,type:1,paidUntil:1,teamProLifetime:1}});
   if (!workspace) throw noAccess();
-  if (!canCreateWorkspaceProject(role,workspace.type)) throw new ApiError(403,'คุณไม่มีสิทธิ์สร้างโปรเจกต์ในพื้นที่นี้');
+  if (!canCreateWorkspaceProject(role,workspace.type)) throw new ApiError(403,projectCreationDenied);
   return {...workspace,role};
 }
 

@@ -82,7 +82,11 @@ export function bindBoardCardDrag(board:HTMLElement, options:Options) {
   const instances = lists.map(list=>Sortable.create(list,{
     group:{name:'me-team-board-cards',put:(target,source,card)=>board.contains(source.el) && canPlace(target.el,card)},
     draggable:cardSelector,
-    filter:(_event,target)=>Boolean(target.closest(boardCardControls)) || !target.closest(dragItem),
+    filter(event, card:HTMLElement | null) {
+      // Sortable supplies no card for presses on empty space in the list.
+      const target = event.target;
+      return !card?.matches(dragItem) || !(target instanceof Element) || Boolean(target.closest(boardCardControls));
+    },
     preventOnFilter:false,
     direction:'vertical',
     forceFallback:true,

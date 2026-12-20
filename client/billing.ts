@@ -1,4 +1,4 @@
-import { billingPlans, creationLimitText, joinedLimitText, type BillingStatus, type CheckoutPlan } from '../shared/billing-plans';
+import { billingPlans, creationLimitText, joinedLimitText, projectCreationUsage, remainingProjectSlots, teamProjectJoinText, type BillingStatus, type CheckoutPlan } from '../shared/billing-plans';
 import type { Workspace } from './types';
 import { ApiError, api, contentSkeleton, setLoadingNotice } from './ui';
 
@@ -53,7 +53,7 @@ export const billingMarkup = `<div data-billing-panel>
     </div>
     <div data-billing-team-details hidden>
       <p class="form-help">${creationLimitText('team')}</p>
-      <p class="form-help">สมาชิกใช้สิทธิ์ทีมเข้าร่วมโปรเจกต์ในพื้นที่ สิทธิ์ที่ใช้แล้วจะคงอยู่เมื่อแพ็กเกจหมดอายุ</p>
+      <p class="form-help">${teamProjectJoinText}</p>
       <p class="form-help" data-team-status role="status"></p>
       <p class="form-help" data-team-expiry hidden></p>
     </div>
@@ -148,7 +148,7 @@ export function bindBillingPanel(
     workspaceSelect.disabled = busy || !selectedPlan || !planWorkspaces[selectedPlan].length;
 
     teamStatus.textContent = selectedTeam?.lifetime || selectedTeam?.paidUntil
-      ? `โปรเจกต์ที่ยังไม่เสร็จ ${selectedTeam.createdProjects} จาก ${selectedTeam.projectLimit} โปรเจกต์`
+      ? projectCreationUsage('team', selectedTeam.createdProjects, selectedTeam.projectLimit)
       : selectedTeam ? 'ทีมนี้ยังไม่ได้ใช้แพ็กเกจทีม' : '';
     teamExpiry.hidden = !selectedTeam?.lifetime && !selectedTeam?.paidUntil;
     teamExpiry.textContent = selectedTeam?.lifetime ? 'Pro ถาวร · ไม่มีวันหมดอายุ'
@@ -171,14 +171,11 @@ export function bindBillingPanel(
   function showBilling(result: BillingStatus) {
     const { plan, createdProjects, projectLimit, joinedProjects, joinedLimit, paidUntil,
       checkoutConfirmed, checkoutWorkspaceMissing, checkoutClosed } = result;
-    const projectLabel = billingPlans[plan].excludesCompleted ? 'โปรเจกต์ของบัญชีที่ยังไม่เสร็จ' : 'โปรเจกต์ที่สร้างด้วยโควตาบัญชี';
     current.textContent = `แพ็กเกจบัญชี · ${billingPlans[plan].label}`;
-    created.textContent = projectLimit === null
-      ? `${projectLabel} ${createdProjects} โปรเจกต์ · สร้างเพิ่มได้ไม่จำกัด`
-      : `${projectLabel} ${createdProjects} จาก ${projectLimit} โปรเจกต์`;
+    created.textContent = projectCreationUsage(plan, createdProjects, projectLimit);
     joined.textContent = joinedLimit === null
       ? `เข้าร่วมด้วยสิทธิ์บัญชี ${joinedProjects} โปรเจกต์ · เข้าร่วมเพิ่มได้ไม่จำกัด`
-      : `ใช้โควตาเข้าร่วมส่วนตัว ${joinedProjects} จาก ${joinedLimit} โปรเจกต์`;
+      : `ใช้โควตาเข้าร่วมส่วนตัว ${joinedProjects}/${joinedLimit} โปรเจกต์ · เหลือ ${remainingProjectSlots(joinedProjects, joinedLimit)}`;
     expiry.hidden = !paidUntil;
     if (paidUntil) expiry.textContent = `ใช้ได้ถึง ${date.format(new Date(paidUntil))} น.`;
     details.hidden = false;

@@ -30,6 +30,19 @@ export function joinedLimitText(plan: AccountBillingPlan) {
   return joinedLimit === null ? 'เข้าร่วมโปรเจกต์ของผู้อื่นได้ไม่จำกัด' : `โควตาเข้าร่วมส่วนตัว ${joinedLimit} โปรเจกต์`;
 }
 
+export const teamProjectJoinText = 'สมาชิกที่เข้าร่วมโปรเจกต์ในทีมที่มีแพ็กเกจทีมใช้งานอยู่หรือ Pro ถาวรใช้สิทธิ์ทีม เมื่อแพ็กเกจหมดอายุ ระบบยังยกเว้นรายการที่บันทึกด้วยสิทธิ์ทีมตราบที่ยังเป็นสมาชิกทีมและร่วมโปรเจกต์ ผู้รับคำเชิญนอกทีมและผู้ที่เพิ่งเข้าร่วมโปรเจกต์หลังทีมหมดอายุใช้โควตาบัญชี';
+
+export function remainingProjectSlots(used: number, limit: number | null) {
+  return limit === null ? null : Math.max(0, limit - used);
+}
+
+export function projectCreationUsage(plan: BillingPlan, used: number, limit: number | null) {
+  const label = billingPlans[plan].excludesCompleted ? 'โปรเจกต์ที่ยังไม่เสร็จ' : 'โปรเจกต์';
+  if (limit === null) return `สร้างแล้ว ${used} ${label} · สร้างเพิ่มได้ไม่จำกัด`;
+  const remaining = remainingProjectSlots(used, limit);
+  return `ใช้ ${used}/${limit} ${label} · ${remaining ? `สร้างได้อีก ${remaining} โปรเจกต์` : 'โควตาเต็ม'}`;
+}
+
 export type BillingStatus = {
   plan: AccountBillingPlan;
   createdProjects: number;

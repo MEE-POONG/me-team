@@ -23,7 +23,7 @@ import { confirmAction } from './notice';
 import { notificationCategories } from './notifications';
 import { notificationPreferences, type NotificationFeed } from '../shared/notifications';
 import { mountFeedbackDialog } from './feedback-dialog';
-import { canCreateWorkspaceProject, canReceiveMovedProject, supportsProjectMove } from '../shared/workspace-permissions';
+import { canCreateWorkspaceProject, canReceiveMovedProject, projectCreationDenied, supportsProjectMove } from '../shared/workspace-permissions';
 import { themeName } from './theme-editor';
 import { openCollaborationInvite } from './collaboration';
 import { requiresCompletedPredecessors } from '../shared/project-sequence';
@@ -87,7 +87,7 @@ const bioField = (label: string, name: string, value = '') => `<label class="fie
 const currentPassword = () => input('รหัสผ่านปัจจุบัน', 'currentPassword', 'type="password" required maxlength="256" autocomplete="current-password"');
 
 export function isProjectDestination({ role, type }: Workspace) {
-  return (type === 'personal' || type === 'group') && canCreateWorkspaceProject(role, type);
+  return canCreateWorkspaceProject(role, type);
 }
 
 function projectMoveDestinations(source: Workspace, workspaces: Workspace[]) {
@@ -98,15 +98,19 @@ function projectMoveDestinations(source: Workspace, workspaces: Workspace[]) {
 }
 
 function projectDestinationField(workspaces: Workspace[], current?: Workspace) {
-  const destinations = workspaces.filter(workspace => isProjectDestination(workspace) || workspace.id === current?.id);
   const group = (type: Workspace['type'], label: string) => {
-    const choices = destinations.filter(w => w.type === type).map(w => `<option value="${esc(w.id)}"${w.id === current?.id ? ' selected' : ''}>${esc(w.name)}</option>`).join('');
+    const choices = workspaces.filter(w => w.type === type).map(w => {
+      const allowed = isProjectDestination(w);
+      return `<option value="${esc(w.id)}"${w.id === current?.id ? ' selected' : ''}${allowed ? '' : ' disabled'}>${esc(w.name)}${allowed ? '' : ' · ' + projectCreationDenied}</option>`;
+    }).join('');
     return choices ? `<optgroup label="${label}">${choices}</optgroup>` : '';
   };
-  return `<label class="field">สร้างโปรเจกต์ไว้ที่<select name="workspaceId" required${current ? '' : ' autofocus'}>
+  return `<label class="field">สร้างโปรเจกต์ไว้ที่<select name="workspaceId" required autofocus>
     <option value="" disabled${current ? '' : ' selected'}>เลือกพื้นที่ทำงาน</option>${group('personal', 'พื้นที่ส่วนตัว')}${group('group', 'ทีมที่ร่วมงาน')}${group('organization', 'องค์กร')}
   </select></label>`;
 }
+
+const projectAssigneesByDestination = new WeakMap<HTMLFormElement, Map<string, string[]>>();
 
 function projectAssigneeFields(help: string) {
   return `<fieldset class="td-people project-assignee-picker"><legend>ผู้รับผิดชอบ</legend>
@@ -574,9 +578,9 @@ function panel(type, returned?: BillingReturn, projectWorkspaceId?: string, targ
       ? context.state().workspaces.find((item: Workspace) => item.id === projectWorkspaceId) : context.workspace();
     if (!chooseWorkspace && !canCreateWorkspaceProject(ws?.role, ws?.type)) return;
     const destination = projectDestinationField(context.state().workspaces, chooseWorkspace ? undefined : ws);
-    const nameAttributes = `required maxlength="100" autocomplete="off"${chooseWorkspace ? '' : ' autofocus'}`;
-    content('สร้างโปรเจกต์', `<form data-form="project"${user.demo ? ' data-demo' : ''}>${destination}${projectCreationQuotaMarkup}${input('ชื่อโปรเจกต์', 'name', nameAttributes)}${projectDetailsFields()}
-      ${projectAssigneeFields('ผู้ที่เลือกจะเป็นสมาชิกโปรเจกต์ด้วย')}${projectColorFields(defaultProjectColor)}${planFields()}${imageEditor('ภาพปกโปรเจกต์')}
+    content('สร้างโปรเจกต์', `<form data-form="project"${user.demo ? ' data-demo' : ''}>${destination}${projectCreationQuotaMarkup}<div data-project-creation-fields inert>
+      ${input('ชื่อโปรเจกต์', 'name', 'required maxlength="100" autocomplete="off"')}${projectDetailsFields()}
+      ${projectAssigneeFields('ผู้ที่เลือกจะเป็นสมาชิกโปรเจกต์ด้วย')}${projectColorFields(defaultProjectColor)}${planFields()}${imageEditor('ภาพปกโปรเจกต์')}</div>
       ${creationDestination(chooseWorkspace ? 'เลือกพื้นที่ทำงาน' : ws.name,'project-save-destination')}${footer('สร้างโปรเจกต์','project-save-destination')}</form>`);
     const form = modal.querySelector<HTMLFormElement>('form[data-form="project"]');
     fillProjectAssignees(form, chooseWorkspace ? undefined : ws);
@@ -1130,10 +1134,14 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
       form.querySelector<HTMLButtonElement>('[type="submit"]').disabled = !canSubmitTaskProjectMove(form);
     }
     if (field instanceof HTMLSelectElement && field.name === 'workspaceId' && field.form?.dataset.form === 'project') {
+      const form = field.form;
+      const selections = projectAssigneesByDestination.get(form) ?? new Map<string, string[]>();
+      if (form.dataset.quotaWorkspace) selections.set(form.dataset.quotaWorkspace, new FormData(form).getAll('assigneeId').map(String));
+      projectAssigneesByDestination.set(form, selections);
       const workspace = context.state().workspaces.find((item: Workspace) => item.id === field.value);
-      field.form.querySelector('#project-save-destination strong').textContent = workspace?.name ?? 'เลือกพื้นที่ทำงาน';
-      fillProjectAssignees(field.form, workspace);
-      void refreshProjectCreationQuota(field.form);
+      form.querySelector('#project-save-destination strong').textContent = workspace?.name ?? 'เลือกพื้นที่ทำงาน';
+      fillProjectAssignees(form, workspace, selections.get(field.value));
+      void refreshProjectCreationQuota(form);
     }
   });
   el.addEventListener('input', event => {

@@ -740,6 +740,7 @@ h1,h2,h3,h4,p{margin:0}
 .billing-account [data-billing-details][hidden]+.billing-status:not(:empty){margin-top:0}
 .project-creation-quota{margin-bottom:14px;overflow-wrap:anywhere}
 .project-creation-quota [hidden]{display:none}
+[data-project-creation-fields][inert]{opacity:.65}
 .app-dialog [data-discard-project-draft][hidden]{display:none}
 .project-creation-quota [data-creation-quota-loading]:not([hidden]){margin-top:6px;gap:6px}
 .project-creation-quota-actions{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;font-size:13px}

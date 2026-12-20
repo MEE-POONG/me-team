@@ -1,4 +1,6 @@
 import WorkspacePreviewImage from '../workspace-preview-image';
+import { billingPlans, creationLimitText, joinedLimitText, teamProjectJoinText } from '../../shared/billing-plans';
+import { projectCreationRolesText } from '../../shared/workspace-permissions';
 import { paths } from '../../shared/icons';
 import { workspacePath, workspaceRoutePath } from '../../shared/routes';
 import { FaqAccordion, ViewExplorer, WorkflowExplorer } from './guide-interactive';
@@ -90,8 +92,8 @@ const quickStartSteps = [
   {
     step: '3',
     title: 'สร้าง “โปรเจกต์” เพื่อแยกหมวดหมู่ (ไม่บังคับ)',
-    body: 'ที่แถบเมนูด้านซ้าย กดเครื่องหมาย “+” ข้างหัวข้อ “โปรเจกต์” ตั้งชื่อ เลือกสี และกำหนดขั้นตอนเริ่มต้นของงาน หรือถ้าอยากเริ่มเร็วๆ ก็สร้างงานรวมโดยไม่ต้องผูกโปรเจกต์ก่อนก็ได้',
-    tip: 'ภายหลังสามารถกดย้ายงานเข้า–ออกโปรเจกต์ได้ตลอดเวลา',
+    body: 'กด “+” ข้างหัวข้อ “โปรเจกต์” ในแถบซ้าย หรือกด “สร้างโปรเจกต์” จากหน้างานของฉัน ตรวจพื้นที่ปลายทาง โควตาที่ใช้ และจำนวนที่สร้างได้อีกก่อนกดสร้าง',
+    tip: 'เมื่อเปลี่ยนพื้นที่ปลายทาง ระบบจะตรวจโควตาของพื้นที่ใหม่ให้ทันที',
   },
   {
     step: '4',
@@ -489,7 +491,7 @@ export default function GuideContent({inWorkspace = false}: {inWorkspace?:boolea
                 </li>
                 <li>
                   <GuideIcon name="check" size={16} />
-                  <span>สมาชิกของทีมรายปีที่ยังมีสิทธิ์หรือทีม Pro ตลอดชีพใช้ <strong>สิทธิ์ทีม</strong> เมื่อเข้าร่วมโปรเจกต์ในพื้นที่ การเข้าร่วมที่บันทึกด้วยสิทธิ์ทีมยังได้รับยกเว้นหลังหมดอายุ เมื่อเข้าร่วมใหม่หลังทีมหมดอายุหรือรับคำเชิญในฐานะคนนอก ให้ใช้โควตาตามแพ็กเกจบัญชี ดูยอดใช้จริงได้ที่ <strong>บัญชี → แพ็กเกจ</strong></span>
+                  <span>{teamProjectJoinText} ดูยอดใช้จริงได้ที่ <strong>บัญชี → แพ็กเกจและโควตาโปรเจกต์</strong></span>
                 </li>
               </ul>
             </article>
@@ -617,8 +619,23 @@ export default function GuideContent({inWorkspace = false}: {inWorkspace?:boolea
               บทที่ 9 · คำถามที่พบบ่อย
             </p>
             <h2 id="faq-title">ข้อสงสัยยอดฮิตของมือใหม่</h2>
-            <p>กดที่คำถามด้านล่างเพื่อดูคำตอบแบบสั้น กระชับ เข้าใจง่าย</p>
           </div>
+
+          <article id="project-quota" className={`${styles.tipCard} ${styles.quotaGuide}`} aria-labelledby="project-quota-title">
+            <div>
+              <h3 id="project-quota-title">โควตาการสร้างและเข้าร่วมโปรเจกต์</h3>
+              <p>{projectCreationRolesText} พื้นที่ส่วนตัว องค์กร และทีมที่ไม่มีสิทธิ์แพ็กเกจทีมใช้โควตาจากบัญชีผู้สร้างก้อนเดียวกัน</p>
+              <ul>
+                <li><strong>บัญชี{billingPlans.free.label}</strong> {creationLimitText('free')} รวมรายการที่เสร็จแล้ว และมี{joinedLimitText('free')}</li>
+                <li><strong>แพ็กเกจ{billingPlans.individual.label}</strong> {creationLimitText('individual')} และ{joinedLimitText('individual')}</li>
+                <li><strong>{billingPlans.legacy_plus.label} เดิมที่ยังมีสิทธิ์</strong> {creationLimitText('legacy_plus')} และ{joinedLimitText('legacy_plus')}</li>
+                <li><strong>ทีมรายปีที่ยังมีสิทธิ์หรือ Team Pro ถาวร</strong> {creationLimitText('team')} โดยใช้โควตาร่วมกันของทีมนั้น</li>
+              </ul>
+              <p>สำหรับแพ็กเกจรายบุคคลและทีม โปรเจกต์ต้องมีงานอย่างน้อยหนึ่งรายการและงานทั้งหมดรวมถึงงานย่อยต้องเสร็จ จึงจะคืนช่องโควตา หากกลับมามีงานค้าง โปรเจกต์จะกลับมานับอีกครั้ง</p>
+              <p>{teamProjectJoinText} บัญชีฟรีใช้โควตาส่วนตัวเมื่อรับสิทธิ์ระดับโปรเจกต์ผ่านการเป็นสมาชิก คำเชิญแชร์ หรือบทบาทร่วมงาน ระบบนับหนึ่งครั้งต่อโปรเจกต์ การเปิดอ่านโปรเจกต์สาธารณะไม่ใช้โควตา</p>
+              <p>เลือกพื้นที่ปลายทางแล้วระบบจะแสดงสิทธิ์และจำนวนที่สร้างได้ก่อนเริ่มกรอก ฟอร์มตรวจซ้ำตอนกดสร้าง หากช่องสุดท้ายถูกใช้ไปแล้ว ร่างยังอยู่และเลือกพื้นที่ที่มีโควตาว่างหรือตรวจโควตาอีกครั้งได้ ดูยอดรวมได้ที่ <strong>บัญชี → แพ็กเกจและโควตาโปรเจกต์</strong></p>
+            </div>
+          </article>
 
           <FaqAccordion />
         </section>
