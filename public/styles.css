@@ -732,19 +732,42 @@ h1,h2,h3,h4,p{margin:0}
 .notice-dialog::backdrop{overflow:hidden;overscroll-behavior:contain}
 .notice-dialog #notice-message{white-space:pre-wrap;overflow-wrap:anywhere;margin:0}
 [data-billing-panel] [hidden]{display:none}
-[data-billing-panel] [data-billing-status]:not(:empty){margin:0 0 12px}
-.billing-account{padding:11px 13px;border-radius:10px;background:var(--accent-soft)}
+[data-billing-panel]{display:grid;gap:18px}
+.billing-account{padding:11px 14px;border-radius:10px;background:var(--accent-soft)}
+.billing-account .content-skeleton{margin-block:4px}
+.billing-account .billing-status:empty,.billing-selection [data-team-status]:empty{display:none}
+.billing-account .billing-status:not(:empty){margin-top:8px}
+.billing-account [data-billing-details][hidden]+.billing-status:not(:empty){margin-top:0}
 .project-creation-quota{margin-bottom:14px;overflow-wrap:anywhere}
 .project-creation-quota [hidden]{display:none}
 .app-dialog [data-discard-project-draft][hidden]{display:none}
 .project-creation-quota [data-creation-quota-loading]:not([hidden]){margin-top:6px;gap:6px}
 .project-creation-quota-actions{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;font-size:13px}
 .project-creation-quota-actions a{color:var(--accent);text-decoration:underline;padding-block:8px}
-.billing-plans{display:grid;gap:12px;margin-top:14px}
-.billing-plan{border:1px solid var(--line);border-radius:10px;padding:10px 12px}
-.billing-team-picker,.billing-checkout{margin-top:9px}
-.dialog-body .billing-terms{margin-top:12px}
-.app-dialog:modal:has([data-billing-panel]){overscroll-behavior:contain}
+.billing-options{margin:0;border:0;padding:0;min-width:0}
+.billing-options legend{margin-bottom:9px;padding:0;font-size:15px;font-weight:650}
+.billing-plans{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.billing-plan{display:grid;grid-template-columns:auto minmax(0,1fr);align-content:start;column-gap:8px;row-gap:5px;cursor:pointer;border:1px solid var(--line);border-radius:10px;padding:12px;background:var(--surface)}
+.billing-plan:has(input:checked){border-color:var(--accent);background:var(--accent-soft)}
+.billing-plan:has(input:focus-visible){outline:2px solid var(--accent-strong);outline-offset:2px}
+.billing-plan:has(input:disabled){cursor:default}
+.billing-plan input{margin:0;width:16px;height:16px;align-self:center;accent-color:var(--accent-strong)}
+.billing-plan-name{font-size:14px;font-weight:650}
+.billing-plan-audience,.billing-plan-price{grid-column:1/-1;color:var(--muted);font-size:12px}
+.billing-plan-price strong{color:var(--text);font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+.billing-selection{border-inline-start:2px solid var(--line);padding-inline-start:12px}
+.billing-selection .form-help:first-child{margin-top:0}
+.billing-summary{min-width:0;border-top:1px solid var(--line);padding-top:12px}
+.billing-summary-top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.billing-summary-top>div:first-child{min-width:0;overflow-wrap:anywhere}
+.billing-total{display:grid;flex:none;text-align:right;line-height:1.3;color:var(--muted);font-size:12px}
+.billing-total strong{color:var(--text);font-size:22px;font-weight:700;font-variant-numeric:tabular-nums}
+.billing-summary .billing-terms,.billing-summary .billing-unavailable{margin-top:8px}
+.billing-unavailable{padding:7px 9px;border:1px solid var(--line);border-radius:8px}
+.billing-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.billing-actions button{min-height:44px}
+.billing-checkout{flex:1}
+.app-dialog:modal:has([data-billing-panel]){width:min(570px,calc(100vw - 28px));overscroll-behavior:contain}
 .app-dialog:has([data-billing-panel])::backdrop{overflow:hidden;overscroll-behavior:contain}
 .dialog-body>p+.field,.dialog-body>p+.picker-list,.dialog-body>p+form{margin-top:14px}
 [data-project-operation-entry]:not(:empty){margin-bottom:14px}

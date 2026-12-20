@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { atomic, readSnapshot, rows, type Store } from './mongo.ts';
 import { currentUser, startSession, signOut, authenticate, createAccount, registrationCredentials, checkRegistrationAvailability, invite, joinGroup, removeMember, leaveTeam, transferTeamOwnership, editProfile, changePassword } from './accounts.ts';
 import { editProjectSequence } from './project-sequence.ts';
+import { isTaskBoardStatus } from '../shared/task-board.ts';
 import { decideProjectMembership, readProjectDiscovery, requestProjectMembership, saveProjectDiscovery } from './project-discovery.ts';
 import { listOwnFeedback, readFeedbackReceipt, readOwnFeedback, replyToOwnFeedback, setOwnFeedbackRead, submitFeedback } from './feedback.ts';
 import { workspaceEvents, workspaceEventVisible } from './workspace-events.ts';
@@ -348,10 +349,12 @@ async function route(store: Store, req: IncomingMessage, res: ServerResponse, ur
       if (change === 'place' || change === 'move') {
         await applyTrackedBoardMove(store,user.id,id,moveId,
           {change,columnId,sourceColumnId,taskId,taskIds,anchorId,after,confirmResponsibility,expectedPosition},apply);
-      } else if (change === 'complete-empty-board') {
+      } else if (change === 'complete-empty-board' || change === 'move-empty-board') {
         const {version} = body;
-        await applyTrackedBoardMove(store,user.id,id,moveId,{change,version,confirmResponsibility},
-          () => editTask(store,user.id,id,{status:'done',version,confirmResponsibility},null,'empty'));
+        const status = change === 'complete-empty-board' ? 'done' : columnId;
+        if (!isTaskBoardStatus(status)) throw new ApiError(400,'สถานะปลายทางของการ์ดพิเศษไม่ถูกต้อง');
+        await applyTrackedBoardMove(store,user.id,id,moveId,{change,version,confirmResponsibility,...(change === 'move-empty-board' && {columnId})},
+          () => editTask(store,user.id,id,{status,version,confirmResponsibility},null,'empty'));
       } else await apply();
       return {ok:true};
     }

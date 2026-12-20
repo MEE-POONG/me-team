@@ -1,7 +1,7 @@
 import { cleanTaskDescription, commentMentionIds } from './task-description.ts';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDecisionStage, nextStatus, statusLabel, statusOrder, workflowNames } from '../shared/workflow.ts';
-import { boardCardPositionChangedCode, boardColumnDeleteReviewChangedCode, boardColumnOrderChangedCode, boardColumnRenameConflictCode, boardMoveMembershipMessage, boardMoveNeedsProjectMembership, boardNoLongerEmptyCode, boardPositionRevisionForMove, canCompleteEmptyTaskBoard, taskBoardColumn, taskBoardColumnIds, taskBoardColumnTitle, taskBoardDisplayOrder, type BoardColumnDeleteReview, type BoardPlacement, type TaskBoard } from '../shared/task-board.ts';
+import { boardCardPositionChangedCode, boardColumnDeleteReviewChangedCode, boardColumnOrderChangedCode, boardColumnRenameConflictCode, boardMoveMembershipMessage, boardMoveNeedsProjectMembership, boardNoLongerEmptyCode, boardPositionRevisionForMove, canMoveEmptyTaskBoard, isTaskBoardStatus, taskBoardColumn, taskBoardColumnIds, taskBoardColumnTitle, taskBoardDisplayOrder, type BoardColumnDeleteReview, type BoardPlacement, type TaskBoard } from '../shared/task-board.ts';
 import type { Plan, Status } from '../shared/workflow.ts';
 import { ApiError, choice, stringField, resolvePlan, idField, noAccess, noDelete, checkVersion, checkTaskFieldExpectation, taskDescriptionRevision,
   derivedStatus, terminal, validateFields, validateRange, fieldLabels, reversibleFields, fieldValue } from './task-validation.ts';
@@ -1038,8 +1038,8 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
   if (boardMove && !task.canMoveProjectCards) requireTaskStructure(task);
   if (boardMove) requireTeamStatusAuthority(task,input.status);
   if (boardMove === 'empty') {
-    if (task.boardOnly || !canCompleteEmptyTaskBoard({...task,requiresTest:Boolean(task.requiresTest)})) {
-      throw new ApiError(409,'สถานะนี้ยังปิดงานจากการ์ดพิเศษไม่ได้');
+    if (task.boardOnly || !isTaskBoardStatus(input.status) || !canMoveEmptyTaskBoard({...task,requiresTest:Boolean(task.requiresTest)},input.status)) {
+      throw new ApiError(409,'ยังย้ายการ์ดพิเศษไปสถานะนี้ไม่ได้');
     }
     if (await rows(s,'tasks').findOne({parentId:id,deletedBatch:null},{...opt(s),projection:{_id:1}})) {
       throw new ApiError(409,'บอร์ดนี้มีการ์ดงานแล้ว กรุณาโหลดบอร์ดล่าสุด',boardNoLongerEmptyCode);
@@ -1081,7 +1081,7 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
   }
   const formattingChanged = descriptionHtml !== undefined && descriptionHtml !== (task.descriptionHtml ?? null);
   const changes = Object.entries(fields).filter(([key,value]) => task[key] !== value || (key === 'description' && formattingChanged));
-  const assignOnMove = (boardMove || input.boardMove === true) && fields.status && fields.status!==task.status
+  const assignOnMove = (boardMove || input.boardMove === true) && fields.status && (fields.status !== task.status || boardMove === 'empty')
     && !task.canMoveProjectCards
     && task.canManageStructure
     && await confirmBoardResponsibility(s,actorId,task,input.confirmResponsibility);
@@ -1130,6 +1130,7 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
     updates[key] = value;
     if (key === 'status') {
       updates.manualStatus = value;
+      updates.emptyBoardStatus = isTaskBoardStatus(value) ? value : 'todo';
       labels.push(`สถานะจาก “${statusLabel[task.status]}” เป็น “${statusLabel[value]}”`);
     } else {
       if (key === 'projectId') {
@@ -1147,6 +1148,10 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
       }
       labels.push(fieldLabels[key]);
     }
+  }
+  if (boardMove === 'empty' && isTaskBoardStatus(fields.status) && fields.status === task.status) {
+    updates.emptyBoardStatus = fields.status;
+    labels.push(`ย้ายการ์ดพิเศษไป “${statusLabel[fields.status]}”`);
   }
   if (!labels.length) return;
   const resetsBoardPosition = fields.status && fields.status !== task.status;
@@ -1475,7 +1480,7 @@ export async function editTaskBoard(s:Store, actorId:string, parentId:string, in
     // Placement drives this board. A standard lane also updates a leaf task's status in the rest of MeTeam.
     const statusChanged = Boolean(statusColumn && statusColumn !== task.status && !hasChildren);
     await collection.updateOne({_id:task.id},{
-      ...(statusChanged ? {$set:{status:statusColumn,manualStatus:statusColumn}} : {}),$inc:{version:1}
+      ...(statusChanged ? {$set:{status:statusColumn,manualStatus:statusColumn,emptyBoardStatus:'todo'}} : {}),$inc:{version:1}
     },opt(s));
     const assigned = assignOnMove && await addAssignee(s,task.id,actorId);
     const title = board.names?.[targetColumn] ?? customColumn?.title ?? statusLabel[statusColumn];

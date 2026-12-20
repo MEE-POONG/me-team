@@ -4,7 +4,7 @@ import { entityImageSrc } from './entity-image';
 import { positionFieldPopover } from './dropdown';
 import { bindBoardCardDrag, boardCardControls } from './board-card-drag';
 import type { Person, Project, Task, Workspace } from './types';
-import { boardMoveMembershipMessage, taskBoardColumn, taskBoardColumnIds, taskBoardColumnTitle, taskBoardDisplayOrder, type BoardColumn, type TaskBoard } from '../shared/task-board';
+import { boardMoveMembershipMessage, isTaskBoardStatus, taskBoardColumn, taskBoardColumnIds, taskBoardColumnTitle, taskBoardDisplayOrder, type BoardColumn, type TaskBoard, type TaskBoardStatus, type taskBoardProgress } from '../shared/task-board';
 import { isDecisionStage, statusLabel, statusOrder, workflowSteps, type Plan, type Status } from '../shared/workflow';
 import { requiresCompletedPredecessors } from '../shared/project-sequence';
 import { participationTag, participationTagLabels } from '../shared/collaboration';
@@ -27,6 +27,7 @@ export interface ViewContext {
   showSubtasks?: boolean;
   tasks: Task[];
   allTasks: Task[];
+  projectBoardProgress?: ReadonlyMap<string, ReturnType<typeof taskBoardProgress>>;
   workspaces: Workspace[];
   projects: Project[];
   people: Person[];
@@ -38,7 +39,7 @@ export interface ViewContext {
   canCreate?: boolean;
   saveDestination?: string;
   taskBoard?: TaskBoard;
-  completionCard?: { task: Task; pending: boolean; complete?: () => void };
+  completionCard?: { task: Task; status: TaskBoardStatus; targets: TaskBoardStatus[]; pending: boolean; move: (status: TaskBoardStatus) => void };
   boardTools?: HTMLElement;
   onRenameBoardColumn?: (id: string) => void;
   onDeleteBoardColumn?: (id: string) => void;
@@ -62,9 +63,10 @@ export interface ViewContext {
 }
 type ViewEnv = ReturnType<typeof scope>;
 type TreeEntry = { task: Task; depth: number };
-type CardProgress = { total: number; done: number; inDoneColumn: number; started: boolean };
+type CardProgress = ReturnType<typeof taskBoardProgress>;
 
 const priorityRank = { low: 0, normal: 1, high: 2 };
+const projectTaskStatusOrder: readonly Status[] = ['doing', ...statusOrder.filter(status => status !== 'doing')];
 const dayMs = 86400000;
 const monthLabel = new Intl.DateTimeFormat('th-TH', { month: 'long', year: 'numeric' });
 const longDay = new Intl.DateTimeFormat('th-TH', { dateStyle: 'full' });
@@ -256,18 +258,31 @@ function workHasStarted(status: Status) {
   return status === 'doing' || status === 'done' || status === 'rework' || status === 'mixed' || isDecisionStage(status);
 }
 
+function workflowCardProgress(task: Task, cards: readonly Task[]): CardProgress | undefined {
+  if (task.boardOnly) return;
+  if (!cards.length) {
+    return {total:1,done:Number(task.status === 'done'),status:task.status === 'done' ? 'done' : workHasStarted(task.status) ? 'doing' : 'todo'};
+  }
+  let done = 0, inDoneColumn = 0, started = false;
+  for (const card of cards) {
+    const placement = card.boardPlacement?.column;
+    const status = placement === 'todo' || placement === 'doing' || placement === 'done' ? placement : card.status;
+    if (card.status === 'done') done++;
+    if (status === 'done') inDoneColumn++;
+    started ||= workHasStarted(status);
+  }
+  return {total:cards.length,done,status:inDoneColumn === cards.length ? 'done' : started ? 'doing' : 'todo'};
+}
+
 function taskCard(task: Task, env: ViewEnv, participants: Person[], progress?: CardProgress) {
   const project = env.showProject && task.projectId ? projectTag(task, env) : '';
   const personalFolder = env.folderNames?.get(env.taskFolderIds?.[task.id]);
   const projectFolder = env.folderNames?.get(task.projectFolderId);
-  const done = progress ? progress.inDoneColumn === progress.total : task.status === 'done';
-  const started = progress?.started ?? workHasStarted(task.status);
-  const phase = done ? 'done' : started ? 'doing' : 'todo';
-  // The progress colour describes the children. Closing the parent is a separate action.
-  const displayedStatus = task.status;
-  const phaseLabel = done ? 'การ์ดอยู่คอลัมน์เสร็จสิ้นครบแล้ว' : started ? 'เริ่มทำการ์ดแล้ว' : 'ยังไม่เริ่มทำการ์ด';
+  const phase = progress?.status ?? (task.status === 'done' ? 'done' : workHasStarted(task.status) ? 'doing' : 'todo');
+  const displayedStatus = env.projectBoardProgress ? phase : task.status;
+  const phaseLabel = phase === 'done' ? 'การ์ดอยู่คอลัมน์เสร็จสิ้นครบแล้ว' : phase === 'doing' ? 'เริ่มทำการ์ดแล้ว' : 'ยังไม่เริ่มทำการ์ด';
   return renderWorkspaceTaskCard({
-    tone:`mt-s-${statusStyle(task.status)}`,finished:task.status === 'done',
+    tone:`mt-s-${statusStyle(displayedStatus)}`,finished:displayedStatus === 'done',
     attributes:` data-row="${esc(task.id)}" data-progress-phase="${phase}"`,
     cover:taskCover(task,'mt-card-cover'),heading:taskCardId(task.id,task.taskKey)+taskActions(task,env),
     name:taskName(task,env,false),
@@ -275,7 +290,7 @@ function taskCard(task: Task, env: ViewEnv, participants: Person[], progress?: C
       +(projectFolder ? `<span class="mt-task-folder-tag" title="โฟลเดอร์โปรเจกต์">${icon('users',12)}${esc(projectFolder)}</span>` : '')
       +(personalFolder ? `<span class="mt-task-folder-tag" title="โฟลเดอร์ส่วนตัว">${icon('folder',12)}${esc(personalFolder)}</span>` : ''),
     description:task.description?.trim() ? task.description : '',
-    progress:progress ? `<div class="mt-list-card-progress" title="${phaseLabel}">
+    progress:progress?.total ? `<div class="mt-list-card-progress" title="${phaseLabel}">
       <div><span>การ์ดเสร็จแล้ว<span class="mt-sr"> · ${phaseLabel}</span></span><span>${progress.done}/${progress.total}</span></div>
       <progress aria-label="การ์ดเสร็จแล้ว" value="${progress.done}" max="${progress.total}"></progress>
     </div>` : '',
@@ -288,35 +303,19 @@ function list(env: ViewEnv) {
   if (!env.tasks.length) return emptyList(env);
   const ordered = orderedTasks(env);
   const displayed = env.flatList || env.showSubtasks ? ordered : taskTree(ordered).roots;
+  const displayStatus = (task: Task) => env.projectBoardProgress?.get(task.id)?.status ?? task.status;
+  const displayOrder = env.projectBoardProgress ? projectTaskStatusOrder : statusOrder;
   if (env.listMode === 'card') {
-    const progress = new Map<string,CardProgress>();
-    const projectWork = env.allTasks;
-    const {children} = taskTree(projectWork);
-    const workById = new Map(projectWork.map(task=>[task.id,task]));
-    for (const task of projectWork) {
-      const parent = workById.get(task.parentId);
-      if (!parent || parent.boardOnly) continue;
-      const count = progress.get(task.parentId) ?? {total:0,done:0,inDoneColumn:0,started:false};
-      const placement = task.boardPlacement?.column;
-      // A card with its own subtasks can change columns independently of its workflow status.
-      const boardStatus = placement === 'todo' || placement === 'doing' || placement === 'done' ? placement : task.status;
-      count.total++;
-      if (task.status==='done') count.done++;
-      if (boardStatus === 'done') count.inDoneColumn++;
-      count.started ||= workHasStarted(boardStatus);
-      progress.set(task.parentId,count);
-    }
-    const cards = statusOrder.flatMap(status=>displayed.filter(task=>task.status===status));
+    const {children} = taskTree(env.allTasks);
+    const cards = displayOrder.flatMap(status=>displayed.filter(task=>displayStatus(task)===status));
     return `<div class="mt-task-grid">${cards.map(task => {
       const ids = new Set<string>();
       for (const {task: work} of treeRows([task], children)) {
         for (const id of [...work.assigneeIds, ...(work.guestAssigneeIds ?? []), ...(work.workParticipantIds ?? [])]) ids.add(id);
       }
       const participants = [...ids].map(id => env.people.get(id)).filter(Boolean);
-      const done = Number(task.status === 'done');
-      const completion = progress.get(task.id) ?? (!task.boardOnly
-        ? {total:1,done,inDoneColumn:done,started:workHasStarted(task.status)} : undefined);
-      return taskCard(task,env,participants,completion);
+      const progress = env.projectBoardProgress?.get(task.id) ?? workflowCardProgress(task,children.get(task.id) ?? []);
+      return taskCard(task,env,participants,progress);
     }).join('')}</div>`;
   }
   const headers = [
@@ -326,8 +325,8 @@ function list(env: ViewEnv) {
     ['priority', 'ความสำคัญ', 'mt-priority-col']
   ];
   const head = headers.map(([key, label, cls]) => `<th scope="col" class="${cls}"${sortBy === key ? ` aria-sort="${sortDirection === 1 ? 'ascending' : 'descending'}"` : ''}><button type="button" class="mt-sort" data-action="sort" data-key="${key}" aria-label="เรียงตาม${label}">${label}${sortBy === key ? `<span aria-hidden="true">${sortDirection === 1 ? '↑' : '↓'}</span>` : ''}</button></th>`).join('');
-  const bands = statusOrder.map(status => {
-    const group = displayed.filter(task => task.status === status);
+  const bands = displayOrder.map(status => {
+    const group = displayed.filter(task => displayStatus(task) === status);
     if (!group.length) return '';
     const folded = collapsedGroups.has(status);
     const groupLine = `<div class="mt-group-line"><button type="button" class="mt-group-toggle" data-action="group" data-status="${status}" aria-expanded="${!folded}">${icon(folded ? 'chevron-right' : 'chevron-down', 14)}${statusPill(status)}<span class="mt-group-count">${group.length}</span></button>${status === 'todo' ? actionIcon('create', 'เพิ่มงานรอดำเนินการ', 'plus') : ''}</div>`;
@@ -366,7 +365,7 @@ function board(env: ViewEnv) {
     const tasks = env.tasks.filter(task => cardColumn(task, env) === id)
       .sort((a,b) => (env.taskBoard ? a.boardPlacement?.rank ?? Infinity : 0) - (env.taskBoard ? b.boardPlacement?.rank ?? Infinity : 0));
     const completion = env.completionCard;
-    const showCompletion = completion && taskBoardColumn({status:completion.task.status},env.visibleBoardIds) === id;
+    const showCompletion = completion && taskBoardColumn(completion,env.visibleBoardIds) === id;
     const isCustom = !Object.hasOwn(statusLabel,id);
     const columnId = env.taskBoard && id !== 'todo' ? id : undefined;
     const draft = env.quickCreateDraft?.(columnId);
@@ -391,7 +390,7 @@ function board(env: ViewEnv) {
         ${env.saveDestination ? creationDestination(env.saveDestination) : ''}<input name="title" aria-label="${titleLabel}" placeholder="${titleLabel}" maxlength="200" value="${esc(draft?.title ?? '')}" required${draft?.saving || draft?.pending ? ' readonly' : ''}>
           <button type="submit" class="primary"${draft?.saving || draft?.expired ? ' disabled' : ''}>${draft?.pending ? 'ลองส่งคำขอเดิม' : 'เพิ่ม'}</button>
       </form>` : '',
-      cards:(showCompletion ? completionBoardCard(completion,env.visibleBoardIds.includes('done')) : '')+tasks.map(task=>boardCard(task,env)).join(''),
+      cards:(showCompletion ? completionBoardCard(completion) : '')+tasks.map(task=>boardCard(task,env)).join(''),
     });
   }).join('')}</div>`;
 }
@@ -425,13 +424,13 @@ function cardColumn(task: Task, env: ViewEnv) {
   return env.taskBoard ? taskBoardColumn(task,env.visibleBoardIds) : task.status;
 }
 
-function completionBoardCard({task,pending,complete}: NonNullable<ViewContext['completionCard']>, doneVisible: boolean) {
-  const dragId = complete && doneVisible && !pending ? esc(task.id) : '';
-  return `<article class="mt-card mt-board-completion-card" data-board-completion-card${dragId ? ` data-board-drag-card="${dragId}"` : ''}>
-    <div class="mt-card-tags">${icon('circle-check-big',16)}<span>การ์ดพิเศษ</span>${statusPill(task.status)}</div>
+function completionBoardCard({task,status,targets,pending}: NonNullable<ViewContext['completionCard']>) {
+  const dragId = targets.length && !pending ? esc(task.id) : '';
+  return `<article class="mt-card mt-board-completion-card" data-board-completion-card${dragId ? ` data-board-drag-card="${dragId}"` : ''}${pending ? ' aria-busy="true"' : ''}>
+    <div class="mt-card-tags">${icon('circle-check-big',16)}<span>การ์ดพิเศษ</span>${statusPill(status)}</div>
     <strong>${esc(task.title)}</strong>
-    ${complete || pending ? `<div class="mt-board-completion-actions">
-      <button type="button" class="secondary" data-action="complete-empty-board"${pending ? ' disabled' : ''}>${pending ? 'กำลังบันทึก…' : 'ย้ายไปเสร็จสิ้น'}</button>
+    ${targets.length ? `<div class="mt-board-completion-actions">
+      ${targets.map(target => `<button type="button" class="secondary" data-action="move-empty-board" data-status="${target}"${pending ? ' disabled' : ''}>ย้ายไป${statusLabel[target]}</button>`).join('')}
       ${dragId ? `<span class="mt-touch-grip" data-touch-drag="${dragId}" aria-hidden="true">${icon('grip-vertical',19)}</span>` : ''}
     </div>` : ''}
   </article>`;
@@ -552,7 +551,9 @@ function canMoveMainCard(task: Task, target: Status) {
 }
 function canPlaceBoardCard(task: Task, target: Status, env: ViewEnv) {
   if (!env.visibleBoardIds.includes(target)) return false;
-  if (env.completionCard?.task === task) return target === 'done' && Boolean(env.completionCard.complete);
+  if (env.completionCard?.task === task) {
+    return !env.completionCard.pending && isTaskBoardStatus(target) && env.completionCard.targets.includes(target);
+  }
   if (target === cardColumn(task,env)) return canReorderBoardCard(task);
   const targetStatus = statusOrder.find(status=>status === target);
   return canMoveAcrossBoardColumns(task) && !(targetStatus === 'done' && task.hasUnfinishedSubtasks)
@@ -641,7 +642,9 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
       (columnMenu.previousElementSibling as HTMLButtonElement).focus({ preventScroll: true });
     }
     switch (action) {
-      case 'complete-empty-board': ctx.completionCard?.complete?.(); return;
+      case 'move-empty-board':
+        if (ctx.completionCard && isTaskBoardStatus(status) && canPlaceBoardCard(ctx.completionCard.task,status,env)) ctx.completionCard.move(status);
+        return;
       case 'board-open':
       case 'open-parent':
       case 'open': ctx.onOpen(id); return;
@@ -689,7 +692,10 @@ export function renderViews(container: HTMLElement, ctx: ViewContext) {
   function moveCard(task: Task, target: Status, anchorId?:string, after = false) {
     if (ctx.taskBoard) {
       if (anchorId === task.id || !canPlaceBoardCard(task,target,env)) return;
-      if (ctx.completionCard?.task === task) { ctx.completionCard.complete?.(); return; }
+      if (ctx.completionCard?.task === task) {
+        if (isTaskBoardStatus(target)) ctx.completionCard.move(target);
+        return;
+      }
       ctx.onPlaceBoardCard?.({taskId:task.id,sourceColumnId:cardColumn(task,env),columnId:target,
         expectedPosition:task.boardPositionRevision ?? null,anchorId,after});
       return;
