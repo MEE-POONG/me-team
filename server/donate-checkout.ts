@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { MongoServerError } from 'mongodb';
 import { z } from 'zod';
 import { hostedCheckoutUrl, meCoinClient, type MeCoinConfig, type MeCoinPayment } from './me-coin-billing.ts';
 import { atomic, rows, type Store } from './mongo.ts';
@@ -17,6 +19,7 @@ export function isDonateTestProject(projectId: string) {
 
 type Donation = {
   _id: string;
+  requestId: string;
   amountSatang: number;
   label: string;
   projectId: string | null;
@@ -65,21 +68,25 @@ export async function startDonation(store: Store, config: MeCoinConfig | null, i
   const { requestId, amountBaht, projectKey } = parsed.data;
   const target = await recipient(store, projectKey);
   const pending: Donation = {
-    _id: requestId, amountSatang: amountBaht * 100, ...target, status: 'CREATED',
+    _id: randomUUID(), requestId, amountSatang: amountBaht * 100, ...target, status: 'CREATED',
     createdAt: new Date().toISOString(), expiresAt: new Date(Date.now() + 45 * 60_000).toISOString().replace(/\.\d+Z$/, 'Z'),
   };
-  const order = await donations(store).findOneAndUpdate({ _id: requestId }, { $setOnInsert: pending },
-    { upsert: true, returnDocument: 'after' });
+  const collection = donations(store);
+  const order = await collection.findOneAndUpdate({ requestId }, { $setOnInsert: pending },
+    { upsert: true, returnDocument: 'after' }).catch(error => {
+      if (error instanceof MongoServerError && error.code === 11000) return collection.findOne({ requestId });
+      throw error;
+    });
   if (!order || order.projectId !== target.projectId || order.workspaceId !== target.workspaceId || order.amountSatang !== pending.amountSatang) {
     throw new ApiError(409, 'รายละเอียด Donate เปลี่ยนแล้ว กรุณาเริ่มรายการใหม่');
   }
   const client = meCoinClient(config);
   try {
     const returnUrl = new URL('/donate', config.origin);
-    returnUrl.searchParams.set('receipt', requestId);
-    const existing = await client.findCheckout(requestId);
+    returnUrl.searchParams.set('receipt', order._id);
+    const existing = await client.findCheckout(order._id);
     const shouldCreate = !existing || (!existing.checkoutSessionId && ['CREATED', 'FAILED'].includes(existing.status));
-    const payment = shouldCreate ? await client.createCheckout(requestId, {
+    const payment = shouldCreate ? await client.createCheckout(order._id, {
       amountSatang: order.amountSatang, description: ('สนับสนุน ' + order.label).slice(0, 200),
       successUrl: returnUrl.href, cancelUrl: returnUrl.href, checkoutExpiresAt: order.expiresAt,
     }) : existing;

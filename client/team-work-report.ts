@@ -274,6 +274,7 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
   const body = element.querySelector<HTMLElement>('.team-report-content')!;
   const donations = element.querySelector<HTMLElement>('[data-team-donations]')!;
   const donationMoney = new Intl.NumberFormat('th-TH', { style:'currency', currency:'THB' });
+  let donationRequest = 0;
   const lifetime = new AbortController();
   const listeners = {signal:lifetime.signal};
   let report:TeamWorkReport | undefined;
@@ -394,12 +395,13 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
   }
 
   async function refreshDonations(signal:AbortSignal) {
+    const revision = ++donationRequest;
     try {
       const response = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/donations`, {
         signal, cache:'no-store', headers:{[expectedAccountHeader]:accountId},
       });
       const data = await apiJson<{enabled:boolean;projects:{projectId:string;name:string;payments:number;amountSatang:number;transferredSatang:number}[]}>(response);
-      if (signal.aborted) return;
+      if (signal.aborted || revision !== donationRequest) return;
       donations.hidden = !data.enabled;
       if (!data.enabled) { donations.replaceChildren(); return; }
       donations.innerHTML = `<h2>Donate แยกตามโปรเจกต์</h2><p class="team-report-note">ยอดทดสอบสะสมหลังหักยอดคืน</p>
@@ -408,8 +410,13 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
           <strong>${donationMoney.format(project.amountSatang / 100)}</strong> · ${project.payments} รายการ
           <span>บันทึกโอนต่อแล้ว ${donationMoney.format(project.transferredSatang / 100)}</span></li>`).join('')}</ul>`
           : '<p>ยังไม่มีรายการ Donate ที่ยืนยันแล้ว</p>'}`;
-    } catch {
-      if (signal.aborted) return;
+    } catch (failure) {
+      if (signal.aborted || revision !== donationRequest) return;
+      if (!donations.hidden && !(failure instanceof ApiError && [401,403,404,409].includes(failure.status))) {
+        if (!donations.querySelector('[data-donate-refresh-error]'))
+          donations.insertAdjacentHTML('beforeend','<p data-donate-refresh-error role="status">อัปเดตยอด Donate ไม่สำเร็จ กำลังแสดงยอดล่าสุดที่โหลดไว้</p>');
+        return;
+      }
       donations.hidden = true;
       donations.replaceChildren();
     }

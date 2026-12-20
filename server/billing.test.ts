@@ -404,8 +404,11 @@ test('MeCoin checks service identity, enforces Live rollout and team permissions
   await rows(store,'projects').insertOne({_id:projectId, name:'Donate fixture', workspaceId:publicTeam,
     publication:{key:donationInput.projectKey,status:'published',snapshot:{title:'Donate fixture'}}});
   process.env.METEAM_DONATE_PROJECT_IDS = projectId;
-  const {body:checkout} = await postDonate(donationInput, 200);
-  const donation = payments.get(donationId)!;
+  const [{body:checkout},{body:retriedCheckout}] = await Promise.all([postDonate(donationInput, 200), postDonate(donationInput, 200)]);
+  assert.equal(retriedCheckout.url,checkout.url);
+  const receiptId = new URL(String(submitted.at(-1)?.successUrl)).searchParams.get('receipt')!;
+  assert.notEqual(receiptId,donationId);
+  const donation = payments.get(receiptId)!;
   assert.equal(donation.amountSatang, '10000');
   assert.equal((await postDonate(donationInput, 200)).body.url, checkout.url);
   await postDonate({...donationInput,amountBaht:101}, 409);
@@ -421,10 +424,10 @@ test('MeCoin checks service identity, enforces Live rollout and team permissions
   assert.deepEqual((await teamReport()).body.projects, [
     {projectId,name:'Donate fixture',payments:1,amountSatang:10000,transferredSatang:0},
   ]);
-  assert.equal((await request('donate?receipt=' + donationId, 200)).body.status,'SUCCEEDED');
+  assert.equal((await request('donate?receipt=' + receiptId, 200)).body.status,'SUCCEEDED');
   assert.equal(await billingOrder(donation), null);
   await request('workspaces/' + publicTeam + '/donations', 404, {headers:{Cookie:other.Cookie}});
-  await rows(store,'donations').updateOne({_id:donationId},{$set:{manualTransfer:{amountSatang:5000}}});
+  await rows(store,'donations').updateOne({_id:receiptId},{$set:{manualTransfer:{amountSatang:5000}}});
   donation.status = 'REFUNDED';
   evidence(donation,{confirmedRefundedSatang:'10000'});
   await event(donation,'payment.refunded','donate_refunded');
