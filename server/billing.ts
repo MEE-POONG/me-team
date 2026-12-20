@@ -84,7 +84,9 @@ function checkoutTarget(user: Actor, workspaceId: string | null, stripe: Billing
     return meCoin.checkoutEnabled ? { origin: meCoin.origin, live: false, provider: 'mecoin' } : stripe;
   }
   const inPilot = meCoin.pilot.userIds.has(user.id) && (!workspaceId || meCoin.pilot.workspaceIds.has(workspaceId));
-  if (inPilot) return meCoin.checkoutEnabled ? { origin: meCoin.origin, live: true, provider: 'mecoin' } : null;
+  if (meCoin.publicCheckout || inPilot) {
+    return meCoin.checkoutEnabled ? { origin: meCoin.origin, live: true, provider: 'mecoin' } : null;
+  }
   return stripe?.live ? stripe : null;
 }
 

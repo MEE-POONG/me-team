@@ -6,11 +6,40 @@ import test from 'node:test';
 import Stripe from 'stripe';
 import type { BillingConfig } from './billing.ts';
 import { makeApiHandler } from './main.ts';
-import type { MeCoinConfig, MeCoinPayment } from './me-coin-billing.ts';
+import { meCoinConfig, type MeCoinConfig, type MeCoinPayment } from './me-coin-billing.ts';
 import { rows } from './mongo.ts';
 import { testStore } from './test-mongo.ts';
 
-test('MeCoin checks service identity, restricts Live Checkout to the pilot and grants only verified terms', async t => {
+test('MeCoin reads explicit Production checkout modes', t => {
+  t.mock.property(process, 'env', {
+    NODE_ENV: 'test',
+    APP_BASE_URL: 'https://meteam.example.test',
+    ME_COIN_API_ORIGIN: 'https://mecoin.example.test',
+    ME_COIN_SERVICE_CODE: 'METEAM_TEST',
+    ME_COIN_CLIENT_ID: 'fixture-client',
+    ME_COIN_CLIENT_SECRET: 'fixture-client-secret',
+    ME_COIN_WEBHOOK_SECRET: 'fixture-webhook',
+  });
+
+  for (const [mode, enabled, isPublic] of [
+    ['live-public', true, true],
+    ['live-pilot', true, false],
+    ['live-paused', false, false],
+  ] as const) {
+    process.env.ME_COIN_CHECKOUT_MODE = mode;
+    const config = meCoinConfig();
+    assert.equal(config?.environment, 'PRODUCTION');
+    assert.equal(config.checkoutEnabled, enabled);
+    assert.equal(config.publicCheckout, isPublic);
+    assert.equal(config.pilot.userIds.size, 0);
+    assert.equal(config.pilot.workspaceIds.size, 0);
+  }
+
+  process.env.ME_COIN_CHECKOUT_MODE = 'live-publi';
+  assert.throws(meCoinConfig, /การตั้งค่า MeCoin ไม่พร้อมใช้งาน/);
+});
+
+test('MeCoin checks service identity, enforces Live rollout and team permissions, and grants only verified terms', async t => {
   const store = await testStore(t);
   const clientId = 'partner_test';
   const clientSecret = 'fixture-client';
@@ -324,6 +353,34 @@ test('MeCoin checks service identity, restricts Live Checkout to the pilot and g
   liveOrder.status = 'REFUNDED';
   await event(liveOrder, 'payment.refunded', 'live_full_refund');
   assert.equal((await billing(liveSession, pilot.Cookie)).plan, 'free');
+
+  checkoutEnabled = true;
+  config = { ...config, publicCheckout: true };
+  const publicBuyer = await register('mecoin-public-buyer@example.test');
+  const publicTeam = (await post('workspaces', 201, { name: 'Public checkout team', type: 'group' }, publicBuyer.Cookie)).body.id;
+  const publicStatus = async () => (await request('billing?workspace_id=' + publicTeam, 200, {
+    headers: { Cookie: publicBuyer.Cookie },
+  })).body;
+  const available = await publicStatus();
+  assert.equal(available.checkoutProvider, 'mecoin');
+  assert.equal(available.team.canCheckout, true);
+  assert.equal(available.team.checkoutProvider, 'mecoin');
+
+  const publicMembership = { userId: publicBuyer.id, workspaceId: publicTeam };
+  await rows(store, 'members').updateOne(publicMembership, { $set: { role: 'member' } });
+  assert.equal((await publicStatus()).team.canCheckout, false);
+  await post('billing/checkout', 403, { plan: 'team', workspaceId: publicTeam }, publicBuyer.Cookie);
+  await rows(store, 'members').updateOne(publicMembership, { $set: { role: 'owner' } });
+  await rows(store, 'workspaces').updateOne({ _id: publicTeam }, { $set: { teamProLifetime: true } });
+  assert.equal((await publicStatus()).team.canCheckout, false);
+  await post('billing/checkout', 409, { plan: 'team', workspaceId: publicTeam }, publicBuyer.Cookie);
+  await rows(store, 'workspaces').updateOne({ _id: publicTeam }, { $unset: { teamProLifetime: '' } });
+
+  await post('billing/checkout', 200, { plan: 'individual' }, publicBuyer.Cookie);
+  assert.equal(submitted.at(-1)?.amountSatang, 5900);
+  await post('billing/checkout', 200, { plan: 'team', workspaceId: publicTeam }, publicBuyer.Cookie);
+  assert.equal(submitted.at(-1)?.amountSatang, 29900);
+  assert.equal((await billingOrder([...payments.values()].at(-1)!))?.workspaceId, publicTeam);
 });
 
 test('MeTeam billing verifies the payment, extends once, and isolates checkout state by account', async t => {

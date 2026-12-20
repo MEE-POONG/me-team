@@ -51,7 +51,7 @@ export type MeCoinConfig = {
   clientId: string;
   clientSecret: string;
   webhookSecret: string;
-} & ({ environment: 'SANDBOX' } | { environment: 'PRODUCTION'; pilot: CheckoutPilot });
+} & ({ environment: 'SANDBOX' } | { environment: 'PRODUCTION'; pilot: CheckoutPilot; publicCheckout?: boolean });
 
 function configuredOrigin(value: string | undefined) {
   const url = URL.parse(value?.trim() ?? '');
@@ -64,7 +64,7 @@ export function meCoinConfig(): MeCoinConfig | null {
   const mode = process.env.ME_COIN_CHECKOUT_MODE?.trim();
   if (!mode) return null;
   const sandbox = mode === 'test' || mode === 'paused';
-  const live = mode === 'live-pilot' || mode === 'live-paused';
+  const live = mode === 'live-pilot' || mode === 'live-paused' || mode === 'live-public';
   const apiOrigin = configuredOrigin(process.env.ME_COIN_API_ORIGIN);
   const origin = configuredOrigin(process.env.APP_BASE_URL);
   const serviceCode = process.env.ME_COIN_SERVICE_CODE?.trim();
@@ -80,7 +80,7 @@ export function meCoinConfig(): MeCoinConfig | null {
   if (sandbox) return { ...config, environment: 'SANDBOX', checkoutEnabled: mode === 'test' };
   const pilotIds = (value: string | undefined) => new Set((value ?? '').split(',').map(id => id.trim()).filter(Boolean));
   return {
-    ...config, environment: 'PRODUCTION', checkoutEnabled: mode === 'live-pilot',
+    ...config, environment: 'PRODUCTION', checkoutEnabled: mode !== 'live-paused', publicCheckout: mode === 'live-public',
     pilot: { userIds: pilotIds(process.env.ME_COIN_PILOT_USER_IDS), workspaceIds: pilotIds(process.env.ME_COIN_PILOT_WORKSPACE_IDS) },
   };
 }
