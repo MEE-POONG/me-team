@@ -60,6 +60,7 @@ export interface Task extends Plan {
   canEditWorkflow: boolean; commentCount: number; imageUrl?: string;
   board?: import('../shared/task-board').TaskBoard;
   boardPlacement?: import('../shared/task-board').BoardPlacement;
+  emptyBoardStatus?: import('../shared/task-board').TaskBoardStatus;
   boardPositionRevision?: string;
   storyPoints?: import('../shared/planning-poker').StoryPoints;
   checklistProgress?: {total:number;done:number};

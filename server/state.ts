@@ -45,7 +45,7 @@ async function readCards(store:Store, userId:string, taskScope:Document, summary
       projectFolderId:1, teamPlan:1,
       description: 1, ...(!summary && {descriptionHtml: 1}), status: 1, blocked: 1, priority: 1, startDate: 1, dueDate: 1, version: 1,
       expiresAt: 1, deletedRoot: 1, deletedBatch: 1, workflow: 1, requiresTest: 1, imageUrl:imageUrlFor('tasks'),
-      board: 1, boardOnly:1, boardPlacement: 1, boardPositionRevision: 1, dependencyIds:1, workAccessRootId:1, storyPoints:1,
+      board: 1, boardOnly:1, boardPlacement: 1, boardPositionRevision: 1, emptyBoardStatus:1, dependencyIds:1, workAccessRootId:1, storyPoints:1,
       contributorIds:'$workContributions.userId',
       checklistLinks:{$map:{
         input:{$filter:{input:{$ifNull:['$checklist',[]]},as:'item',cond:{$ne:[{$ifNull:['$$item.linkedTaskId',null]},null]}}},

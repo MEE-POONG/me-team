@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import nodemailer from 'nodemailer';
 import { nextStatus } from '../shared/workflow.ts';
-import { boardColumnOrderChangedCode, taskBoardColumn, taskBoardColumnIds, taskBoardDisplayOrder } from '../shared/task-board.ts';
+import { boardColumnOrderChangedCode, emptyTaskBoardStatus, taskBoardColumn, taskBoardColumnIds, taskBoardDisplayOrder, taskBoardProgress } from '../shared/task-board.ts';
 import { parseWorkspaceRoute, readTaskBoardLink, readTaskLink, taskBoardLinkPath, workspaceRoutePath } from '../shared/routes.ts';
 import type { FeedbackReply, FeedbackStatus } from '../shared/feedback.ts';
 import { openDatabase } from './database.ts';
@@ -6080,6 +6080,31 @@ test('task boards retain legacy children and only an empty board can complete it
   const rejected = await owner.call('PATCH',path,{action:'complete-empty-board',version:rootEntry.version},409);
   assert.equal(rejected.code,'board_no_longer_empty');
 
+  const legacyBoard = `tasks/${legacy}/board`;
+  assert.equal(emptyTaskBoardStatus(restored),'todo');
+  assert.equal(taskBoardProgress(restored,[]).status,'todo');
+  const confirmLegacy = {action:'complete-empty-board',version:restored.version,moveId:'f'.repeat(32)};
+  await owner.call('PATCH',legacyBoard,confirmLegacy);
+  await owner.call('PATCH',legacyBoard,confirmLegacy);
+  const confirmed = (await owner.state()).tasks.find(task=>task.id === legacy);
+  assert.equal(confirmed.version,restored.version + 1);
+  assert.equal(confirmed.boardPlacement.column,'done');
+  assert.equal(taskBoardProgress(confirmed,[]).status,'done');
+
+  await owner.call('PATCH',path,{...move,sourceColumnId:'done',columnId:'doing'});
+  await owner.call('PATCH',path,{...move,sourceColumnId:'doing'});
+  const movedAgain = (await owner.state()).tasks.find(task=>task.id === legacy);
+  assert.equal(emptyTaskBoardStatus(movedAgain),'todo');
+
+  let current = movedAgain;
+  for (const columnId of ['doing','done','todo']) {
+    await owner.call('PATCH',legacyBoard,{action:'move-empty-board',columnId,version:current.version});
+    current = (await owner.state()).tasks.find(task=>task.id === legacy);
+    assert.equal(current.status,columnId);
+    assert.equal(emptyTaskBoardStatus(current),columnId);
+    assert.equal(taskBoardProgress(current,[]).status,columnId);
+  }
+
   const {id:card} = await owner.call('POST','tasks',{workspaceId,parentId:root,title:'การ์ดใหม่'},201);
   const {id:subtask} = await owner.call('POST','tasks',{workspaceId,parentId:card,title:'งานย่อยว่าง',assigneeIds:[userId]},201);
   const before = (await owner.state()).tasks.find(task=>task.id === subtask);
@@ -6089,6 +6114,7 @@ test('task boards retain legacy children and only an empty board can complete it
   await owner.call('PATCH',`tasks/${subtask}/board`,complete);
   const completed = (await owner.state()).tasks.find(task=>task.id === subtask);
   assert.equal(completed.status,'done');
+  assert.equal(completed.emptyBoardStatus,'done');
   assert.equal(completed.version,before.version + 1);
 });
 

@@ -6,7 +6,7 @@ import { planFields, handlePlanFieldChange } from './plan-fields';
 import { bindImagePreviews, entityImageSrc, imageEditor, saveEntityImage, validateImageSelection, type ImageEntity } from './entity-image';
 import type { Person, Project, Task, Workspace } from './types';
 import { memberProfile, memberProfileIdentity, profilePath } from './profile';
-import { boardColumnDeleteReviewChangedCode, boardColumnRenameConflictCode, boardMoveMembershipMessage, taskBoardColumn, taskBoardColumnIds, taskBoardColumnTitle, type BoardColumnDeleteReview } from '../shared/task-board';
+import { boardColumnDeleteReviewChangedCode, boardColumnRenameConflictCode, boardMoveMembershipMessage, taskBoardColumn, taskBoardColumnIds, taskBoardColumnTitle, taskBoardStatuses, type BoardColumnDeleteReview } from '../shared/task-board';
 import { billingMarkup, bindBillingPanel, type BillingReturn } from './billing';
 import { projectCreationQuotaMarkup, projectQuotaBlocksSubmit, refreshProjectCreationQuota, syncProjectCreationSubmit } from './project-creation-quota';
 import { projectCreationFields, retryingProjectCreation, submitProjectCreation } from './project-creation';
@@ -526,7 +526,7 @@ function panel(type, returned?: BillingReturn, projectWorkspaceId?: string, targ
   if (type === 'billing') {
     if (user.demo) return account();
     content('แพ็กเกจและโควตาโปรเจกต์', billingMarkup);
-    return bindBillingPanel(modal, context.state().workspaces, context.workspace()?.id, returned);
+    return bindBillingPanel(modal, context.state().workspaces, returned);
   }
   if (type === 'workspaces') return workspaces();
   if (type === 'members') return members();
@@ -624,7 +624,10 @@ function panel(type, returned?: BillingReturn, projectWorkspaceId?: string, targ
   }
   if (type === 'project-delete') return projectDelete(targetProjectId ?? ui.projectId);
   if (type === 'join') return content('ใช้รหัสเชิญ', `<form data-form="join">${input('รหัสเชิญ', 'token', 'required maxlength="128" spellcheck="false" autocomplete="off" autofocus')}${footer('เข้าร่วม')}</form>`);
-  if (type === 'filters') return content('ตัวกรองงาน', `<form data-form="filters"><label class="field">สถานะ<select name="status">${options({ '': 'ทุกสถานะ', ...statusLabel }, ui.status)}</select></label><label class="field">ความสำคัญ<select name="priority">${options({ '': 'ทุกระดับ', ...priorityLabel }, ui.priority)}</select></label><div class="form-footer"><button type="button" class="secondary" data-clear>ล้างตัวกรอง</button><button class="primary" type="submit">แสดงงาน</button></div></form>`);
+  if (type === 'filters') {
+    const statuses = ui.page === 'project' ? Object.fromEntries(taskBoardStatuses.map(status => [status,statusLabel[status]])) : statusLabel;
+    return content('ตัวกรองงาน', `<form data-form="filters"><label class="field">สถานะ<select name="status">${options({ '': 'ทุกสถานะ', ...statuses }, ui.status)}</select></label><label class="field">ความสำคัญ<select name="priority">${options({ '': 'ทุกระดับ', ...priorityLabel }, ui.priority)}</select></label><div class="form-footer"><button type="button" class="secondary" data-clear>ล้างตัวกรอง</button><button class="primary" type="submit">แสดงงาน</button></div></form>`);
+  }
 }
 export function showDialog(type, itemId?: string, returned?: BillingReturn, onTaskDeleted?:()=>void, settingsNavigation?:ProjectSettingsNavigation) {
   const columnAction = ['task-board-column-rename', 'task-board-column-delete', 'task-board-column-move'].includes(type);
@@ -947,7 +950,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
     });
     return;
   }
-  let boardMove: { request: BoardMoveRequest; count: number } | undefined;
+  let boardMove: BoardMoveRequest | undefined;
   function explainBoardMove(sourceId: string, cards: Task[]) {
     const form = el.querySelector<HTMLFormElement>('[data-form^="task-board-"]');
     const select = form.querySelector<HTMLSelectElement>('[name="destinationId"]');
@@ -1482,12 +1485,11 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
               if (confirmed === null || !el.open || !f.isConnected) break;
               const change = bulk ? {action:'move',taskIds,sourceColumnId:f.dataset.columnId}
                 : {action:'place',taskId:f.dataset.taskId,sourceColumnId:f.dataset.sourceColumnId};
-              const request = createBoardMove(f.dataset.id,'board',accountId,{...change,columnId:destination,confirmResponsibility:confirmed});
-              boardMove = {request,count:taskIds.length};
+              boardMove = createBoardMove(f.dataset.id,'board',accountId,{...change,columnId:destination,confirmResponsibility:confirmed});
             }
             setLoadingNotice(el, formLoadingLabels[f.dataset.form]);
             try {
-              await sendBoardMove(boardMove.request,retry,()=>setLoadingNotice(el,'กำลังตรวจผลการย้าย…'));
+              await sendBoardMove(boardMove,retry,()=>setLoadingNotice(el,'กำลังตรวจผลการย้าย…'));
             } catch (error) {
               const unconfirmed = error instanceof BoardMoveUnconfirmed;
               lockBoardMoveFields(f,unconfirmed);
@@ -1507,8 +1509,6 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
           else if (context.boardTask()?.id === f.dataset.id) {
             document.querySelector<HTMLElement>(`.mt-board-open[data-id="${CSS.escape(f.dataset.taskId)}"]`)?.focus();
           }
-          const count = boardMove.count;
-          context.notify(count === 1 ? 'ย้ายงานแล้ว' : `ย้ายงานแล้ว ${count} งาน`);
           break;
         }
         case 'task-board-column-delete':

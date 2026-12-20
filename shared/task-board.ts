@@ -22,11 +22,6 @@ export const boardColumnOrderChangedCode = 'board_column_order_changed';
 export const boardCardPositionChangedCode = 'board_card_position_changed';
 export const boardNoLongerEmptyCode = 'board_no_longer_empty';
 
-export function canCompleteEmptyTaskBoard(task: {status:Status} & Plan) {
-  return !['done','cancelled','closed','mixed'].includes(task.status)
-    && (!isDecisionStage(task.status) || nextStatus(task) === 'done');
-}
-
 export function boardPositionRevisionForMove(actorId: string, moveId: string) {
   return `${actorId}:${moveId}`;
 }
@@ -37,8 +32,15 @@ export function boardMoveNeedsProjectMembership(project: { memberIds?: string[] 
   return Boolean(project && !restrictedWork && !project.memberIds?.includes(actorId));
 }
 
+export const taskBoardStatuses = ['todo','doing','done'] as const;
+export type TaskBoardStatus = typeof taskBoardStatuses[number];
+
+export function isTaskBoardStatus(status: unknown): status is TaskBoardStatus {
+  return status === 'todo' || status === 'doing' || status === 'done';
+}
+
 export function taskBoardColumnIds(board: TaskBoard): string[] {
-  return [...(['todo','doing','done'] as const).filter(status=>!board.hiddenStatuses?.includes(status)),
+  return [...taskBoardStatuses.filter(status=>!board.hiddenStatuses?.includes(status)),
     ...(board.columns ?? []).map(column=>column.id)];
 }
 
@@ -53,12 +55,40 @@ export function taskBoardColumnTitle(board:TaskBoard,id:string) {
   return board.names?.[id] ?? board.columns?.find(column=>column.id===id)?.title ?? statusLabel[id as Status];
 }
 
-export function taskBoardColumn(task: {status:Status;boardPlacement?:BoardPlacement}, visible: readonly string[]) {
+type BoardCard = {status:Status;boardPlacement?:BoardPlacement};
+type BoardTask = BoardCard & {board?:TaskBoard;emptyBoardStatus?:TaskBoardStatus};
+
+export function emptyTaskBoardStatus(task: BoardTask): TaskBoardStatus {
+  if (task.emptyBoardStatus === task.status && isTaskBoardStatus(task.status)) return task.status;
+  // Older completions from the task itself did not save a parent-board position.
+  return task.status === 'done' && task.emptyBoardStatus === undefined && !task.boardPlacement ? 'done' : 'todo';
+}
+
+export function canMoveEmptyTaskBoard(task: BoardTask & Plan, target: TaskBoardStatus) {
+  return emptyTaskBoardStatus(task) !== target && !['cancelled','closed','mixed'].includes(task.status)
+    && (!isDecisionStage(task.status) || nextStatus(task) === target);
+}
+
+export function taskBoardColumn(task: BoardCard, visible: readonly string[]) {
   const placement = task.boardPlacement?.column;
   if (placement && visible.includes(placement)) return placement;
   if (visible.includes(task.status)) return task.status;
   if (['rework','review','testing','approval'].includes(task.status) && visible.includes('doing')) return 'doing';
   return visible.includes('todo') ? 'todo' : visible[0];
+}
+
+export function taskBoardProgress(task: BoardTask, cards: readonly BoardCard[]) {
+  if (!cards.length) return {total:0,done:0,status:emptyTaskBoardStatus(task)} as const;
+  const visible = taskBoardColumnIds(task.board ?? {});
+  let done = 0, started = false;
+  for (const card of cards) {
+    const column = taskBoardColumn(card,visible);
+    if (column === 'done') done++;
+    if (column && column !== 'todo') started = true;
+  }
+  const total = cards.length;
+  const status = done === total ? 'done' : started ? 'doing' : 'todo';
+  return {total,done,status} as const;
 }
 import { isDecisionStage, nextStatus, statusLabel, type Plan, type Status } from './workflow.ts';
 

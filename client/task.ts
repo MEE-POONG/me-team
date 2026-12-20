@@ -1117,10 +1117,12 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         task = {...latest, description: details.description ?? task.description, descriptionHtml: details.descriptionHtml};
         base = {...task,version:Math.min(task.version,details.version ?? task.version)};
         $('[data-task-overview]').innerHTML = taskOverview(ctx.getState());
-        if (!loaded) $('[data-act="reload"]').hidden = false;
-        ctx.notify(!loaded ? 'บันทึกสถานะแล้ว แต่โหลดรายละเอียดล่าสุดไม่ได้' : latest.status === control.target
-          ? `เปลี่ยนสถานะเป็น “${statusLabel[control.target]}” แล้ว`
-          : `สถานะล่าสุดของงานคือ “${statusLabel[latest.status]}”`);
+        if (!loaded) {
+          $('[data-act="reload"]').hidden = false;
+          ctx.notify('บันทึกสถานะแล้ว แต่โหลดรายละเอียดล่าสุดไม่ได้');
+        } else if (latest.status !== control.target) {
+          ctx.notify(`สถานะล่าสุดของงานคือ “${statusLabel[latest.status]}”`);
+        }
       });
     } catch (error) {
       if (error.status === 403) ctx.notify(error.message);
