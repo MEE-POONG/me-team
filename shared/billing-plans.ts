@@ -30,6 +30,17 @@ export function joinedLimitText(plan: AccountBillingPlan) {
   return joinedLimit === null ? 'เข้าร่วมโปรเจกต์ของผู้อื่นได้ไม่จำกัด' : `โควตาเข้าร่วมส่วนตัว ${joinedLimit} โปรเจกต์`;
 }
 
+export const checkoutTermText = 'ชำระครั้งเดียว ใช้ได้ 1 ปี ไม่ต่ออายุอัตโนมัติ';
+
+export function checkoutPlanBenefits(plan: CheckoutPlan) {
+  return [
+    creationLimitText(plan),
+    plan === 'team'
+      ? 'สมาชิกใช้สิทธิ์ทีมเข้าร่วมโปรเจกต์ในพื้นที่'
+      : joinedLimitText(plan),
+  ];
+}
+
 export type BillingStatus = {
   plan: AccountBillingPlan;
   createdProjects: number;

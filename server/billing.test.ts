@@ -166,6 +166,8 @@ test('MeCoin checks service identity, enforces Live rollout and team permissions
 
   await post('billing/checkout', 503, { plan: 'individual' });
   assert.equal(submitted.length, 0);
+  // This open order stands in for a reservation made before product descriptions were saved.
+  await rows(store, 'billing_orders').updateOne({ userId: owner.id, status: 'open' }, { $unset: { productDescription: '' } });
   environment = 'SANDBOX';
   const opened = await post('billing/checkout', 200, { plan: 'individual', amountSatang: 1 });
   const first = [...payments.values()][0];
@@ -173,6 +175,7 @@ test('MeCoin checks service identity, enforces Live rollout and team permissions
   assert.equal((await post('billing/checkout', 200, { plan: 'individual' })).body.url, first.checkoutUrl);
   assert.equal(submitted.length, 1);
   assert.equal(submitted[0].amountSatang, 5900);
+  assert.equal(Object.hasOwn(submitted[0], 'productDescription'), false);
   assert.match(String(submitted[0].checkoutExpiresAt), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
   assert.equal(submitted[0].successUrl, config.origin + '/workspace?billing=success&session_id={CHECKOUT_SESSION_ID}');
   assert.equal((await billing(first.checkoutSessionId!)).checkoutProvider, 'mecoin');
@@ -194,6 +197,9 @@ test('MeCoin checks service identity, enforces Live rollout and team permissions
 
   await post('billing/checkout', 200, { plan: 'individual' });
   const renewal = [...payments.values()][1];
+  assert.equal(submitted.at(-1)?.description, 'MeTeam รายบุคคล · 1 ปี');
+  assert.match(String(submitted.at(-1)?.productDescription), /สร้างได้ 10 โปรเจกต์.*ไม่ต่ออายุอัตโนมัติ/);
+  assert.equal((await billingOrder(renewal))?.productDescription, submitted.at(-1)?.productDescription);
   renewal.status = 'SUCCEEDED';
   await event(renewal, 'payment.succeeded', 'renewal_paid');
   const renewed = await billing(renewal.checkoutSessionId!);
@@ -380,6 +386,8 @@ test('MeCoin checks service identity, enforces Live rollout and team permissions
   assert.equal(submitted.at(-1)?.amountSatang, 5900);
   await post('billing/checkout', 200, { plan: 'team', workspaceId: publicTeam }, publicBuyer.Cookie);
   assert.equal(submitted.at(-1)?.amountSatang, 29900);
+  assert.equal(submitted.at(-1)?.description, 'MeTeam ทีม · 1 ปี');
+  assert.match(String(submitted.at(-1)?.productDescription), /สร้างได้ 50 โปรเจกต์ต่อพื้นที่ทีม.*สมาชิกใช้สิทธิ์ทีม/);
   assert.equal((await billingOrder([...payments.values()].at(-1)!))?.workspaceId, publicTeam);
 });
 
@@ -405,6 +413,8 @@ test('MeTeam billing verifies the payment, extends once, and isolates checkout s
           assert.equal(params.metadata?.plan, workspaceId ? 'me-team-team-annual' : 'me-team-individual-annual');
           assert.equal(params.line_items?.[0]?.price_data?.unit_amount, amount);
           assert.equal(params.line_items?.[0]?.price_data?.currency, 'thb');
+          assert.match(params.line_items?.[0]?.price_data?.product_data?.description ?? '',
+            workspaceId ? /สร้างได้ 50 โปรเจกต์ต่อพื้นที่ทีม/ : /สร้างได้ 10 โปรเจกต์/);
           assert.equal(params.adaptive_pricing?.enabled, false);
           assert.equal(options.idempotencyKey, params.client_reference_id);
           const existing = keys.get(options.idempotencyKey);

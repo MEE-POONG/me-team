@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import Stripe from 'stripe';
-import { accountBillingPlan, billingPlans, type BillingStatus, type CheckoutPlan } from '../shared/billing-plans.ts';
+import { accountBillingPlan, billingPlans, checkoutPlanBenefits, checkoutTermText, type BillingStatus, type CheckoutPlan } from '../shared/billing-plans.ts';
 import { grantBillingTerm, refundBillingTerm, type EntitlementOrder } from './billing-entitlements.ts';
 import { hostedCheckoutUrl, meCoinClient, readMeCoinEvent, type MeCoinConfig, type MeCoinPayment } from './me-coin-billing.ts';
 import { atomic, rows, type Store } from './mongo.ts';
@@ -30,6 +30,7 @@ type CheckoutOrder = EntitlementOrder & {
   expiresAt: number;
   sessionId?: string;
   provider?: CheckoutTarget['provider'];
+  productDescription?: string;
   meCoinReference?: string;
   meCoinEventId?: string;
   meCoinObservedAt?: string;
@@ -156,6 +157,7 @@ async function reserveCheckout(store: Store, user: Actor, config: CheckoutTarget
       ...(config.provider ? { provider: config.provider } : {}),
       ...(workspaceId ? { workspaceId } : {}),
       amount: billingPlans[plan].priceBaht * 100, live: config.live,
+      productDescription: [...checkoutPlanBenefits(plan), checkoutTermText].join(' · '),
       createdAt: new Date().toISOString(),
       expiresAt: Math.floor(Date.now() / 1000) + checkoutLifetimeSeconds,
     };
@@ -234,7 +236,10 @@ async function checkoutSession(store: Store, config: BillingConfig, order: Check
     adaptive_pricing: { enabled: false },
     line_items: [{ quantity: 1, price_data: {
       currency, unit_amount: order.amount,
-      product_data: { name: checkoutDescription(order) },
+      product_data: {
+        name: checkoutDescription(order),
+        ...(order.productDescription ? { description: order.productDescription } : {}),
+      },
     } }],
   }, { idempotencyKey: order._id });
   if (!matchesOrder(session, order)) throw new Error('Stripe checkout does not match billing order');
@@ -394,6 +399,7 @@ async function continueMeCoinCheckout(store: Store, config: MeCoinConfig | null,
           ...checkoutReturnUrls(order),
           amountSatang: order.amount,
           description: checkoutDescription(order),
+          ...(order.productDescription ? { productDescription: order.productDescription } : {}),
           checkoutExpiresAt: new Date(order.expiresAt * 1000).toISOString().replace('.000Z', 'Z'),
         });
       } catch (error) {

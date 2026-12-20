@@ -134,6 +134,7 @@ export function meCoinClient(config: MeCoinConfig) {
     async createCheckout(orderId: string, checkout: {
       amountSatang: number;
       description: string;
+      productDescription?: string;
       successUrl: string;
       cancelUrl: string;
       checkoutExpiresAt: string;
