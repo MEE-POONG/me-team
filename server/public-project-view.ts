@@ -239,6 +239,8 @@ export function renderPublicProjectWorkspace(project:PublicProjectWorkspace,key:
     return `${header}
     ${project.summary ? `<section class="project-details-overview" aria-label="ข้อมูลโปรเจกต์"><p class="project-description">${esc(project.summary)}</p></section>` : ''}
     ${project.donate ? renderPublicDonate(project.donate) : ''}
+    ${project.donateTest ? `<section class="project-details-overview" aria-label="Donate ผ่าน MeTeam"><a class="secondary"
+      href="/donate?${esc(new URLSearchParams({project:key}).toString())}">Donate ผ่าน MeTeam (ทดสอบ)</a></section>` : ''}
     <section class="tasks-section project-tasks task-list-page" aria-labelledby="public-work-title">
       <div class="${live ? 'skeleton-status' : 'section-title'}"><h2 id="public-work-title">รายการงาน</h2><span class="task-total" data-public-work-count aria-live="polite">${roots.length} งาน</span></div>
       ${live ? `<nav class="task-folder-bar" aria-label="โฟลเดอร์งาน">

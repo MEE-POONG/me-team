@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHmac } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import test from 'node:test';
@@ -381,6 +381,56 @@ test('MeCoin checks service identity, enforces Live rollout and team permissions
   await post('billing/checkout', 200, { plan: 'team', workspaceId: publicTeam }, publicBuyer.Cookie);
   assert.equal(submitted.at(-1)?.amountSatang, 29900);
   assert.equal((await billingOrder([...payments.values()].at(-1)!))?.workspaceId, publicTeam);
+
+  const postDonate = (input:object, expected:number) => request('donate/checkout', expected, {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(input),
+  });
+  const donationId = randomUUID();
+  const donationInput = {requestId:donationId,amountBaht:100,projectKey:'project-public-fixture'};
+  const donateMode = process.env.METEAM_DONATE_MODE;
+  const donateProjects = process.env.METEAM_DONATE_PROJECT_IDS;
+  t.after(() => {
+    if (donateMode === undefined) delete process.env.METEAM_DONATE_MODE;
+    else process.env.METEAM_DONATE_MODE = donateMode;
+    if (donateProjects === undefined) delete process.env.METEAM_DONATE_PROJECT_IDS;
+    else process.env.METEAM_DONATE_PROJECT_IDS = donateProjects;
+  });
+  process.env.METEAM_DONATE_MODE = 'test';
+  await postDonate(donationInput, 503);
+  config = {...config,environment:'SANDBOX'};
+  environment = 'SANDBOX';
+  await postDonate(donationInput, 404);
+  const projectId = randomUUID();
+  await rows(store,'projects').insertOne({_id:projectId, name:'Donate fixture', workspaceId:publicTeam,
+    publication:{key:donationInput.projectKey,status:'published',snapshot:{title:'Donate fixture'}}});
+  process.env.METEAM_DONATE_PROJECT_IDS = projectId;
+  const {body:checkout} = await postDonate(donationInput, 200);
+  const donation = payments.get(donationId)!;
+  assert.equal(donation.amountSatang, '10000');
+  assert.equal((await postDonate(donationInput, 200)).body.url, checkout.url);
+  await postDonate({...donationInput,amountBaht:101}, 409);
+  await request('workspaces/' + publicTeam + '/donations', 401);
+  const teamReport = () => request('workspaces/' + publicTeam + '/donations', 200, {headers:{Cookie:publicBuyer.Cookie}});
+  assert.deepEqual((await teamReport()).body.projects, []);
+  donation.status = 'SUCCEEDED';
+  donation.completedAt = new Date().toISOString();
+  await event(donation,'payment.succeeded','donate_unverified',500);
+  evidence(donation);
+  await event(donation,'payment.succeeded','donate_verified');
+  await event(donation,'payment.succeeded','donate_verified');
+  assert.deepEqual((await teamReport()).body.projects, [
+    {projectId,name:'Donate fixture',payments:1,amountSatang:10000,transferredSatang:0},
+  ]);
+  assert.equal((await request('donate?receipt=' + donationId, 200)).body.status,'SUCCEEDED');
+  assert.equal(await billingOrder(donation), null);
+  await request('workspaces/' + publicTeam + '/donations', 404, {headers:{Cookie:other.Cookie}});
+  await rows(store,'donations').updateOne({_id:donationId},{$set:{manualTransfer:{amountSatang:5000}}});
+  donation.status = 'REFUNDED';
+  evidence(donation,{confirmedRefundedSatang:'10000'});
+  await event(donation,'payment.refunded','donate_refunded');
+  assert.deepEqual((await teamReport()).body.projects, [
+    {projectId,name:'Donate fixture',payments:1,amountSatang:0,transferredSatang:5000},
+  ]);
 });
 
 test('MeTeam billing verifies the payment, extends once, and isolates checkout state by account', async t => {

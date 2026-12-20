@@ -4,6 +4,7 @@ import Stripe from 'stripe';
 import { accountBillingPlan, billingPlans, type BillingStatus, type CheckoutPlan } from '../shared/billing-plans.ts';
 import { grantBillingTerm, refundBillingTerm, type EntitlementOrder } from './billing-entitlements.ts';
 import { hostedCheckoutUrl, meCoinClient, readMeCoinEvent, type MeCoinConfig, type MeCoinPayment } from './me-coin-billing.ts';
+import { recordDonationPayment } from './donate-checkout.ts';
 import { atomic, rows, type Store } from './mongo.ts';
 import { projectQuota, teamProjectQuota } from './project-quota.ts';
 import { readBytes } from './request.ts';
@@ -451,7 +452,7 @@ export async function receiveMeCoinBillingEvent(store: Store, req: IncomingMessa
   const payment = await meCoinClient(config).readPayment(reference, true);
   if (payment.reference !== reference) throw new Error('MeCoin webhook reference mismatch');
   const order = known ?? await orders(store).findOne<CheckoutOrder>({ ...meCoinOrders, _id: payment.externalReference });
-  if (!order) return;
+  if (!order) return recordDonationPayment(store, config, payment, true);
   if (event.type === 'payment.refund_updated' && !payment.reconciliation) {
     throw new Error('MeCoin refund details could not be verified');
   }

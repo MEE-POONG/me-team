@@ -258,6 +258,7 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
       <label><span>${reportIcon('project',15)}โปรเจกต์</span><select data-report-project disabled><option value="">ทุกโปรเจกต์</option></select></label>
       <label><span>${reportIcon('people',15)}สมาชิก</span><select data-report-member disabled><option value="">ทุกคน</option></select></label>
     </div>
+    <section class="summary-panel team-report-section" data-team-donations hidden></section>
     <p class="team-report-error" role="status" hidden></p><span class="skeleton-status" role="status" data-report-status-text></span>
     <div class="team-report-content" aria-busy="true">${reportSkeletonBody()}</div>`;
   const selectProject = element.querySelector<HTMLSelectElement>('[data-report-project]')!;
@@ -271,6 +272,8 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
   const error = element.querySelector<HTMLElement>('.team-report-error')!;
   const status = element.querySelector<HTMLElement>('[data-report-status-text]')!;
   const body = element.querySelector<HTMLElement>('.team-report-content')!;
+  const donations = element.querySelector<HTMLElement>('[data-team-donations]')!;
+  const donationMoney = new Intl.NumberFormat('th-TH', { style:'currency', currency:'THB' });
   const lifetime = new AbortController();
   const listeners = {signal:lifetime.signal};
   let report:TeamWorkReport | undefined;
@@ -360,6 +363,7 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
       error.hidden = true;
       updated.textContent = `ตรวจข้อมูลล่าสุด ${clock.format(new Date())} น.`;
       if (force) status.textContent = response.status === 304 ? 'ข้อมูลเป็นปัจจุบัน' : 'อัปเดตรายงานแล้ว';
+      void refreshDonations(signal);
     } catch (failure) {
       if (signal.aborted) return;
       if (failure instanceof ApiError && (failure.status === 401 || failure.code === expectedAccountConflictCode)) {
@@ -386,6 +390,28 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
         refreshButton.removeAttribute('aria-disabled');
         if (invalidated) void refresh();
       }
+    }
+  }
+
+  async function refreshDonations(signal:AbortSignal) {
+    try {
+      const response = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/donations`, {
+        signal, cache:'no-store', headers:{[expectedAccountHeader]:accountId},
+      });
+      const data = await apiJson<{enabled:boolean;projects:{projectId:string;name:string;payments:number;amountSatang:number;transferredSatang:number}[]}>(response);
+      if (signal.aborted) return;
+      donations.hidden = !data.enabled;
+      if (!data.enabled) { donations.replaceChildren(); return; }
+      donations.innerHTML = `<h2>Donate แยกตามโปรเจกต์</h2><p class="team-report-note">ยอดทดสอบสะสมหลังหักยอดคืน</p>
+        ${data.projects.length ? `<ul class="team-report-list">${data.projects.map(project =>
+          `<li><a href="${esc(workspaceRoutePath('project', project.projectId))}">${esc(project.name)}</a>
+          <strong>${donationMoney.format(project.amountSatang / 100)}</strong> · ${project.payments} รายการ
+          <span>บันทึกโอนต่อแล้ว ${donationMoney.format(project.transferredSatang / 100)}</span></li>`).join('')}</ul>`
+          : '<p>ยังไม่มีรายการ Donate ที่ยืนยันแล้ว</p>'}`;
+    } catch {
+      if (signal.aborted) return;
+      donations.hidden = true;
+      donations.replaceChildren();
     }
   }
 

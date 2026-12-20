@@ -7,6 +7,7 @@ import { rows, type Store } from './mongo.ts';
 import { recordProjectAudit } from './project-audit.ts';
 import { publicationNotificationDetails, recordPublicationNotification } from './publication-notifications.ts';
 import { publicDonateTarget, type StoredProjectDonate } from './project-donate.ts';
+import { isDonateTestProject } from './donate-checkout.ts';
 import { updateProjectActivity } from './project-activity.ts';
 import { creationRequestHash, readRequestId } from './creation-request.ts';
 import { ApiError, choice, idField, noAccess, stringField } from './task-validation.ts';
@@ -328,7 +329,8 @@ async function publicProjectSource(store:Store,key:string) {
 function publicProjectMetadata(project:Project) {
   const {title,summary} = project.publication.snapshot;
   const donate = publicDonateTarget(project);
-  return {title,summary,...(donate ? {donate} : {}),...(typeof project.publication.templateId === 'string' ? {copyable:true as const} : {})};
+  return {title,summary,...(donate ? {donate} : {}),...(isDonateTestProject(project._id) ? {donateTest:true as const} : {}),
+    ...(typeof project.publication.templateId === 'string' ? {copyable:true as const} : {})};
 }
 
 export async function readPublicProject(store:Store, key:string):Promise<PublicProject | null> {

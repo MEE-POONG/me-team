@@ -1,0 +1,52 @@
+.page {
+  width: min(100% - 2rem, 42rem);
+  margin: 3rem auto;
+}
+
+.panel {
+  display: grid;
+  gap: .875rem;
+  border: 1px solid #cad8e7;
+  border-radius: 1rem;
+  padding: clamp(1rem, 4vw, 1.75rem);
+  background: #f7faff;
+  color: #17263c;
+}
+
+.panel p {
+  margin: 0;
+}
+
+.panel label {
+  display: grid;
+  gap: .5rem;
+}
+
+.panel input, .panel button {
+  min-height: 44px;
+  padding: .6rem .8rem;
+  border: 1px solid #91a9c4;
+  border-radius: .625rem;
+  font: inherit;
+}
+
+.panel button {
+  background: #184996;
+  color: #fff;
+  cursor: pointer;
+}
+
+.panel button:disabled {
+  opacity: .55;
+  cursor: default;
+}
+
+.amount {
+  font-size: 1.75rem;
+}
+
+.skeleton {
+  min-height: 2.75rem;
+  border-radius: .625rem;
+  background: #e2ebf6;
+}

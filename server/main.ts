@@ -53,6 +53,7 @@ import { editWorkAccess, getWorkAccess, migrateWorkImages } from './work-access.
 import { brandingImageDefaults, parseBrandingImagePath } from '../shared/branding.ts';
 import { beginCheckout, billingConfig, billingStatus, receiveMeCoinBillingEvent, receiveStripeEvent } from './billing.ts';
 import { meCoinConfig } from './me-coin-billing.ts';
+import { donationReceipt, getDonateOption, startDonation, teamDonationReport } from './donate-checkout.ts';
 import { handleMcp, mcpProjectTokenEndpoint } from './mcp.ts';
 import { createProjectMcpConnection, listProjectMcpConnections, revokeProjectMcpConnection } from './mcp-project-tokens.ts';
 import { acceptProjectInvite, findProjectInviteRecipients, inviteToProject, listAccountProjectInvites, listProjectShares, revokeProjectShare } from './project-invitations.ts';
@@ -445,6 +446,22 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
         return json(res, 200, { received: true });
       }
       if (method !== 'GET') checkOrigin(req);
+      if (method === 'GET' && path === '/api/donate') {
+        throttle(req, '/api/donate', 90);
+        const receipt = url.searchParams.get('receipt');
+        return json(res, 200, receipt ? await donationReceipt(store, receipt) :
+          await getDonateOption(store, getMeCoin(), url.searchParams.get('project')));
+      }
+      if (method === 'POST' && path === '/api/donate/checkout') {
+        throttle(req, path, 15);
+        return json(res, 200, await startDonation(store, getMeCoin(), await readJson(req, 4096)));
+      }
+      const teamDonations = method === 'GET' && /^\/api\/workspaces\/([\w-]+)\/donations$/.exec(path);
+      if (teamDonations) {
+        const user = await currentUser(store, req);
+        if (!user) throw new ApiError(401, 'กรุณาเข้าสู่ระบบ');
+        return json(res, 200, await readSnapshot(store, tx => teamDonationReport(tx, user, teamDonations[1])));
+      }
       if (method === 'PUT' && path === '/api/theme') return json(res, 200, await saveTheme(store, req, service));
       const themeImage = /^\/api\/theme\/image\/([\da-f-]{36})$/.exec(path);
       if (method === 'GET' && themeImage) return await loadThemeImage(store, req, res, themeImage[1], service);

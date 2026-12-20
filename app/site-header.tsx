@@ -3,7 +3,7 @@ import { publicProjectDirectoryPath } from '../shared/project-publication';
 import { workspacePath } from '../shared/routes';
 import styles from './site-header.module.css';
 
-export default function SiteHeader({ currentPage }: { currentPage: 'home' | 'guide' | 'projects' }) {
+export default function SiteHeader({ currentPage }: { currentPage: 'home' | 'guide' | 'projects' | 'donate' }) {
   return (
     <header className={styles.header}>
       <div className={styles.inner}>
@@ -21,6 +21,8 @@ export default function SiteHeader({ currentPage }: { currentPage: 'home' | 'gui
           <a className={`${styles.link} ${styles.guideLink}`} href="/guide" aria-current={currentPage === 'guide' ? 'page' : undefined}>
             คู่มือและกฏการใช้งาน
           </a>
+          {process.env.METEAM_DONATE_MODE === 'test' && <a className={styles.link} href="/donate"
+            aria-current={currentPage === 'donate' ? 'page' : undefined}>Donate</a>}
           <a className={styles.link} href={`${workspacePath}?signin=1`}>เข้าสู่ระบบ</a>
           <a className={styles.start} href="/register">เริ่มใช้งาน</a>
         </nav>
