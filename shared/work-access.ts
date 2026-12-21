@@ -12,6 +12,7 @@ export function workResponsibilityLabel(value:string|null) {
 }
 
 export type WorkImageReview = {publicImages:number;retiringImages:number;imageReview:string};
+export type WorkImagePhase = 'copy' | 'retire';
 export type WorkImageAdvance = WorkImageReview & {
   after?:string;
   hasMore?:boolean;

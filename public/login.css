@@ -73,6 +73,13 @@
   width: min(100%, 508px);
 }
 
+.login-form-inner .login-home-link {
+  display: inline-flex;
+  min-height: 44px;
+  margin-block-end: clamp(12px, 2.3vh, 20px);
+  color: var(--accent-strong);
+}
+
 .login-form-inner h1 {
   font-size: clamp(46px, 4.16vw, 60px);
   font-weight: 800;

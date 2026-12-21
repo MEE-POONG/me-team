@@ -179,6 +179,7 @@ h1,h2,h3,h4,p{margin:0}
 .work-section-nav a:hover{color:var(--text);background:var(--surface-2)}
 .work-section-nav a[aria-current="page"]{border-bottom-color:var(--accent);color:var(--accent-strong);font-weight:650}
 .public-directory-guest{width:min(1240px,calc(100% - clamp(16px,5vw,48px) * 2));margin:clamp(20px,4vw,46px) auto 60px}
+.public-directory-back{margin-block-end:12px}
 .public-directory-hero{position:relative;isolation:isolate;overflow:hidden;display:grid;grid-template-columns:minmax(0,1fr) minmax(165px,34%);align-items:center;
   min-height:clamp(208px,21vw,260px);margin-block-end:24px;border-radius:20px;background:
   radial-gradient(ellipse at 83% 35%,#365bb6 0,transparent 57%),linear-gradient(118deg,#111f43,#182e5e 72%,#153a67);color:#fff}

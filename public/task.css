@@ -115,14 +115,15 @@
 .td-checklist-link,.td-parent-link {display:inline-flex;align-items:center;flex-wrap:wrap;gap:6px;max-width:100%;color:var(--accent-strong);text-align:start;overflow-wrap:anywhere}
 .td-checklist-child {display:flex;align-items:center;gap:9px;min-height:40px;padding:4px 0}
 .td-checklist-child .td-checklist-link {flex:1;min-width:0}
+.td-checklist-child-actions {display:flex;align-items:center;gap:6px;flex:0 0 auto;max-width:100%}
 .td-checklist-child .td-status {flex:none}
 .td-subtask-create .td-subtasks-actions {justify-content:flex-start}
 .td-subtask-create .form-help {margin-block:6px 0}
-.td-checklist-child .td-unlink-subtask {font-size:12px;padding-inline:6px}
+.td-checklist-child .td-btn {padding-inline:6px;white-space:nowrap}
 @media (max-width: 600px) {
   .td-checklist-child {flex-wrap:wrap;row-gap:2px}
   .td-checklist-child .td-checklist-link {flex-basis:calc(100% - 30px)}
-  .td-checklist-child .td-status {margin-inline-start:26px}
+  .td-checklist-child-actions {flex:1 1 calc(100% - 26px);flex-wrap:wrap;margin-inline-start:26px}
   .td-checklist-child .td-unlink-subtask {margin-inline-start:auto}
   .td-checklist .td-section-head {flex-wrap:wrap}
 }

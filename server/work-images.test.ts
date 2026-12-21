@@ -77,6 +77,7 @@ test('a work owner can resume copying and retiring old image links without losin
   const reviewPath = 'work/work-access';
   const review = ()=>send('owner',reviewPath).then(res=>res.json());
   const advance = (imageReview:string,id='owner')=>send(id,`${reviewPath}/images`,'POST',{imageReview});
+  const phaseRequest = (imageReview:string,phase:'copy'|'retire')=>send('owner',`${reviewPath}/images`,'POST',{imageReview,phase,after:''});
   const assertImage = async (path:string,body:string)=>{
     const result = await send('member',path);
     assert.equal(result.status,200);
@@ -110,13 +111,17 @@ test('a work owner can resume copying and retiring old image links without losin
   const inFlight = [assertImage('card/image','old cover'),assertImage('card/comments/comment/image','old comment image')];
   await reading;
   let snapshot = await review();
+  assert.equal((await phaseRequest(snapshot.imageReview,'retire')).status,409);
   for (const remaining of [1,0]) {
-    const response = await advance(snapshot.imageReview);
+    const response = await phaseRequest(snapshot.imageReview,'copy');
     assert.equal(response.status,200);
     snapshot = await response.json();
     assert.equal(snapshot.publicImages,remaining);
     assert.equal(snapshot.retiringImages,2-remaining);
+    assert.equal(snapshot.hasMore, remaining > 0);
   }
+  assert.equal((await phaseRequest(snapshot.imageReview,'copy')).status,200);
+  assert.deepEqual(publicDeletes,[]);
   assert.equal(legacy.size,2);
   assert.equal(privateFiles.size,2);
   await assertImage('card/image','old cover');
@@ -124,7 +129,9 @@ test('a work owner can resume copying and retiring old image links without losin
   assert.equal((await send('other','card/image')).status,404);
   assert.equal((await send('other','card/comments/comment/image')).status,404);
 
-  assert.equal((await advance(snapshot.imageReview)).status,502);
+  const firstRetire = await phaseRequest(snapshot.imageReview,'retire');
+  assert.equal(firstRetire.status,200);
+  assert.match((await firstRetire.json()).failure?.message ?? '', /unavailable/);
   assert.equal((await review()).retiringImages,2);
   assert.deepEqual(publicDeletes,[]);
   failDelete = false;

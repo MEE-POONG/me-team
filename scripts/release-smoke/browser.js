@@ -665,7 +665,7 @@ async (sessionPage, staging) => {
     const donate = donateSettings.getByRole('button',{name:'เปิด Donate',exact:true});
     const publish = publicSettings.getByRole('button',{name:'เผยแพร่สาธารณะ',exact:true});
     await publish.waitFor();
-    assert(await donate.isDisabled(),'Donate was available before publishing');
+    await donateSettings.waitFor({state:'hidden'});
     await publish.click();
     const openPublic = publicSettings.getByRole('link',{name:'เปิดหน้าสาธารณะ',exact:true});
     const url = new URL(await openPublic.getAttribute('href'),main);
@@ -685,8 +685,11 @@ async (sessionPage, staging) => {
       await donateSettings.getByRole('button',{name:'ช่องทางรับเงิน',exact:true}).click();
       await settings.getByRole('option',{name:'พร้อมเพย์',exact:true}).click();
       await donateSettings.getByRole('textbox',{name:/หมายเลขพร้อมเพย์/}).fill('0800000000');
+      await donateSettings.getByRole('textbox',{name:'ชื่อบัญชีผู้รับเงิน',exact:true}).fill('ผู้รับเงินทดสอบ');
       await donateSettings.getByRole('button',{name:'บันทึกและเปิด Donate',exact:true}).click();
       await donateSettings.getByRole('status').getByText('เปิด Donate แล้ว',{exact:true}).waitFor();
+      await guest.goto(url.href);
+      await guest.getByRole('region',{name:'ผู้รับสนับสนุน',exact:true}).getByText('0800000000',{exact:true}).waitFor();
 
       await member.goto(main + '/workspace/mine');
       await member.getByRole('link',{name:'เยี่ยมชมงานสาธารณะ',exact:true}).click();
@@ -704,10 +707,11 @@ async (sessionPage, staging) => {
       await guest.goto('about:blank');
       await guest.goto(new URL(donation,main).href);
       await guest.getByText('0800000000',{exact:true}).waitFor();
+      await guest.getByText('ชื่อผู้รับ ผู้รับเงินทดสอบ',{exact:true}).waitFor();
 
       await publicSettings.getByRole('button',{name:'ปิดเผยแพร่สาธารณะ',exact:true}).click();
       await publish.waitFor();
-      assert(await donate.isDisabled(),'Donate remained enabled after closing the public page');
+      await donateSettings.waitFor({state:'hidden'});
       assert((await guest.reload()).status() === 404,'Closed public link still served a public page');
       await member.reload();
       await directory.getByRole('searchbox').fill(projectName);

@@ -236,9 +236,10 @@ export function renderPublicProjectWorkspace(project:PublicProjectWorkspace,key:
         ${project.people.length ? `<p class="project-assignees"><b>ผู้รับผิดชอบ</b> ${esc(project.people.map(person=>person.name).join(', '))}</p>` : ''}`,
       actions:project.copyable ? `<a class="primary" href="${esc(publicProjectCopyPath(key))}">คัดลอกโปรเจกต์</a>` : '',
     });
+    const donate = project.donate ? renderPublicDonate(project.donate) : '';
+    const summary = project.summary ? `<section class="project-details-overview" aria-label="ข้อมูลโปรเจกต์" tabindex="0"><p class="project-description">${esc(project.summary)}</p></section>` : '';
     return `${header}
-    ${project.summary ? `<section class="project-details-overview" aria-label="ข้อมูลโปรเจกต์"><p class="project-description">${esc(project.summary)}</p></section>` : ''}
-    ${project.donate ? renderPublicDonate(project.donate) : ''}
+    ${donate && summary ? `<div class="public-project-intro">${donate}${summary}</div>` : donate || summary}
     <section class="tasks-section project-tasks task-list-page" aria-labelledby="public-work-title">
       <div class="${live ? 'skeleton-status' : 'section-title'}"><h2 id="public-work-title">รายการงาน</h2><span class="task-total" data-public-work-count aria-live="polite">${roots.length} งาน</span></div>
       ${live ? `<nav class="task-folder-bar" aria-label="โฟลเดอร์งาน">

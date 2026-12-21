@@ -70,11 +70,11 @@ function manualTarget(input:unknown):ManualDonateTarget {
   const fields = input as Record<string,unknown>;
   const kind = choice(fields.kind,['bank','promptpay'] as const);
   const number = stringField(fields.number,kind === 'bank' ? 'เลขบัญชี' : 'หมายเลขพร้อมเพย์',32,true).replace(/[ -]/g,'');
-  const accountName = fields.accountName === undefined ? '' : stringField(fields.accountName,'ชื่อผู้รับเงิน',100);
+  const accountName = stringField(fields.accountName,'ชื่อบัญชีผู้รับเงิน',100,true);
   if (kind === 'bank' ? !/^\d{6,20}$/.test(number) : !/^(?:0\d{9}|\d{13})$/.test(number)) {
     throw new ApiError(400,kind === 'bank' ? 'กรุณาตรวจสอบเลขบัญชีธนาคาร' : 'กรอกเบอร์มือถือ 10 หลักหรือหมายเลขพร้อมเพย์ 13 หลัก');
   }
-  const details = {number,...(accountName && {accountName})};
+  const details = {number,accountName};
   return kind === 'bank' ? {...details,kind,bankName:stringField(fields.bankName,'ชื่อธนาคาร',80,true)} : {...details,kind};
 }
 

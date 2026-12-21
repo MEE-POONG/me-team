@@ -1055,6 +1055,63 @@ test('sequential projects block start paths, reject cycles and wait for every co
   await setStatus(c, 'doing', 409);
 });
 
+test('separate work teams can work in parallel and reorder cards without releasing a shared successor', async t => {
+  const client = await fixture(t);
+  const owner = client(), alice = client(), bob = client();
+  const { id: ownerId } = await owner.register('parallel-owner@example.test');
+  const { id: aliceId } = await alice.register('parallel-alice@example.test');
+  const { id: bobId } = await bob.register('parallel-bob@example.test');
+  const { id: workspaceId } = await owner.call('POST', 'workspaces', { type: 'group', name: 'ทีมทดสอบงานคู่ขนาน' }, 201);
+  const { token } = await owner.call('POST', `workspaces/${workspaceId}/invites`);
+  await Promise.all([alice.call('POST', 'join', { token }), bob.call('POST', 'join', { token })]);
+  const { id: projectId } = await owner.call('POST', 'projects', { workspaceId, name: 'งานคู่ขนานและงานส่งต่อ' }, 201);
+  const create = (actor: typeof owner, title: string, assigneeId: string, parentId?: string) =>
+    actor.call('POST', 'tasks', { workspaceId, projectId, title, parentId, assigneeIds: [assigneeId] }, 201);
+  const { id: a } = await create(owner, 'A', ownerId);
+  const { id: b } = await create(owner, 'B', ownerId);
+  const { id: c } = await create(owner, 'C', ownerId);
+  const read = async (actor: typeof owner, id: string) => (await actor.state()).tasks.find(task => task.id === id);
+  const moveWork = async (id: string, status: string, expected = 200) => owner.call('PATCH', `tasks/${id}/board-status`, {
+    status, version: (await read(owner, id)).version, confirmResponsibility: false,
+  }, expected);
+
+  await moveWork(c, 'doing');
+  await moveWork(c, 'todo');
+  await owner.call('PATCH', `projects/${projectId}/sequence`, { executionMode: 'sequential', taskId: c, dependencyIds: [a, b] });
+  for (const [taskId, userId] of [[a, aliceId], [b, bobId]]) {
+    const path = `tasks/${taskId}/work-access`;
+    const { revision } = await owner.call('GET', path);
+    await owner.call('PATCH', path, { revision, memberIds: [userId] });
+  }
+  const { id: cardA } = await create(alice, 'การ์ดของ A', aliceId, a);
+  const { id: cardB } = await create(bob, 'การ์ดของ B', bobId, b);
+  const { id: nextB } = await create(bob, 'การ์ดอีกใบของ B', bobId, b);
+  const place = (actor: typeof owner, parentId: string, taskId: string, sourceColumnId: string, columnId: string, expected = 200) =>
+    actor.call('PATCH', `tasks/${parentId}/board`, { action: 'place', taskId, sourceColumnId, columnId }, expected);
+
+  await moveWork(c, 'doing', 409);
+  await place(alice, b, cardB, 'todo', 'doing', 404);
+  await place(bob, a, cardA, 'todo', 'doing', 404);
+  await Promise.all([place(alice, a, cardA, 'todo', 'doing'), place(bob, b, cardB, 'todo', 'doing')]);
+  await place(bob, b, nextB, 'todo', 'doing');
+  await bob.call('PATCH', `tasks/${b}/board`, {
+    action: 'place', taskId: nextB, anchorId: cardB, after: false, sourceColumnId: 'doing', columnId: 'doing',
+  });
+  const freshB = (await bob.state()).tasks;
+  assert.ok(freshB.find(task => task.id === nextB).boardPlacement.rank < freshB.find(task => task.id === cardB).boardPlacement.rank);
+  assert.deepEqual(freshB.find(task => task.id === cardB).assigneeIds, [bobId]);
+  assert.deepEqual((await read(alice, cardA)).assigneeIds, [aliceId]);
+  await moveWork(c, 'doing', 409);
+
+  await place(alice, a, cardA, 'doing', 'done');
+  await moveWork(a, 'done');
+  await moveWork(c, 'doing', 409);
+  await Promise.all([place(bob, b, cardB, 'doing', 'done'), place(bob, b, nextB, 'doing', 'done')]);
+  await moveWork(b, 'done');
+  await moveWork(c, 'doing');
+  assert.equal((await read(owner, c)).status, 'doing');
+});
+
 test('sequence edits merge independent changes and keep current permission and cycle checks', async t => {
   const client = await fixture(t);
   const owner = client(), manager = client(), member = client();
@@ -1978,6 +2035,7 @@ test('direct public projects can be found and followed and expose payment detail
   const search = async (session = visitor, q = '', followed = false) =>
     (await session.call('GET', `${directory}?${new URLSearchParams({ q, followed: followed ? '1' : '0' })}`)).projects;
   const bank = { kind: 'bank', bankName: 'ธนาคารทดสอบ', number: '000-1-23456-7', accountName: 'บัญชี <ทดสอบ>' };
+  const promptPay = { kind: 'promptpay', number: '080-000-0000', accountName: 'ผู้รับพร้อมเพย์ทดสอบ' };
   await owner.call('PATCH', donate, { enabled: true, payment: bank, revision: null }, 409);
   await member.call('PATCH', path, { published: true, revision: null }, 403);
   await anonymous.call('GET', directory, undefined, 401);
@@ -2011,15 +2069,22 @@ test('direct public projects can be found and followed and expose payment detail
   assert.deepEqual(await search(visitor, '', true), []);
   await visitor.call('PATCH', follow, { followed: true });
   await member.call('PATCH', donate, { enabled: true, payment: bank, revision: null }, 403);
-  await owner.call('PATCH', donate, { enabled: true, payment: { kind: 'promptpay', number: '<script>' }, revision: null }, 400);
+  for (const payment of [bank, promptPay]) {
+    for (const accountName of [undefined, '   ']) {
+      const error = await owner.call('PATCH', donate, { enabled: true, payment: { ...payment, accountName }, revision: null }, 400);
+      assert.match(error.error, /ชื่อบัญชีผู้รับเงิน/);
+    }
+  }
+  await owner.call('PATCH', donate, { enabled: true, payment: { ...promptPay, number: '<script>' }, revision: null }, 400);
   const bankSettings = await owner.call('PATCH', donate, { enabled: true, payment: bank, revision: null });
   const [{ canDonate, ...entry }] = await search();
   assert.equal(canDonate, true);
   assert.doesNotMatch(JSON.stringify(entry), /0001234567|บัญชี|ธนาคาร/);
   assert.deepEqual((await anonymous.call('GET', read)).donate, { ...bank, number: '0001234567' });
   const html = await (await fetch(owner.origin + published.path)).text();
+  assert.match(html, /<div class="public-project-intro">\s*<section id="donate"/);
+  assert.match(html, /<section id="donate"[^>]*>[\s\S]*data-donate-number>0001234567<\/strong>/);
   assert.match(html, /บัญชี &lt;ทดสอบ&gt;/);
-  const promptPay = { kind: 'promptpay', number: '080-000-0000' };
   await owner.call('PATCH', donate, { enabled: true, payment: promptPay, revision: null }, 409);
   const promptPaySettings = await owner.call('PATCH', donate, { enabled: true, payment: promptPay, revision: bankSettings.revision });
   assert.deepEqual((await anonymous.call('GET', read)).donate, { ...promptPay, number: '0800000000' });
@@ -6209,6 +6274,27 @@ test('task boards retain legacy children and only an empty board can complete it
   assert.equal(completed.status, 'done');
   assert.equal(completed.emptyBoardStatus, 'done');
   assert.equal(completed.version, before.version + 1);
+});
+
+test('aligning an empty board with its recorded status keeps the existing assignees', async t => {
+  const client = await fixture(t);
+  const owner = client(), outsider = client();
+  await owner.register('empty-board-owner@example.test');
+  await outsider.register('empty-board-outsider@example.test');
+  const { id: workspaceId } = (await owner.state()).workspaces[0];
+  const { id } = await owner.call('POST', 'tasks', { workspaceId, title: 'งานที่ปิดแล้วของข้อมูลเดิม' }, 201);
+  await rows(owner.store, 'tasks').updateOne({ _id: id }, { $set: { status: 'done', manualStatus: 'done', emptyBoardStatus: 'todo' } });
+  const read = async () => (await owner.state()).tasks.find(task => task.id === id);
+  const before = await read();
+  const move = { action: 'move-empty-board', columnId: 'done', version: before.version };
+  await outsider.call('PATCH', `tasks/${id}/board`, move, 404);
+  await owner.call('PATCH', `tasks/${id}/board`, move);
+  const aligned = await read();
+  assert.equal(aligned.emptyBoardStatus, 'done');
+  assert.equal(aligned.status, before.status);
+  assert.deepEqual(aligned.assigneeIds, before.assigneeIds);
+  await owner.call('PATCH', `tasks/${id}/board`, { ...move, columnId: 'doing', version: aligned.version }, 409);
+  assert.deepEqual(await read(), aligned);
 });
 
 test('subtasks can move directly to any board column without a workflow decision', async t => {

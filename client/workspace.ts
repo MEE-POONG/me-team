@@ -13,7 +13,7 @@ import { openMcpConnections } from './mcp-connections';
 import { clearBoardCardDrag, quickCreateTitleSelector, renderViews, setBoardQuickCreateOpen, type BoardCardMove, type ViewContext } from './views';
 import { matchesOverviewMetric, overviewMetrics, renderOverview, renderWorkspaceProjects, workspaceProjectsSkeleton } from './workspace-summary';
 import { createTeamWorkReportPage, teamReportSkeleton, teamReportUnavailable } from './team-work-report';
-import { showDialog, closeDialog, setupDialogs, isProjectDestination } from './dialogs';
+import { showDialog, closeDialog, refreshBoardMoveDialog, setupDialogs, isProjectDestination } from './dialogs';
 import { createProfilePage } from './profile';
 import { clearProfileDraft } from './profile-draft';
 import { clearProjectSettingsDrafts } from './project-settings-draft';
@@ -1676,13 +1676,13 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
       && !(isDecisionStage(task.status) && task.projectId && task.canManageStructure === false);
   }
   async function moveEmptyBoard(task: Task, status: TaskBoardStatus) {
-    if (movingEmptyBoards.has(task.id) || state.tasks.some(card => card.parentId === task.id)) return;
+    if (movingEmptyBoards.has(task.id) || !canMoveBoardTask(task,status) || state.tasks.some(card => card.parentId === task.id)) return;
     const userId = state.user.id;
     const sameAccount = () => !lifetime.signal.aborted && state?.user.id === userId;
     const focus = document.activeElement?.matches('[data-action="move-empty-board"]');
     movingEmptyBoards.add(task.id);
     try {
-      const confirmed = await confirmBoardMove([task]);
+      const confirmed = task.status === status ? false : await confirmBoardMove([task]);
       if (confirmed === null) return;
       drawBoardAfterMove();
       const request = createBoardMove(task.id,'board',userId,{
@@ -2173,6 +2173,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     restoreTaskBoard();
     syncRouteUrl('replace');
     syncTaskAccess(state);
+    refreshBoardMoveDialog();
     const search = document.activeElement?.id === 'global-search';
     const position = search ? (document.activeElement as HTMLInputElement).selectionStart : 0;
     const boardOffset = app.querySelector('.mt-board')?.scrollLeft;

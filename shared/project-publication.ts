@@ -1,4 +1,5 @@
 import { statusLabel, type Status } from './workflow.ts';
+import { paths } from './icons.ts';
 import type { PublicDonateTarget } from './project-donate.ts';
 import type { PublicationResultKind } from './notifications.ts';
 import { workspaceRoutePath } from './routes.ts';
@@ -65,15 +66,23 @@ export function escapePublicText(value:string) {
 export function renderPublicDonate(donate:PublicDonateTarget) {
   if ('url' in donate) return `<div id="donate" class="public-project-donate"><a href="${escapePublicText(donate.url)}" target="_blank" rel="noopener noreferrer">Donate</a>
     <span>${escapePublicText(donate.label)} · เปิดแท็บใหม่</span></div>`;
-  return `<details id="donate" class="public-project-donate public-bank-donate"><summary>Donate</summary>
-    <div class="public-donate-details">
+  return `<section id="donate" class="public-project-donate public-donate-details" aria-labelledby="public-donate-title">
+    <header class="public-donate-heading">
+      <h2 id="public-donate-title">ผู้รับสนับสนุน</h2>
       <p>${donate.kind === 'bank' ? escapePublicText(donate.bankName) : 'พร้อมเพย์'}</p>
-      ${donate.accountName ? `<p>ชื่อผู้รับ ${escapePublicText(donate.accountName)}</p>` : ''}
-      <p>${donate.kind === 'bank' ? 'เลขบัญชี' : 'หมายเลขพร้อมเพย์'} <strong data-donate-number>${escapePublicText(donate.number)}</strong></p>
-      <button type="button" data-copy-donate hidden>คัดลอกเลข</button><span role="status" data-copy-status></span>
-      <p>โอนผ่านแอปธนาคารและตรวจชื่อผู้รับก่อนยืนยัน</p>
+    </header>
+    ${donate.accountName ? `<p class="public-donate-recipient"><span>ชื่อผู้รับ</span> <strong>${escapePublicText(donate.accountName)}</strong></p>` : ''}
+    <div class="public-donate-account">
+      <p><span>${donate.kind === 'bank' ? 'เลขบัญชี' : 'หมายเลขพร้อมเพย์'}</span><strong data-donate-number>${escapePublicText(donate.number)}</strong></p>
+      <button type="button" data-copy-donate aria-label="คัดลอกเลข" title="คัดลอก" hidden>
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths.copy}</svg>
+      </button>
     </div>
-  </details>`;
+    <footer class="public-donate-footer">
+      <p>โอนผ่านแอปธนาคารและตรวจชื่อผู้รับก่อนยืนยัน</p>
+      <span role="status" data-copy-status></span>
+    </footer>
+  </section>`;
 }
 
 export function renderPublicProject(project:PublicProject, preview = false, copyPath?:string) {

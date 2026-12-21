@@ -720,7 +720,12 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         <div class="td-checklist-item-content">
           <div class="td-checklist-child"><input type="checkbox" disabled${child.status === 'done' ? ' checked' : ''} aria-label="${esc('สถานะงานย่อย '+child.title)}">
             <button type="button" class="td-checklist-link" data-act="open" data-id="${esc(child.id)}">${esc(child.title)} ${taskCardId(child.id,child.taskKey)}</button>
-            ${statusChip(child.status)}${unlinkButton(child,state)}</div>
+            <div class="td-checklist-child-actions">
+              ${action('open-board','เปิดบอร์ด','columns-3','td-btn-plain td-checklist-board',
+                `data-id="${esc(child.id)}" aria-label="เปิดบอร์ด ${esc(child.title)}"`)}
+              ${statusChip(child.status)}${unlinkButton(child,state)}
+            </div>
+          </div>
           ${(linkedItems.get(child.id) ?? []).map(item=>{
             const note = [item.title !== child.title ? item.title : '',item.description].filter(Boolean).join('\n');
             return note ? `<div class="td-checklist-note"><p>${esc(note)}</p>${editable ? removeChecklistButton(item) : ''}</div>` : '';
@@ -2198,10 +2203,13 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         if (!task.boardOnly) break;
         if (!task.canCreateSubtasks && (!task.canEdit || task.canManageStructure === false)) break;
         defaults = { parentId: task.id }; mode = 'create'; render(); break;
-      case 'open-board':
+      case 'open-board': {
+        const childId = button.dataset.id;
+        if (childId && !ctx.getState().tasks.some(child=>child.id === childId && child.parentId === taskId && !child.boardOnly)) break;
         dismiss();
-        ctx.onOpenBoard(taskId);
+        ctx.onOpenBoard(childId ?? taskId);
         break;
+      }
       case 'change-status': await changeStatus(button); break;
       case 'link-subtask':
         if (!task.boardOnly) break;

@@ -1,4 +1,4 @@
-import type { WorkAccessReview, WorkImageAdvance } from '../shared/work-access';
+import type { WorkAccessReview, WorkImageAdvance, WorkImagePhase } from '../shared/work-access';
 import type { Task } from './types';
 import { api, avatar, contentSkeleton, esc, icon, setButtonLoading } from './ui';
 
@@ -10,7 +10,7 @@ export function openWorkAccess(task:Task, refresh:()=>Promise<void>, restoreFocu
     <button class="icon-btn" type="button" data-close aria-label="ปิด">${icon('x',18)}</button></div><div class="dialog-body">
     <div data-review></div><section class="work-image-review" aria-labelledby="work-image-title" data-image-review hidden>
       <h3 id="work-image-title">รูปจากลิงก์สาธารณะเดิม</h3><p class="form-help" data-image-count></p>
-      <button class="secondary" type="button" data-migrate-images>ย้ายรูปและปิดลิงก์เดิม</button>
+      <button class="secondary" type="button" data-migrate-images>คัดลอกรูปไปที่เก็บส่วนตัว</button>
     </section><p class="form-help" role="status" data-result></p><p class="collaboration-error" role="alert"></p></div>`;
   const host = dialog.querySelector<HTMLElement>('[data-review]');
   const imagePanel = dialog.querySelector<HTMLElement>('[data-image-review]');
@@ -30,9 +30,9 @@ export function openWorkAccess(task:Task, refresh:()=>Promise<void>, restoreFocu
     imageButton.hidden = !review?.restricted;
     if (!pending || !review) return;
     imageCount.textContent = review.restricted
-      ? `รอย้าย ${review.publicImages} รูป · รอยืนยันว่าลิงก์เดิมปิดแล้ว ${review.retiringImages} รูป ระบบตรวจสำเนาส่วนตัวก่อนปิดลิงก์เดิม`
+      ? `รอตรวจสำเนาส่วนตัว ${review.publicImages} รูป · รอปิดหรือยืนยันลิงก์เดิม ${review.retiringImages} รูป`
       : `ลิงก์เดิมอาจยังเปิดได้ ${review.publicImages} รูป เปิดใช้สิทธิ์เฉพาะงานเพื่อย้ายรูปเดิม`;
-    imageButton.textContent = review.publicImages ? 'ย้ายรูปและปิดลิงก์เดิม' : 'ตรวจและปิดลิงก์ที่เหลือ';
+    imageButton.textContent = review.publicImages ? 'คัดลอกรูปไปที่เก็บส่วนตัว' : 'ปิดและตรวจลิงก์สาธารณะเดิม';
   }
 
   function filterMembers(input:HTMLInputElement) {
@@ -148,6 +148,7 @@ export function openWorkAccess(task:Task, refresh:()=>Promise<void>, restoreFocu
   });
   imageButton.addEventListener('click',async ()=>{
     if (busy || !review?.restricted) return;
+    const phase: WorkImagePhase = review.publicImages ? 'copy' : 'retire';
     busy = true;
     const save = host.querySelector<HTMLButtonElement>('button[type="submit"]');
     if (save) save.disabled = true;
@@ -155,19 +156,19 @@ export function openWorkAccess(task:Task, refresh:()=>Promise<void>, restoreFocu
     error.textContent = '';
     const failures: string[] = [];
     let after = '';
-    status.textContent = 'กำลังตรวจสำเนาส่วนตัวและลิงก์เดิม…';
+    status.textContent = phase === 'copy' ? 'กำลังคัดลอกและตรวจสำเนาส่วนตัว…' : 'กำลังปิดและตรวจลิงก์เดิม…';
     try {
-      while (dialog.open && (review.publicImages || review.retiringImages)) {
-        const {after:next,hasMore,failure,...images} = await request<WorkImageAdvance>(`${path}/images`,'POST',{imageReview:review.imageReview,after});
+      while (dialog.open && (phase === 'copy' ? review.publicImages : review.retiringImages)) {
+        const {after:next,hasMore,failure,...images} = await request<WorkImageAdvance>(`${path}/images`,'POST',{imageReview:review.imageReview,after,phase});
         review = {...review,...images};
-        renderImages();
         if (failure) failures.push(`${failure.label} (${failure.message})`);
-        if (hasMore === false) break;
-        after = next ?? after;
+        if (hasMore === false || !next || next === after) break;
+        after = next;
       }
       if (dialog.open) {
-        status.textContent = review.publicImages || review.retiringImages
-          ? `ยังเหลือรอย้าย ${review.publicImages} รูป และรอยืนยันการปิด ${review.retiringImages} ลิงก์ กรุณาลองรายการที่เหลืออีกครั้ง`
+        status.textContent = review.publicImages ? `ยังเหลือรูปที่ต้องตรวจสำเนา ${review.publicImages} รูป กรุณาลองอีกครั้ง`
+          : review.retiringImages ? phase === 'copy' ? `ตรวจสำเนาส่วนตัวครบแล้ว ตรวจจำนวน ${review.retiringImages} รูปก่อนกดปิดลิงก์เดิม`
+            : `ยังเหลือ ${review.retiringImages} ลิงก์ที่ต้องปิดหรือตรวจซ้ำ`
           : 'ย้ายรูปและยืนยันว่าลิงก์เดิมปิดแล้ว';
         error.textContent = failures.join(' · ');
       }
@@ -189,6 +190,7 @@ export function openWorkAccess(task:Task, refresh:()=>Promise<void>, restoreFocu
       if (save) save.disabled = needsReview;
       setButtonLoading(imageButton,false);
       if (dialog.open) {
+        renderImages();
         (imagePanel.hidden ? save : imageButton)?.focus({preventScroll:true});
         (error.textContent ? error : status).scrollIntoView({block:'nearest'});
       }

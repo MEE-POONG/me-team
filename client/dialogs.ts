@@ -2,6 +2,7 @@ import { ApiError, api, apiForAccount, apiJson, assigneeChoices, avatar, canMove
 import { expectedAccountConflictCode } from '../shared/request-account';
 import { taskLinkPath, workspaceRoutePath } from '../shared/routes';
 import { BoardMoveUnconfirmed, createBoardMove, sendBoardMove, type BoardMoveRequest } from './board-move';
+import { bindBoardMoveMenu, boardMoveBlockers, boardStateChangedEvent } from './board-move-menu';
 import { planFields, handlePlanFieldChange } from './plan-fields';
 import { bindImagePreviews, entityImageSrc, imageEditor, saveEntityImage, validateImageSelection, type ImageEntity } from './entity-image';
 import type { Person, Project, Task, Workspace } from './types';
@@ -26,8 +27,6 @@ import { mountFeedbackDialog } from './feedback-dialog';
 import { canCreateWorkspaceProject, canReceiveMovedProject, projectCreationDenied, supportsProjectMove } from '../shared/workspace-permissions';
 import { themeName } from './theme-editor';
 import { openCollaborationInvite } from './collaboration';
-import { requiresCompletedPredecessors } from '../shared/project-sequence';
-import { statusOrder } from '../shared/workflow';
 import { unfinishedSubtasksMessage } from '../shared/task-checklist';
 
 let context;
@@ -70,13 +69,11 @@ const projectOperationCheck = '<button type="button" class="secondary" data-proj
 const projectOperationTitle = 'ตรวจผลการย้ายและลบโปรเจกต์';
 export function setupDialogs(value) { context = value; }
 export function closeDialog() { if (modal?.open) modal.close(); }
+export function refreshBoardMoveDialog() {
+  if (modal?.open) modal.dispatchEvent(new Event(boardStateChangedEvent));
+}
 const input = (label, name, opts = '') => `<label class="field">${label}<input name="${name}" ${opts}></label>`;
 const options = (choices, current) => Object.entries(choices).map(([key, val]) => `<option value="${esc(key)}" ${key === current ? 'selected' : ''}>${esc(val)}</option>`).join('');
-function boardMoveBlockers(cards: Task[], columnId: string) {
-  const status = statusOrder.find(item=>item === columnId);
-  const blockers = cards.flatMap(card=>requiresCompletedPredecessors(status,card.status) ? card.waitingFor ?? [] : []);
-  return [...new Set(blockers.map(item=>item.title))];
-}
 function lockBoardMoveFields(form: HTMLFormElement, locked: boolean) {
   form.querySelector<HTMLSelectElement>('select[name="destinationId"]').disabled = locked;
   const cards = form.querySelector<HTMLFieldSetElement>('.board-move-fieldset');
@@ -955,30 +952,7 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
     return;
   }
   let boardMove: BoardMoveRequest | undefined;
-  function explainBoardMove(sourceId: string, cards: Task[]) {
-    const form = el.querySelector<HTMLFormElement>('[data-form^="task-board-"]');
-    const select = form.querySelector<HTMLSelectElement>('[name="destinationId"]');
-    const explanation = form.querySelector('[data-board-move-waiting]');
-    function update() {
-      if (form.dataset.moveSaved || select.disabled) return;
-      const selected = new Set(new FormData(form).getAll('taskId'));
-      const active = form.dataset.form === 'task-board-card-move' ? cards : cards.filter(card=>selected.has(card.id));
-      const names = new Set<string>();
-      const hasUnfinished = active.some(card=>card.hasUnfinishedSubtasks) && [...select.options].some(option=>option.value === 'done');
-      for (const option of select.options) {
-        if (!option.value || option.value === sourceId) continue;
-        const blockers = boardMoveBlockers(active,option.value);
-        option.disabled = blockers.length > 0 || option.value === 'done' && hasUnfinished;
-        for (const name of blockers) names.add(name);
-      }
-      if (select.selectedOptions[0]?.disabled) select.value = '';
-      explanation.textContent = [hasUnfinished ? unfinishedSubtasksMessage : '',
-        names.size ? `บางสถานะยังย้ายไม่ได้ · รอให้ ${[...names].join(', ')} เสร็จก่อน` : ''].filter(Boolean).join(' · ');
-      form.querySelector<HTMLButtonElement>('[type="submit"]').disabled = !active.length || ![...select.options].some(option=>option.value && !option.disabled);
-    }
-    form.addEventListener('change',event=>{ if ((event.target as HTMLInputElement).name === 'taskId') update(); });
-    update();
-  }
+  const readBoardMoveState = () => ({tasks:context.state().tasks,board:context.boardTask()});
   if (type === 'task-board-column-rename' && boardParent && columnName) {
     content('เปลี่ยนชื่อคอลัมน์', `<form data-form="task-board-column-rename" data-id="${esc(boardParent.id)}" data-column-id="${esc(itemId)}" data-expected-title="${esc(columnName)}">
       ${input('ชื่อคอลัมน์', 'title', `value="${esc(columnName)}" required maxlength="80" autofocus`)}
@@ -996,10 +970,10 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
     content('ย้ายงานไปคอลัมน์อื่น', `<p class="form-help"><strong>${esc(task.title)}</strong> · คอลัมน์ปัจจุบัน: ${esc(sourceName)}</p>
       <p class="form-help">ย้ายเฉพาะงานนี้ งานอื่นจะยังอยู่ในคอลัมน์เดิมและคอลัมน์จะไม่ถูกลบ</p>
       <form data-form="task-board-card-move" data-id="${esc(boardParent.id)}" data-task-id="${esc(task.id)}" data-source-column-id="${esc(sourceColumnId)}">
-        <label class="field">ย้ายไปคอลัมน์<select name="destinationId" required autofocus><option value="">เลือกคอลัมน์ปลายทาง</option>${destinations}</select></label>
-        <p class="form-help" data-board-move-waiting aria-live="polite"></p>
+        <label class="field">ย้ายไปคอลัมน์<select name="destinationId" aria-describedby="board-move-waiting" required autofocus><option value="">เลือกคอลัมน์ปลายทาง</option>${destinations}</select></label>
+        <p id="board-move-waiting" class="form-help" data-board-move-waiting aria-live="polite"></p>
         ${footer('ย้ายงาน')}</form>`);
-    explainBoardMove(sourceColumnId,[task]);
+    bindBoardMoveMenu(el,sourceColumnId,[task],readBoardMoveState);
   } else if (type === 'task-board-column-move' && boardParent && columnName) {
     const board = boardParent.board ?? {};
     const ids = taskBoardColumnIds(board);
@@ -1017,10 +991,10 @@ export function showDialog(type, itemId?: string, returned?: BillingReturn, onTa
             return `<label class="board-move-item"><input type="checkbox" name="taskId" value="${esc(card.id)}"${movable ? movableCount === 1 ? ' checked' : '' : ' disabled'}><span>${esc(card.title)}${movable ? '' : `<small class="form-help">${reason}</small>`}</span></label>`;
           }).join('')}</div>
         </fieldset>
-        <label class="field">ย้ายไปคอลัมน์<select name="destinationId" required autofocus><option value="">เลือกคอลัมน์ปลายทาง</option>${destinations}</select></label>
-        <p class="form-help" data-board-move-waiting aria-live="polite"></p>
+        <label class="field">ย้ายไปคอลัมน์<select name="destinationId" aria-describedby="board-move-waiting" required autofocus><option value="">เลือกคอลัมน์ปลายทาง</option>${destinations}</select></label>
+        <p id="board-move-waiting" class="form-help" data-board-move-waiting aria-live="polite"></p>
         ${footer('ย้ายงานที่เลือก')}</form>`);
-    explainBoardMove(itemId,cards);
+    bindBoardMoveMenu(el,itemId,cards,readBoardMoveState);
   } else if (columnName) {
     deleteReviewDialog('task-board-column-delete',boardParent.id,columnName,itemId);
   } else if (type === 'task-folder-create') {

@@ -1,4 +1,5 @@
 import { publicProjectCopyPath, publicProjectDirectoryPath, publicProjectPath, type PublicProjectDirectory } from '../shared/project-publication';
+import { workspaceRoutePath } from '../shared/routes';
 import { renderWorkspacePortrait, renderWorkspaceProjectCard, renderWorkspaceProjectProgress, renderWorkspaceProjectRoster, workspaceProjectColor } from '../shared/workspace-view-markup';
 import { mountPublicProjectCopy } from './public-project-copy';
 import { api, apiForAccount, esc, icon, setButtonLoading } from './ui';
@@ -23,7 +24,8 @@ export function createPublicProjectDirectory(accountId:string | null,copyKey:str
   const element = document.createElement('section');
   element.className = 'public-directory';
   element.setAttribute('aria-label','โปรเจกต์สาธารณะ');
-  element.innerHTML = `${accountId ? `<header class="public-directory-hero"><div class="public-directory-hero-copy">
+  element.innerHTML = `${accountId ? `<a class="secondary public-directory-back" href="${workspaceRoutePath('overview')}" data-page="overview">${icon('arrow-left',16)}กลับหน้าหลัก</a>
+    <header class="public-directory-hero"><div class="public-directory-hero-copy">
     <h1>${publicDirectoryTitle}</h1><p>${publicDirectoryDescription}</p></div>
     <div class="public-directory-visual" aria-hidden="true"><div class="public-directory-art"></div></div>
   </header>` : ''}${copyKey ? '<section data-public-project-copy></section>' : ''}

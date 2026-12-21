@@ -581,11 +581,12 @@ async function taskParticipants(s:Store, taskId:string, creatorId:string, contri
   return [creatorId, ...assigned,...contributions.map(item=>item.userId)];
 }
 
-async function confirmBoardResponsibility(s:Store, actorId:string, task:{id:string;workspaceId:string;projectId?:string;shared:boolean;workAccessRootId?:string}, confirmed:unknown) {
+async function confirmBoardResponsibility(s:Store, actorId:string, task:{id:string;workspaceId:string;projectId?:string;shared:boolean;workAccessRootId?:string}, confirmed:unknown, assign = true) {
   if (task.shared) return false;
   if (await rows(s,'assignments').findOne({_id:composite(task.id,actorId)},opt(s))) return false;
   const project = await checkedProject(s,task.workspaceId,task.projectId);
   if (boardMoveNeedsProjectMembership(project,actorId,Boolean(task.workAccessRootId))) throw new ApiError(403,boardMoveMembershipMessage);
+  if (!assign) return false;
   if (confirmed !== true) throw new ApiError(409,'กรุณายืนยันการรับผิดชอบก่อนย้ายการ์ด');
   return true;
 }
@@ -1084,7 +1085,7 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
   const assignOnMove = (boardMove || input.boardMove === true) && fields.status && (fields.status !== task.status || boardMove === 'empty')
     && !task.canMoveProjectCards
     && task.canManageStructure
-    && await confirmBoardResponsibility(s,actorId,task,input.confirmResponsibility);
+    && await confirmBoardResponsibility(s,actorId,task,input.confirmResponsibility,fields.status !== task.status);
   const labels:string[] = [];
   let newAssignees:string[] = [];
   let oldAssigneeIds:string[] | undefined;

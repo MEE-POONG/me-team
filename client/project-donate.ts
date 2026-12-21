@@ -1,6 +1,19 @@
 import type { ProjectDonate } from '../shared/project-donate';
 import { type api, contentSkeleton, esc, setButtonLoading } from './ui';
 
+const bankNames = [
+  'ธนาคารกรุงเทพ',
+  'ธนาคารกสิกรไทย',
+  'ธนาคารกรุงไทย',
+  'ธนาคารไทยพาณิชย์',
+  'ธนาคารกรุงศรีอยุธยา',
+  'ธนาคารทีเอ็มบีธนชาต',
+  'ธนาคารยูโอบี',
+  'ธนาคารซีไอเอ็มบี ไทย',
+  'ธนาคารเกียรตินาคินภัทร',
+  'ธนาคารแลนด์ แอนด์ เฮ้าส์',
+];
+
 export function mountProjectDonate(section:HTMLElement,endpoint:string,request:typeof api) {
   const dialog = section.closest('dialog');
   const toggle = section.querySelector<HTMLButtonElement>('[data-open-donate]');
@@ -14,6 +27,7 @@ export function mountProjectDonate(section:HTMLElement,endpoint:string,request:t
 
   function setPublished(next:boolean) {
     published = next;
+    section.hidden = !published;
     toggle.disabled = !published;
     if (!published) {
       content.hidden = true;
@@ -35,18 +49,23 @@ export function mountProjectDonate(section:HTMLElement,endpoint:string,request:t
 
   function render() {
     const {payment,enabled,active} = settings;
+    const bankName = payment?.kind === 'bank' ? payment.bankName : '';
+    const banks = bankName && !bankNames.includes(bankName) ? [...bankNames, bankName] : bankNames;
     toggle.textContent = enabled ? 'ตั้งค่า Donate' : 'เปิด Donate';
     formHost.innerHTML = `<form>
       <label class="field">ช่องทางรับเงิน<select name="kind">
         <option value="bank">บัญชีธนาคาร</option><option value="promptpay"${payment?.kind === 'promptpay' ? ' selected' : ''}>พร้อมเพย์</option>
       </select></label>
       <fieldset class="board-move-fieldset" data-bank-fields>
-        <label class="field">ชื่อธนาคาร<input name="bankName" maxlength="80" required value="${esc(payment?.kind === 'bank' ? payment.bankName : '')}"></label>
+        <label class="field">ชื่อธนาคาร<select name="bankName" required>
+          <option value="" disabled${bankName ? '' : ' selected'}>เลือกธนาคาร</option>
+          ${banks.map(name=>`<option value="${esc(name)}"${name === bankName ? ' selected' : ''}>${esc(name)}</option>`).join('')}
+        </select></label>
       </fieldset>
       <label class="field"><span data-number-label></span>
         <input name="number" inputmode="numeric" maxlength="32" required autocomplete="off" value="${esc(payment?.number ?? '')}">
         <small class="form-help" data-number-help></small></label>
-      <label class="field">ชื่อผู้รับเงิน (ไม่บังคับ)<input name="accountName" maxlength="100" autocomplete="off" value="${esc(payment?.accountName ?? '')}"></label>
+      <label class="field">ชื่อบัญชีผู้รับเงิน<input name="accountName" maxlength="100" autocomplete="off" required value="${esc(payment?.accountName ?? '')}"></label>
       <p class="form-help">ข้อมูลรับเงินจะแสดงให้ผู้เข้าชมหน้าสาธารณะเห็น</p>
       <div class="form-footer">
         ${enabled ? '<button type="submit" value="disable" class="secondary" formnovalidate>ปิด Donate</button>' : ''}

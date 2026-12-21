@@ -81,7 +81,7 @@ export async function migrateWorkImages(store:Store,req:IncomingMessage,id:strin
     const root = await ownerRoot(tx,user,id,lock);
     if (!root.workAccess) throw new ApiError(409,'เปิดใช้สิทธิ์เฉพาะงานก่อนย้ายรูปเดิม');
     return root;
-  },body.imageReview,body.after);
+  },body.imageReview,body.after,body.phase);
 }
 
 export async function getWorkAccess(store:Store,actor:{id:string;demo:boolean},id:string) {
