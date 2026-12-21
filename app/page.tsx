@@ -112,7 +112,7 @@ export default function Home() {
           </a>
           <div className={styles.footerActions}>
             <a className={styles.textLink} href="/guide">คู่มือและกฏการใช้งาน</a>
-            <span className={styles.textLink}>V1.2</span>
+            <span className={styles.textLink}>V1.3</span>
           </div>
         </div>
       </footer>
