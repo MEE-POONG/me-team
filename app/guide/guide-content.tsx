@@ -629,7 +629,7 @@ export default function GuideContent({inWorkspace = false}: {inWorkspace?:boolea
                 <li><strong>บัญชี{billingPlans.free.label}</strong> {creationLimitText('free')} รวมรายการที่เสร็จแล้ว และมี{joinedLimitText('free')}</li>
                 <li><strong>แพ็กเกจ{billingPlans.individual.label}</strong> {creationLimitText('individual')} และ{joinedLimitText('individual')}</li>
                 <li><strong>{billingPlans.legacy_plus.label} เดิมที่ยังมีสิทธิ์</strong> {creationLimitText('legacy_plus')} และ{joinedLimitText('legacy_plus')}</li>
-                <li><strong>ทีมรายปีที่ยังมีสิทธิ์หรือ Team Pro ถาวร</strong> {creationLimitText('team')} โดยใช้โควตาร่วมกันของทีมนั้น</li>
+                <li><strong>ทีมที่มีแพ็กเกจใช้งานอยู่หรือ Team Pro ถาวร</strong> {creationLimitText('team')} โดยใช้โควตาร่วมกันของทีมนั้น</li>
               </ul>
               <p>สำหรับแพ็กเกจรายบุคคลและทีม โปรเจกต์ต้องมีงานอย่างน้อยหนึ่งรายการและงานทั้งหมดรวมถึงงานย่อยต้องเสร็จ จึงจะคืนช่องโควตา หากกลับมามีงานค้าง โปรเจกต์จะกลับมานับอีกครั้ง</p>
               <p>{teamProjectJoinText} บัญชีฟรีใช้โควตาส่วนตัวเมื่อรับสิทธิ์ระดับโปรเจกต์ผ่านการเป็นสมาชิก คำเชิญแชร์ หรือบทบาทร่วมงาน ระบบนับหนึ่งครั้งต่อโปรเจกต์ การเปิดอ่านโปรเจกต์สาธารณะไม่ใช้โควตา</p>

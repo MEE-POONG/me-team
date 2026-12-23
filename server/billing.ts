@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage } from 'node:http';
 import Stripe from 'stripe';
-import { accountBillingPlan, billingPlans, type BillingStatus, type CheckoutPlan } from '../shared/billing-plans.ts';
+import { accountBillingPlan, billingPlans, checkoutTermMonths, type BillingStatus, type CheckoutPlan } from '../shared/billing-plans.ts';
 import { grantBillingTerm, refundBillingTerm, type EntitlementOrder } from './billing-entitlements.ts';
 import { hostedCheckoutUrl, meCoinClient, readMeCoinEvent, type MeCoinConfig, type MeCoinPayment } from './me-coin-billing.ts';
 import { atomic, rows, type Store } from './mongo.ts';
@@ -10,9 +10,9 @@ import { readBytes } from './request.ts';
 import { ApiError, choice, idField } from './task-validation.ts';
 
 const stripePlans = {
-  individual: 'me-team-individual-annual',
-  team: 'me-team-team-annual',
-  legacy_plus: 'me-team-plus-annual',
+  individual: 'me-team-individual',
+  team: 'me-team-team',
+  legacy_plus: 'me-team-plus',
 };
 const currency = 'thb';
 const checkoutLifetimeSeconds = 2 * 60 * 60;
@@ -151,6 +151,7 @@ async function reserveCheckout(store: Store, user: Actor, config: CheckoutTarget
     }
     const order: CheckoutOrder = {
       _id: randomUUID(), userId: user.id, status: 'open', origin: config.origin, plan,
+      termMonths: checkoutTermMonths,
       ...(config.provider ? { provider: config.provider } : {}),
       ...(workspaceId ? { workspaceId } : {}),
       amount: billingPlans[plan].priceBaht * 100, live: config.live,
@@ -162,10 +163,14 @@ async function reserveCheckout(store: Store, user: Actor, config: CheckoutTarget
   });
 }
 
+function stripePlan(order: CheckoutOrder) {
+  return `${stripePlans[order.plan ?? 'legacy_plus']}-${order.termMonths === undefined ? 'annual' : 'monthly'}`;
+}
+
 function matchesOrder(session: Stripe.Checkout.Session, order: CheckoutOrder) {
   const plan = order.plan ?? 'legacy_plus';
   return !order.provider && sessionIdPattern.test(session.id) && session.mode === 'payment' && session.livemode === order.live &&
-    session.client_reference_id === order._id && session.metadata?.plan === stripePlans[plan] &&
+    session.client_reference_id === order._id && session.metadata?.plan === stripePlan(order) &&
     (plan !== 'team' || Boolean(order.workspaceId && session.metadata.workspaceId === order.workspaceId)) &&
     session.currency === currency && session.amount_total === order.amount &&
     (!order.sessionId || order.sessionId === session.id);
@@ -207,7 +212,8 @@ async function closeCheckout(store: Store, id: string, closeReason: CheckoutClos
 function checkoutDescription(order: CheckoutOrder) {
   const plan = order.plan ?? 'legacy_plus';
   const label = billingPlans[plan].label;
-  return `${plan === 'legacy_plus' ? label : `MeTeam ${label}`} · 1 ปี`;
+  const duration = order.termMonths === undefined ? '1 ปี' : `${order.termMonths} เดือน`;
+  return `${plan === 'legacy_plus' ? label : `MeTeam ${label}`} · ${duration}`;
 }
 
 function checkoutReturnUrls(order: CheckoutOrder) {
@@ -222,11 +228,10 @@ function checkoutReturnUrls(order: CheckoutOrder) {
 async function checkoutSession(store: Store, config: BillingConfig, order: CheckoutOrder) {
   const sessions = config.stripe.checkout.sessions;
   if (order.sessionId) return sessions.retrieve(order.sessionId);
-  const plan = order.plan ?? 'legacy_plus';
   const { successUrl, cancelUrl } = checkoutReturnUrls(order);
   const session = await sessions.create({
     mode: 'payment', client_reference_id: order._id, expires_at: order.expiresAt,
-    metadata: { plan: stripePlans[plan], ...(order.workspaceId ? { workspaceId: order.workspaceId } : {}) },
+    metadata: { plan: stripePlan(order), ...(order.workspaceId ? { workspaceId: order.workspaceId } : {}) },
     success_url: successUrl,
     cancel_url: cancelUrl,
     adaptive_pricing: { enabled: false },
@@ -430,7 +435,11 @@ export async function beginCheckout(store: Store, user: Actor, config: BillingCo
     const result = order.provider === 'mecoin'
       ? await continueMeCoinCheckout(store, meCoin, order, target.provider === 'mecoin')
       : await continueStripeCheckout(store, config, order);
-    if (result) return result;
+    if (!result) continue;
+    if (order.termMonths === undefined) {
+      throw new ApiError(409, 'มีรายการชำระแพ็กเกจรายปีค้างอยู่ กรุณาตรวจสถานะหรือลองอีกครั้งหลังรายการหมดอายุ');
+    }
+    return result;
   }
   throw new ApiError(503, 'สร้างลิงก์ชำระเงินไม่สำเร็จ กรุณาลองอีกครั้ง');
 }

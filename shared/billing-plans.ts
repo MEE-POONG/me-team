@@ -9,6 +9,9 @@ export type CheckoutPlan = 'individual' | 'team';
 export type AccountBillingPlan = 'free' | 'individual' | 'legacy_plus';
 export type BillingPlan = keyof typeof billingPlans;
 
+export const checkoutTermMonths = 1;
+export const checkoutTermText = `ชำระครั้งเดียว ใช้ได้ ${checkoutTermMonths} เดือน ต่ออายุเมื่อพร้อม`;
+
 export const projectCreationQuotaCode = 'project_creation_quota';
 
 export type ProjectCreationQuota = {

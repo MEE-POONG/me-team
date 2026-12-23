@@ -1,4 +1,4 @@
-import { billingPlans, creationLimitText, joinedLimitText, projectCreationUsage, remainingProjectSlots, teamProjectJoinText, type BillingStatus, type CheckoutPlan } from '../shared/billing-plans';
+import { billingPlans, checkoutTermText, creationLimitText, joinedLimitText, projectCreationUsage, remainingProjectSlots, teamProjectJoinText, type BillingStatus, type CheckoutPlan } from '../shared/billing-plans';
 import type { Workspace } from './types';
 import { ApiError, api, contentSkeleton, setLoadingNotice } from './ui';
 
@@ -39,7 +39,7 @@ export const billingMarkup = `<div data-billing-panel>
         <input type="radio" name="billing-plan" value="${plan}" aria-labelledby="billing-plan-${plan}" aria-describedby="billing-price-${plan}">
         <span class="billing-plan-name" id="billing-plan-${plan}">${label}</span>
         <span class="billing-plan-audience">${planAudience[plan]}</span>
-        <span class="billing-plan-price" id="billing-price-${plan}"><strong>${currency.format(priceBaht)}</strong> / ปี</span>
+        <span class="billing-plan-price" id="billing-price-${plan}"><strong>${currency.format(priceBaht)}</strong> / เดือน</span>
       </label>`;
     }).join('')}</div>
   </fieldset>
@@ -63,7 +63,7 @@ export const billingMarkup = `<div data-billing-panel>
       <div><h3 data-billing-purchase-name></h3><p class="form-help" data-billing-destination></p></div>
       <div class="billing-total"><span>ยอดชำระ</span><strong data-billing-price></strong></div>
     </div>
-    <p class="form-help billing-terms">ชำระครั้งเดียว ใช้ได้ 1 ปี ต่ออายุเมื่อพร้อม</p>
+    <p class="form-help billing-terms">${checkoutTermText}</p>
     <p class="form-help" data-mecoin-payment-methods hidden>ชำระผ่าน MeCoin ด้วย PromptPay หรือบัตร</p>
     <p class="form-help billing-unavailable" role="status" data-checkout-unavailable hidden></p>
     <p class="form-error" role="alert" data-checkout-error></p>
