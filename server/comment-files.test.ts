@@ -433,5 +433,8 @@ test('task and comment attachments keep images in Resource and follow current ta
   assert.equal(await store.db.collection('attachments').countDocuments({taskId:id}),0);
   assert.equal(await store.db.collection('attachment_chunks').countDocuments({taskId:id}),0);
   assert.equal(await store.db.collection('attachments').countDocuments({taskId:imageTask}),0);
-  assert.equal(images.size,0);
+  await t.waitFor(async () => {
+    assert.equal(images.size,0);
+    assert.equal(await store.db.collection('image_cleanup').countDocuments(),0);
+  }, { timeout: 5000 });
 });
