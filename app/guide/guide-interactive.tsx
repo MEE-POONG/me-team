@@ -2,7 +2,6 @@
 
 import { useState } from 'react';
 import { paths } from '../../shared/icons';
-import { billingPlans, creationLimitText, joinedLimitText } from '../../shared/billing-plans';
 import { defaultTesting, statusLabel, workflowNames, workflowSteps, type Workflow } from '../../shared/workflow';
 import styles from './guide.module.css';
 
@@ -314,14 +313,6 @@ const faqs = [
   {
     q: 'ยังไม่เคยใช้เลย สามารถลองเล่นก่อนสมัครสมาชิกได้ไหม?',
     a: 'ได้เลยครับ! กดเข้าสู่ระบบแล้วเลือกปุ่ม "ทดลองใช้งาน" ด้านล่าง ระบบจะเปิดบัญชีทดลองพร้อมข้อมูลตัวอย่างแยกเฉพาะเบราว์เซอร์ของคุณ ให้ลองกดสร้างงาน ย้ายการ์ด และดูเมนูต่างๆ ได้เต็มที่ก่อนตัดสินใจสมัครจริง',
-  },
-  {
-    q: 'สร้างและเข้าร่วมโปรเจกต์ได้กี่รายการ?',
-    a: `บัญชี${billingPlans.free.label}${creationLimitText('free')} และ${joinedLimitText('free')} แพ็กเกจ${billingPlans.individual.label}${creationLimitText('individual')} และ${joinedLimitText('individual')} ส่วนบัญชีที่ยังมีสิทธิ์ ${billingPlans.legacy_plus.label} เดิม${creationLimitText('legacy_plus')}และ${joinedLimitText('legacy_plus')} เมื่อสิทธิ์หมดอายุ โปรเจกต์เดิมยังใช้งานได้ ระบบใช้โควตาของแพ็กเกจปัจจุบันเมื่อสร้างหรือเข้าร่วมเพิ่ม`,
-  },
-  {
-    q: 'ใครสร้างโปรเจกต์ในทีมได้ และใช้โควตาของใคร?',
-    a: `เจ้าของ ผู้จัดการ และสมาชิกทีมสร้างโปรเจกต์ในทีมได้ ส่วนพื้นที่ส่วนตัวและองค์กรให้เจ้าของพื้นที่สร้าง ทีมที่มีแพ็กเกจใช้งานอยู่หรือได้รับ Pro ถาวร${creationLimitText('team')} พื้นที่อื่นใช้โควตาบัญชีของผู้สร้างร่วมกัน การเข้าร่วมโปรเจกต์ยังใช้โควตาของบัญชีแต่ละคน ดูพื้นที่ปลายทางและโควตาที่เหลือได้ก่อนส่งฟอร์มสร้างโปรเจกต์`,
   },
   {
     q: 'เผลอลบงานไป สามารถกู้คืนได้ไหม?',

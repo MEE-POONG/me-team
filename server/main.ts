@@ -529,11 +529,11 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       if (fileRoute) {
         const [, taskId, commentId, fileId] = fileRoute;
         if (method === 'GET' && fileId) {
-          const file = await loadFileAttachment(store, req, taskId, commentId ?? null, fileId);
+          const file = await loadFileAttachment(store, req, taskId, commentId ?? null, fileId, service);
           return sendFileAttachment(res,file);
         }
-        if (!commentId && method === 'POST' && !fileId) return json(res, 201, await addTaskAttachments(store, req, taskId));
-        if (!commentId && method === 'DELETE' && fileId) return json(res, 200, await removeTaskAttachment(store, req, taskId, fileId));
+        if (!commentId && method === 'POST' && !fileId) return json(res, 201, await addTaskAttachments(store, req, taskId, service));
+        if (!commentId && method === 'DELETE' && fileId) return json(res, 200, await removeTaskAttachment(store, req, taskId, fileId, service));
         throw new ApiError(405, 'วิธีเรียกใช้ไฟล์แนบไม่ถูกต้อง');
       }
       const imageRoute = /^\/api\/tasks\/([\w-]+)\/comments\/([\w-]+)\/image$/.exec(path);
@@ -547,9 +547,9 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       const comments = /^\/api\/tasks\/([\w-]+)\/comments$/.exec(path);
       if (/^multipart\/form-data\b/i.test(req.headers['content-type'] ?? '')) {
         if (method === 'POST' && comments) return json(res, 201, await postCommentWithAttachments(store, req, comments[1], service));
-        if (method === 'POST' && path === '/api/tasks') return json(res, 201, await saveTaskWithAttachments(store, req));
+        if (method === 'POST' && path === '/api/tasks') return json(res, 201, await saveTaskWithAttachments(store, req, service));
         const editedTask = method === 'PATCH' && /^\/api\/tasks\/([\w-]+)$/.exec(path);
-        if (editedTask) return json(res, 200, await saveTaskWithAttachments(store, req, editedTask[1]));
+        if (editedTask) return json(res, 200, await saveTaskWithAttachments(store, req, service, editedTask[1]));
       }
       const body = method === 'GET' ? {} : await readJson(req, method === 'POST' && comments ? 256 * 1024 : undefined);
       const workImages = /^\/api\/tasks\/([\w-]+)\/work-access\/images$/.exec(path);

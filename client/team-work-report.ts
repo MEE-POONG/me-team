@@ -22,10 +22,12 @@ const activityLabels = {create:'สร้างงาน',edit:'แก้ไข�
 const reportIcon = (name:TeamReportIcon, size = 16) => `<svg class="icon" width="${size}" height="${size}" aria-hidden="true" focusable="false">
   <use href="#team-report-icon-${name}"></use></svg>`;
 const statGlyphs = ['layers','done','clock','activity'] as const;
-const statsMarkup = (stats?:[string,number][]) => `<div class="stats summary-stats team-report-stats"${stats ? ' aria-label="สรุปงานในทีม"' : ' aria-hidden="true"'}>
+const statsMarkup = (stats?:[string,number | 'loading' | null][]) => `<div class="stats summary-stats team-report-stats"${stats ? ' aria-label="สรุปงานในทีม"' : ' aria-hidden="true"'}>
   ${(stats ?? Array.from({length:4},()=>null)).map((stat,index)=>`<div class="stat">
     <span class="stat-icon${stat ? '' : ' skeleton'}">${stat ? reportIcon(statGlyphs[index],19) : ''}</span>
-    <span class="summary-stat-copy">${stat ? `<span>${stat[0]}</span><strong>${countFormat.format(stat[1])}</strong>`
+    <span class="summary-stat-copy">${stat ? `<span>${stat[0]}</span>${stat[1] === 'loading'
+      ? '<strong class="skeleton skeleton-number" aria-hidden="true"></strong>'
+      : `<strong>${stat[1] === null ? '—' : countFormat.format(stat[1])}</strong>`}`
       : '<span class="skeleton skeleton-medium"></span><strong class="skeleton skeleton-number"></strong>'}</span>
   </div>`).join('')}</div>`;
 
@@ -72,12 +74,21 @@ type CompletedTask = ReportCompletion & {project:string};
 type PersonReport = TeamWorkReport['people'][number] & {
   assigned:WorkCounts; relatedWork:WorkCounts; activityTaskCount:number; activity:number; completed:number; tag?:ParticipationTag;
 };
+type ActivityFocus = {range:ReportDateRange; controller:AbortController; report?:TeamWorkReport; failed?:boolean};
+
+function sameRange(left:ReportDateRange, right:ReportDateRange) {
+  return left.from === right.from && left.to === right.to;
+}
+
+function rangeLabel({from,to}:ReportDateRange) {
+  return from === to ? rangeFormat.format(reportDayStart(from)) : rangeFormat.formatRange(reportDayStart(from),reportDayStart(to));
+}
 
 function addCounts(target:WorkCounts, counts:WorkCounts) {
   for (const [key] of categories) target[key] += counts[key];
 }
 
-function activityChart(daily:Map<string,number>, range:ReportDateRange) {
+function activityChart(daily:Map<string,number>, range:ReportDateRange, detailId:string, selected?:ReportDateRange) {
   const days = reportDayOffset(range.to,range.from) + 1;
   const daysPerBar = Math.ceil(days / reportDays);
   const start = reportDayStart(range.from);
@@ -88,34 +99,34 @@ function activityChart(daily:Map<string,number>, range:ReportDateRange) {
     return {from,to,label:dateFormat.format(reportDayStart(from)),total:0};
   });
   for (const [day,total] of daily) dataset[Math.floor(reportDayOffset(day,range.from) / daysPerBar)].total += total;
-  const periodLabel = range.from === range.to ? rangeFormat.format(start) : rangeFormat.formatRange(start,reportDayStart(range.to));
   const grouped = daysPerBar > 1;
   const step = Math.max(1,Math.ceil(Math.max(...dataset.map(day=>day.total)) / 4));
   const peak = step * 4;
   return `<section class="summary-panel team-report-trend" aria-labelledby="report-trend-title">
     ${reportHeading('report-trend-title','chart',grouped ? 'กิจกรรมตามช่วงวัน' : 'กิจกรรมตามวัน',
-      `${periodLabel} · เวลาไทย${grouped ? ` · รวมทุก ${daysPerBar} วัน` : ''}`)}
-    <div class="team-report-chart" role="group" aria-label="${grouped ? 'จำนวนกิจกรรมตามช่วงวัน' : 'จำนวนกิจกรรมรายวัน'}" style="--report-days:${dataset.length}">
+      `${rangeLabel(range)} · เวลาไทย${grouped ? ` · รวมทุก ${daysPerBar} วัน` : ''} · เลือก${grouped ? 'ช่วงวัน' : 'วัน'}เพื่อดูกิจกรรม`)}
+    <div class="team-report-chart-scroll"><div class="team-report-chart" role="group" aria-label="${grouped ? 'จำนวนกิจกรรมตามช่วงวัน' : 'จำนวนกิจกรรมรายวัน'}" style="--report-days:${dataset.length}">
       <div class="team-report-chart-scale" aria-hidden="true">
         ${[4,3,2,1,0].map(tick=>`<span>${countFormat.format(tick * step)}</span>`).join('')}
       </div>
       ${dataset.map(({from,to,label,total},index)=>{
-        const interval = from === to ? label : dateFormat.formatRange(reportDayStart(from),reportDayStart(to));
-        return `<div class="team-report-day" title="${interval} · ${total} กิจกรรม">
-        <span class="skeleton-status">${interval} ${total} กิจกรรม</span>
+        const description = `${rangeLabel({from,to})} · ${countFormat.format(total)} กิจกรรม`;
+        const fullLabel = dataset.length <= 7 || index % 7 === 0 || index === dataset.length - 1 || from.endsWith('-01');
+        return `<button type="button" class="team-report-day" data-report-day="${from}" data-report-day-end="${to}"
+          aria-pressed="${Boolean(selected && sameRange(selected,{from,to}))}" aria-controls="${detailId}" aria-label="${description}" title="${description}">
         <span class="team-report-chart-track" aria-hidden="true"><span class="team-report-chart-bar" style="--report-value:${total / peak * 100}%">
           ${dataset.length <= 7 && total ? `<b>${total}</b>` : ''}</span></span>
-        <time datetime="${from}" aria-hidden="true">${dataset.length <= 7 || index % 7 === 0 && index < dataset.length - 3 || index === dataset.length - 1 ? label : ''}</time>
-      </div>`;
+        <time datetime="${from}" aria-hidden="true">${fullLabel ? label : Number(from.slice(-2))}</time>
+      </button>`;
       }).join('')}
-    </div></section>`;
+    </div></div></section>`;
 }
 
-function personChart(people:Map<string,PersonReport>, selected:string) {
+function personChart(people:Map<string,PersonReport>, selected:string, activityRange:string, activityReady:boolean) {
   const peak = Math.max(1,...[...people.values()].map(person=>workCountTotal(person.relatedWork)));
   return `<section class="summary-panel team-report-people" aria-labelledby="report-people-title">
     ${reportHeading('report-people-title','people','งานที่รับผิดชอบและกิจกรรมรายคน',
-      'แถบแสดงสถานะปัจจุบันของงานที่มอบหมายหรือมีกิจกรรมในช่วงที่เลือก เลือกชื่อเพื่อดูรายการ')}
+      `แถบแสดงสถานะปัจจุบันของงานที่มอบหมาย${activityReady ? `หรือมีกิจกรรม${activityRange}` : ''} เลือกชื่อเพื่อดูรายการ`)}
     ${people.size ? `<ul class="team-report-legend" aria-label="สถานะงาน">${categories.map(([key,label])=>
       `<li><span data-report-status="${key}"></span>${label}</li>`).join('')}</ul>
       <ul class="team-report-person-list">${[...people].map(([id,person])=>`<li>
@@ -131,22 +142,70 @@ function personChart(people:Map<string,PersonReport>, selected:string) {
             ...(person.activityTaskCount ? [`มีกิจกรรมใน ${countFormat.format(person.activityTaskCount)} งาน`] : []),
             ...(person.completed ? [`ปิดงาน ${countFormat.format(person.completed)}`] : []),
           ].join(' · ')}</span></span>
-          <span class="team-report-activity-count"><strong>${countFormat.format(person.activity)}</strong> กิจกรรม</span>${reportIcon('next',15)}
+          <span class="team-report-activity-count"><strong>${activityReady ? countFormat.format(person.activity) : '—'}</strong> กิจกรรม</span>${reportIcon('next',15)}
         </button></li>`).join('')}</ul>` : '<p class="summary-empty">ยังไม่มีสมาชิกที่จะแสดง</p>'}
     </section>`;
 }
 
-function renderReport(report:TeamWorkReport, selectedProject:ReportProject | undefined, personId:string, range:ReportDateRange) {
+const activitySkeleton = () => `<ul class="team-report-items team-report-activity-skeleton" aria-hidden="true">
+  ${'<li><span class="skeleton skeleton-medium"></span><span class="skeleton skeleton-short"></span></li>'.repeat(3)}</ul>`;
+const activityLoading = '<span class="skeleton-status" role="status">กำลังโหลดกิจกรรมของวันที่เลือก</span>';
+const activityRetry = '<p role="status">โหลดกิจกรรมของวันที่เลือกไม่ได้</p><button type="button" class="secondary" data-report-day-retry>ลองอีกครั้ง</button>';
+const clearActivityFocus = '<button type="button" class="secondary" data-report-day-clear>ดูทุกวัน</button>';
+
+function recentActivity(report:TeamWorkReport, projectId:string, personId:string, focus?:ActivityFocus) {
+  const source = focus ? focus.report : report;
+  const selectedName = report.people.find(person=>person.id === personId)?.name;
+  const recent:ProjectActivity[] = [];
+  if (source) {
+    const people = new Map(source.people.map(person=>[person.id,person.name]));
+    const {since,before} = reportDateBounds(source.range);
+    for (const project of source.projects) {
+      if (projectId && project.id !== projectId) continue;
+      for (const member of project.members) {
+        const person = people.get(member.id);
+        if (!person || personId && personId !== member.id) continue;
+        for (const event of member.recent) {
+          if (event.at >= since && event.at < before) recent.push({...event,person,project:project.name});
+        }
+      }
+    }
+  }
+  const events = recent.sort((left,right)=>right.at.localeCompare(left.at) || right.id.localeCompare(left.id)).slice(0,reportRecentLimit);
+  const loading = !source && !focus?.failed;
+  return `<section class="summary-panel team-report-activity-detail" id="report-recent" aria-labelledby="report-recent-title">
+    <header><div><h2 id="report-recent-title" tabindex="-1" aria-describedby="report-recent-period">${reportIcon('history',18)}กิจกรรมล่าสุด${selectedName ? `ของ ${esc(selectedName)}` : ''}</h2>
+      <p id="report-recent-period">${focus ? `${rangeLabel(focus.range)} · เวลาไทย · ` : ''}แสดงสูงสุด ${reportRecentLimit} รายการล่าสุด${focus ? '' : 'ในช่วงที่เลือก'}</p></div>
+      ${focus && !selectedName ? clearActivityFocus : ''}</header>
+    ${loading && !selectedName ? activityLoading : ''}
+    <div aria-busy="${loading}">
+      ${loading ? activitySkeleton()
+      : focus?.failed ? selectedName ? '<p class="summary-empty">โหลดกิจกรรมของวันที่เลือกไม่ได้</p>' : `<div class="summary-empty">${activityRetry}</div>`
+      : events.length ? `<ul class="team-report-items">${events.map(event=>`<li><a href="${taskLinkPath(event.taskId)}">
+        <span class="team-report-item-main">${reportIcon('activity')}<span class="team-report-item-copy"><strong>${esc(event.title)}</strong>
+        <small>${esc(event.person)} · ${esc(activityLabels[event.kind])}
+        ${event.status ? `เป็น ${esc(statusLabel[event.status] ?? event.status)}` : ''} · ${esc(event.project)}</small></span></span>
+        <time datetime="${esc(event.at)}">${timeFormat.format(new Date(event.at))}</time>${reportIcon('next',15)}</a></li>`).join('')}</ul>`
+        : `<p class="summary-empty">ไม่มีกิจกรรม${focus ? 'ในวันที่เลือก' : 'ในช่วงที่เลือก'}</p>`}
+    </div></section>`;
+}
+
+function renderReport(report:TeamWorkReport, selectedProject:ReportProject | undefined, personId:string, range:ReportDateRange, focus?:ActivityFocus) {
   if (!report.projects.length) return '<section class="summary-panel"><p class="summary-empty">ยังไม่มีโปรเจกต์ในทีมนี้</p></section>';
   const projectRows = selectedProject ? [selectedProject] : report.projects;
   const responsible = new Set(projectRows.flatMap(project=>project.responsibleIds ?? []));
   const contributors = new Set(projectRows.flatMap(project=>project.contributorIds ?? []));
-  const {since,before} = reportDateBounds(range);
+  const activityRange = focus?.range ?? range;
+  const {since,before} = reportDateBounds(activityRange);
+  const activityPeriod = focus ? `ใน${focus.range.from === focus.range.to ? 'วันที่' : 'ช่วง'} ${rangeLabel(focus.range)}` : 'ในช่วงที่เลือก';
+  const activityReady = !focus || Boolean(focus.report);
+  const activityPending = !activityReady && !focus?.failed;
+  const focusedProjects = focus && new Map(focus.report?.projects.map(project=>[project.id,project]));
   const work = emptyWorkCounts();
   const people = new Map<string,PersonReport>(report.people.map(person=>
     [person.id,{...person,assigned:emptyWorkCounts(),relatedWork:emptyWorkCounts(),activityTaskCount:0,activity:0,completed:0}]));
   const daily = new Map<string,number>();
-  const recent:ProjectActivity[] = [];
+  const activePeople = new Set<string>();
   const selectedTasks:AssignedTask[] = [];
   const selectedActivityTasks:ActiveTask[] = [];
   const selectedCompletions:CompletedTask[] = [];
@@ -155,58 +214,65 @@ function renderReport(report:TeamWorkReport, selectedProject:ReportProject | und
   for (const project of projectRows) {
     addCounts(work,project.work);
     unassigned += project.unassigned;
+    const focusedMembers = focusedProjects && new Map(focusedProjects.get(project.id)?.members.map(member=>[member.id,member]));
     for (const member of project.members) {
       const person = people.get(member.id);
       if (!person) continue;
+      const activity = focusedMembers ? focusedMembers.get(member.id) : member;
       addCounts(person.assigned,member.assigned);
-      addCounts(person.relatedWork,member.relatedWork ?? member.assigned);
-      person.activityTaskCount += member.activityTaskCount ?? 0;
-      const names = {project:project.name,person:person.name};
+      addCounts(person.relatedWork,activity?.relatedWork ?? member.assigned);
+      person.activityTaskCount += activity?.activityTaskCount ?? 0;
       const withinFilter = !personId || member.id === personId;
       for (const [day,total] of Object.entries(member.daily)) {
         if (day < range.from || day > range.to) continue;
+        activePeople.add(member.id);
+        if (withinFilter) daily.set(day,(daily.get(day) ?? 0) + total);
+      }
+      for (const [day,total] of Object.entries(activity?.daily ?? {})) {
+        if (day < activityRange.from || day > activityRange.to) continue;
         person.activity += total;
-        if (withinFilter) {
-          daily.set(day,(daily.get(day) ?? 0) + total);
-          activityCount += total;
-        }
+        if (withinFilter) activityCount += total;
       }
-      for (const [day,total] of Object.entries(member.completionDays ?? {})) {
-        if (day >= range.from && day <= range.to) person.completed += total;
+      for (const [day,total] of Object.entries(activity?.completionDays ?? {})) {
+        if (day >= activityRange.from && day <= activityRange.to) person.completed += total;
       }
-      if (withinFilter) recent.push(...member.recent.filter(event=>event.at >= since && event.at < before).map(event=>({...event,...names})));
       if (personId === member.id) {
         selectedTasks.push(...member.tasks.map(task=>({...task,project:project.name})));
-        selectedActivityTasks.push(...(member.activityTasks ?? []).map(task=>({...task,project:project.name})));
-        selectedCompletions.push(...(member.completions ?? []).filter(task=>task.at >= since && task.at < before)
+        selectedActivityTasks.push(...(activity?.activityTasks ?? []).map(task=>({...task,project:project.name})));
+        selectedCompletions.push(...(activity?.completions ?? []).filter(task=>task.at >= since && task.at < before)
           .map(task=>({...task,project:project.name})));
       }
     }
   }
   for (const [id,person] of people) {
     person.tag = participationTag(responsible.has(id) || Boolean(workCountTotal(person.assigned)),person.member,contributors.has(id));
-    if (!selectedProject && !person.tag && personId !== id && !person.activity) people.delete(id);
+    if (!selectedProject && !person.tag && personId !== id && !activePeople.has(id)) people.delete(id);
   }
   const selected = people.get(personId);
   const counts = selected?.assigned ?? work;
-  const events = recent.sort((left,right)=>right.at.localeCompare(left.at) || right.id.localeCompare(left.id)).slice(0,reportRecentLimit);
   const completed = selectedCompletions.sort((left,right)=>right.at.localeCompare(left.at) || left.taskId.localeCompare(right.taskId))
     .slice(0,reportAssignmentLimit);
   const activityTasks = selectedActivityTasks.sort((left,right)=>right.at.localeCompare(left.at) || left.id.localeCompare(right.id))
     .slice(0,reportAssignmentLimit);
-  return `${personChart(people,personId)}
+  const showActivityTasks = selected && (focus || activityTasks.length);
+  return `${personChart(people,personId,activityPeriod,activityReady)}
     ${statsMarkup([[personId ? 'งานที่มอบหมาย' : 'งานทั้งหมด',workCountTotal(counts)],
     [personId ? 'งานมอบหมายที่เสร็จสิ้น' : 'เสร็จสิ้น',counts.done],
     [personId ? 'งานมอบหมายที่ยังเปิด' : 'ยังไม่มอบหมาย',personId ? counts.waiting + counts.active : unassigned],
-    ['กิจกรรมในช่วงที่เลือก',activityCount]])}
-    ${activityChart(daily,range)}
-    ${selected && activityTasks.length ? `<section class="summary-panel" aria-labelledby="report-activity-tasks-title">
-      ${reportHeading('report-activity-tasks-title','activity',`งานที่ ${esc(selected.name)} มีกิจกรรมในช่วงที่เลือก`,
-        `มีกิจกรรมใน ${countFormat.format(selected.activityTaskCount)} งาน · แสดงสูงสุด ${reportAssignmentLimit} งานล่าสุด`)}
-      <ul class="team-report-items">${activityTasks.map(task=>`<li><a href="${taskLinkPath(task.id)}">
+    [`กิจกรรม${activityPeriod}`,activityReady ? activityCount : activityPending ? 'loading' : null]])}
+    ${activityChart(daily,range,showActivityTasks ? 'report-activity-tasks' : 'report-recent',focus?.range)}
+    ${selected && showActivityTasks ? `<section class="summary-panel team-report-activity-detail" id="report-activity-tasks" aria-labelledby="report-activity-tasks-title">
+      <header><div><h2 id="report-activity-tasks-title" tabindex="-1" aria-describedby="report-activity-tasks-period">${reportIcon('activity',18)}งานที่ ${esc(selected.name)} มีกิจกรรม${activityPeriod}</h2>
+        <p id="report-activity-tasks-period">${focus ? 'เวลาไทย · ' : ''}${activityReady ? `มีกิจกรรมใน ${countFormat.format(selected.activityTaskCount)} งาน · ` : ''}แสดงสูงสุด ${reportAssignmentLimit} งานล่าสุด</p></div>
+        ${focus ? clearActivityFocus : ''}</header>
+      ${activityPending ? activityLoading : ''}
+      <div aria-busy="${activityPending}">
+      ${activityPending ? activitySkeleton() : focus?.failed ? `<div class="summary-empty">${activityRetry}</div>`
+      : activityTasks.length ? `<ul class="team-report-items">${activityTasks.map(task=>`<li><a href="${taskLinkPath(task.id)}">
         <span class="team-report-item-main">${reportIcon('task')}<span class="team-report-item-copy">
           <strong>${esc(task.title)}</strong><small>${esc(task.project)} · ${esc(statusLabel[task.status] ?? task.status)}</small></span></span>
-        <time datetime="${esc(task.at)}">${timeFormat.format(new Date(task.at))}</time>${reportIcon('next',15)}</a></li>`).join('')}</ul>
+        <time datetime="${esc(task.at)}">${timeFormat.format(new Date(task.at))}</time>${reportIcon('next',15)}</a></li>`).join('')}</ul>`
+      : `<p class="summary-empty">ไม่มีงานที่มีกิจกรรม${activityPeriod}</p>`}</div>
     </section>` : ''}
     ${selected ? `<section class="summary-panel" aria-labelledby="report-assignment-title">
       ${reportHeading('report-assignment-title','assignments',`งานที่ ${esc(selected.name)} รับผิดชอบ`,
@@ -217,22 +283,14 @@ function renderReport(report:TeamWorkReport, selectedProject:ReportProject | und
           <span>${esc(statusLabel[task.status] ?? task.status)}</span>${reportIcon('next',15)}</a></li>`).join('')}</ul>`
         : '<p class="summary-empty">ยังไม่มีงานที่มอบหมายให้คนนี้</p>'}</section>` : ''}
     ${selected && completed.length ? `<section class="summary-panel" aria-labelledby="report-completions-title">
-      ${reportHeading('report-completions-title','done',`งานที่ ${esc(selected.name)} ปิดในช่วงที่เลือก`,
+      ${reportHeading('report-completions-title','done',`งานที่ ${esc(selected.name)} ปิด${activityPeriod}`,
         `ปิดงาน ${countFormat.format(selected.completed)} งาน · แสดงสูงสุด ${reportAssignmentLimit} งานล่าสุด`)}
       <ul class="team-report-items">${completed.map(task=>`<li><a href="${taskLinkPath(task.taskId)}">
         <span class="team-report-item-main">${reportIcon('done')}<span class="team-report-item-copy">
           <strong>${esc(task.title)}</strong><small>${esc(task.project)}</small></span></span>
         <time datetime="${esc(task.at)}">${timeFormat.format(new Date(task.at))}</time>${reportIcon('next',15)}</a></li>`).join('')}</ul>
     </section>` : ''}
-    <section class="summary-panel" aria-labelledby="report-recent-title">
-      ${reportHeading('report-recent-title','history',`กิจกรรมล่าสุด${selected ? `ของ ${esc(selected.name)}` : ''}`,
-        `แสดง ${reportRecentLimit} รายการล่าสุดในช่วงที่เลือก`)}
-      ${events.length ? `<ul class="team-report-items">${events.map(event=>`<li><a href="${taskLinkPath(event.taskId)}">
-        <span class="team-report-item-main">${reportIcon('activity')}<span class="team-report-item-copy"><strong>${esc(event.title)}</strong>
-        <small>${esc(event.person)} · ${esc(activityLabels[event.kind])}
-        ${event.status ? `เป็น ${esc(statusLabel[event.status] ?? event.status)}` : ''} · ${esc(event.project)}</small></span></span>
-        <time datetime="${esc(event.at)}">${timeFormat.format(new Date(event.at))}</time>${reportIcon('next',15)}</a></li>`).join('')}</ul>`
-        : '<p class="summary-empty">ไม่มีกิจกรรมในช่วงที่เลือก</p>'}</section>
+    ${recentActivity(report,selectedProject?.id ?? '',personId,focus)}
     <p class="team-report-note">ยอดมอบหมายอ้างอิงการมอบหมายปัจจุบัน ยอดปิดงานอ้างอิงผู้เปลี่ยนสถานะเป็นเสร็จสิ้นจากประวัติของงานที่ยังเสร็จสิ้นอยู่
       กิจกรรมอ้างอิงประวัติและความคิดเห็นในงานที่ยังอยู่ในโปรเจกต์
       ยอดงานมอบหมายนับงานและงานย่อย ส่วนงานที่มีกิจกรรมและยอดปิดงานรวมการ์ดด้วย รายการในถังขยะอยู่นอกขอบเขตรายงาน</p>`;
@@ -274,6 +332,7 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
   const lifetime = new AbortController();
   const listeners = {signal:lifetime.signal};
   let report:TeamWorkReport | undefined;
+  let activityFocus:ActivityFocus | undefined;
   let tag:string | null = null;
   let preset = reportDays;
   let requestedRange:ReportDateRange | undefined;
@@ -288,21 +347,75 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
     toInput.value = to;
   }
 
-  function draw(updateMembers = false) {
+  function draw(updateMembers = false, resetChartScroll = false) {
     if (!report) return;
     const focused = document.activeElement instanceof HTMLElement && body.contains(document.activeElement) ? document.activeElement : null;
     const person = focused?.dataset.reportPerson;
+    const day = focused?.dataset.reportDay;
     const href = focused?.closest('a')?.getAttribute('href');
+    const detailId = focused?.closest<HTMLElement>('.team-report-activity-detail')?.id;
+    const chartScroll = body.querySelector('.team-report-chart-scroll')?.scrollLeft;
     const range = report.range;
     const project = report.projects.find(item=>item.id === selectProject.value);
     const participants = project && new Set(project.participantIds);
     const people = participants ? report.people.filter(person=>participants.has(person.id)) : report.people;
     if (updateMembers) replaceOptions(selectMember,'ทุกคน',people);
-    body.innerHTML = renderReport({...report,people},project,selectMember.value,range);
-    if (person || href) {
+    body.innerHTML = renderReport({...report,people},project,selectMember.value,range,activityFocus);
+    const chart = body.querySelector('.team-report-chart-scroll');
+    if (chart) chart.scrollLeft = resetChartScroll ? chart.scrollWidth : chartScroll ?? chart.scrollWidth;
+    const detail = detailId && body.querySelector<HTMLElement>(`#${detailId}`);
+    if (detail) {
+      const selector = focused?.hasAttribute('data-report-day-clear') ? '[data-report-day-clear]' : 'h2';
+      const link = href && [...detail.querySelectorAll('a')].find(item=>item.getAttribute('href') === href);
+      (link || detail.querySelector<HTMLElement>(selector))?.focus({preventScroll:true});
+    } else if (person || href || day) {
       [...body.querySelectorAll<HTMLElement>('button,a')].find(item=>
-        person ? item.dataset.reportPerson === person : item.getAttribute('href') === href)?.focus({preventScroll:true});
+        person ? item.dataset.reportPerson === person : day ? item.dataset.reportDay === day : item.getAttribute('href') === href)?.focus({preventScroll:true});
     }
+  }
+  function discardActivityFocus() {
+    activityFocus?.controller.abort();
+    activityFocus = undefined;
+  }
+
+  const reportPath = `/api/workspaces/${encodeURIComponent(workspaceId)}/work-report`;
+  function requestReport(query:string, signal:AbortSignal, etag?:string | null) {
+    return fetch(reportPath+query,{
+      cache:'no-store',signal,headers:{[expectedAccountHeader]:accountId,...(etag && {'If-None-Match':etag})},
+    });
+  }
+
+  function revealActivity() {
+    const detail = body.querySelector('#report-activity-tasks') ?? body.querySelector('#report-recent');
+    detail?.querySelector<HTMLElement>('h2')?.focus({preventScroll:true});
+    detail?.scrollIntoView({block:'start'});
+  }
+
+  async function selectActivity(range:ReportDateRange, reveal = true, updateMembers = false) {
+    if (!report) return;
+    discardActivityFocus();
+    const focus:ActivityFocus = {range,controller:new AbortController(),report:sameRange(range,report.range) ? report : undefined};
+    activityFocus = focus;
+    draw(updateMembers);
+    if (reveal) revealActivity();
+    if (focus.report) return;
+    const signal = AbortSignal.any([lifetime.signal,focus.controller.signal]);
+    try {
+      const response = await requestReport(`?${new URLSearchParams(range)}`,signal);
+      const data = await apiJson<TeamWorkReport>(response);
+      if (signal.aborted) return;
+      if (data.accountId !== accountId) { await recover(); return; }
+      if (data.workspaceId !== workspaceId || !sameRange(data.range,range)) throw new Error('โหลดกิจกรรมของวันที่เลือกไม่ได้');
+      focus.report = data;
+    } catch (failure) {
+      if (signal.aborted) return;
+      if (failure instanceof ApiError) {
+        if (failure.status === 401 || failure.code === expectedAccountConflictCode) { await recover(); return; }
+        if (failure.status === 403 || failure.status === 404) void refresh(true);
+      }
+      focus.failed = true;
+    }
+    if (!signal.aborted) draw();
   }
   function replaceOptions(select:HTMLSelectElement, all:string, choices:{id:string;name:string}[]) {
     const selected = select.value;
@@ -334,9 +447,7 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
     } else if (force) status.textContent = query === loadedQuery ? 'กำลังตรวจข้อมูลล่าสุด' : 'กำลังโหลดช่วงกิจกรรม';
     if (force) error.hidden = true;
     try {
-      const response = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/work-report${query}`,{
-        cache:'no-store',signal,headers:{[expectedAccountHeader]:accountId,...(query === loadedQuery && tag && {'If-None-Match':tag})},
-      });
+      const response = await requestReport(query,signal,query === loadedQuery ? tag : null);
       if (signal.aborted) return;
       if (response.status !== 304) {
         const data = await apiJson<TeamWorkReport>(response);
@@ -344,6 +455,9 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
         if (data.accountId !== accountId) { await recover(); return; }
         if (data.workspaceId !== workspaceId) throw new Error('เปิดรายงานของทีมนี้ไม่ได้');
         const firstRead = !report;
+        const samePeriod = report && sameRange(report.range,data.range);
+        const focusedRange = samePeriod && !activityFocus?.failed ? activityFocus?.range : undefined;
+        if (!samePeriod || !data.projects.length) discardActivityFocus();
         report = data;
         loadedQuery = query;
         tag = response.headers.get('etag');
@@ -354,7 +468,8 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
           fromInput.value = report.range.from;
           toInput.value = report.range.to;
         }
-        draw(true);
+        if (focusedRange && report.projects.length) void selectActivity(focusedRange,false,true);
+        else draw(true,!samePeriod);
         if (firstRead) status.textContent = 'โหลดรายงานแล้ว';
       }
       error.hidden = true;
@@ -367,6 +482,7 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
         return;
       }
       if (failure instanceof ApiError && (failure.status === 403 || failure.status === 404)) {
+        discardActivityFocus();
         report = undefined;
         tag = null;
         updated.textContent = '';
@@ -417,10 +533,22 @@ export function createTeamWorkReportPage(accountId:string, workspaceId:string, w
   },listeners);
   refreshButton.addEventListener('click',()=>void refresh(true),listeners);
   body.addEventListener('click',event=>{
-    const button = (event.target as Element).closest<HTMLButtonElement>('[data-report-person]');
+    const button = (event.target as Element).closest<HTMLButtonElement>('button');
     if (!button) return;
-    selectMember.value = selectMember.value === button.dataset.reportPerson ? '' : button.dataset.reportPerson!;
-    selectMember.dispatchEvent(new Event('change',{bubbles:true}));
+    const day = button.dataset.reportDay;
+    if (button.hasAttribute('data-report-day-clear') || day && day === activityFocus?.range.from) {
+      const previousDay = activityFocus?.range.from;
+      discardActivityFocus();
+      draw();
+      body.querySelector<HTMLElement>(`[data-report-day="${previousDay}"]`)?.focus();
+    } else if (day && button.dataset.reportDayEnd) {
+      void selectActivity({from:day,to:button.dataset.reportDayEnd});
+    } else if (button.hasAttribute('data-report-day-retry') && activityFocus) {
+      void selectActivity(activityFocus.range);
+    } else if (button.dataset.reportPerson) {
+      selectMember.value = selectMember.value === button.dataset.reportPerson ? '' : button.dataset.reportPerson;
+      selectMember.dispatchEvent(new Event('change',{bubbles:true}));
+    }
   },listeners);
   return {element,workspaceId,accountId,refresh,invalidate,dispose:()=>lifetime.abort(),
     updateName:(name:string)=>{ element.querySelector<HTMLElement>('[data-report-workspace]')!.textContent = name; }};

@@ -27,7 +27,7 @@ docker network create $network
 docker run --rm --network none --mount "type=bind,source=$certDir,target=/qa" --entrypoint openssl $officeImage req -x509 -newkey rsa:2048 -nodes -keyout /qa/smtp.key -out /qa/smtp.crt -days 1 -subj /CN=qa-smtp -addext subjectAltName=DNS:qa-smtp
 docker run -d --name meteam-gate-mail --network $network --network-alias qa-smtp -p '127.0.0.1:20425:8025' --no-healthcheck --mount "type=bind,source=$certDir,target=/qa,readonly" --mount "type=bind,source=$mailFixture,target=/app/qa-mailbox.mjs,readonly" --entrypoint node $mainImage /app/qa-mailbox.mjs
 $database = 'mongodb://mongo:27017/meteam_release_fixture?replicaSet=rs0&serverSelectionTimeoutMS=5500'
-docker run -d --name meteam-gate-office --network $network -p '127.0.0.1:20404:3004' -e "DATABASE_URL=$database" $officeImage
+docker run -d --name meteam-gate-office --network $network -p '127.0.0.1:20404:3004' -e "DATABASE_URL=$database" -e 'ME_TEAM_APP_BASE_URL=http://127.0.0.1:20420' $officeImage
 ```
 
 พอ Office เปิดพอร์ต ให้ตรวจช่วงที่ฐานยังไม่พร้อมด้วย `Invoke-WebRequest http://127.0.0.1:20404/api/health/ready -SkipHttpErrorCheck` แล้วดูสถานะ `503` จากนั้นเริ่ม MongoDB และรอให้ ping ได้ก่อนเรียก `rs.initiate`
@@ -68,11 +68,15 @@ Browser smoke ยืนยันอีเมลสามบัญชีผ่า
 
 ช่วงทดสอบลำดับงานเปิดฟอร์มค้างไว้แล้วเปลี่ยนรูปแบบโปรเจกต์ เพิ่มเงื่อนไขจากอีกหน้าต่าง และลบงานที่กำลังเลือก ตรวจว่าดูข้อมูลล่าสุดได้ในฟอร์มเดิม คงร่างส่วนที่ยังใช้ได้ และเริ่มบันทึกเมื่อผู้ใช้กดบันทึก หลังย้ายงานที่ชุดตรวจสร้างไปอีกโปรเจกต์ ตรวจว่าเจ้าของทีมยังเห็นประวัติต้นทาง สมาชิกเห็นเฉพาะเหตุการณ์และตัวกรองตามสิทธิ์ และเปิดลิงก์ตัวกรองเดิมหลังถอนสิทธิ์แล้วไม่พบรายการ
 
+ช่วงตรวจการลบใช้ทีมและโปรเจกต์ที่ชุดตรวจสร้างขึ้นพร้อมบัญชีสองบัญชี ตรวจคำยืนยันลบโปรเจกต์เมื่องานเพิ่มและเมื่อสลับงานโดยจำนวนเท่าเดิม ทบทวนแล้วลบและตรวจว่างานไปอยู่ในรายการรวม ตรวจการกู้การ์ดพร้อมงานย่อยหลังย้ายเข้าถังขยะจากบอร์ดและหน้ารายละเอียด ตรวจการลบคอลัมน์หลังเพิ่มการ์ดหรือเปลี่ยนชื่อปลายทาง และตรวจว่าร่างชื่อคอลัมน์ยังอยู่เมื่อเปลี่ยนชื่อพร้อมกันจากสองบัญชี
+
 ช่วงข้อเสนอแนะตรวจว่าร่างกลับมาหลังรีโหลด ตัดคำขอก่อนส่งถึงเซิร์ฟเวอร์และตัดคำตอบหลังบันทึก การเปิดฟอร์มตรวจผลอย่างเดียว และการส่งซ้ำด้วยข้อมูลเดิมใช้รหัสเดิม Office ค้นด้วยเลขอ้างอิงที่กู้ได้แล้วพบรายการเดียว กรอกรหัสไม่ครบจะไม่พบผล สมาชิกทั่วไปเรียก API ค้นหาไม่ได้ กล่องข้อเสนอแนะแสดงสถานะโหลด ว่าง ผิดพลาด และคงข้อมูลระหว่างรีเฟรช ส่วน readiness หยุด MongoDB ทดสอบและตรวจ HTTP กับสถานะ Docker ก่อนและหลังกลับมา โดยเทียบเวลาเริ่มและจำนวนการรีสตาร์ตของเว็บทั้งสอง
 
 บันทึก image ID ของอิมเมจที่ตรวจและผลทดสอบคู่กับ revision ต้นทาง เมื่อปล่อยผ่าน ME Resource ให้เก็บ revision ที่รับ traffic รุ่น rollback และผลของ public health gate จาก Live log พร้อมตรวจ URL `/api/health/ready` จากปลายทางอีกครั้ง
 
 ## รันกับ staging
+
+กำหนด `ME_TEAM_APP_BASE_URL` ของ Office ให้ตรงกับ URL ของ MeTeam staging เพื่อให้คิวคัดแยกเปิดการ์ดในฐานเดียวกัน
 
 สร้าง MeTeam และ Office ที่ใช้ MongoDB ชุดเดียวกันสำหรับรอบทดสอบ โดยแยกข้อมูลและบัญชีผู้ดูแลจาก production ใช้ฐานที่กล่องข้อเสนอแนะยังว่าง เพราะ smoke สร้างบัญชี ทีม งาน คำเชิญ และข้อเสนอแนะทดสอบ เปิด `/api/health/ready` ให้เข้าถึงได้ทั้งสองเว็บและบันทึก revision ที่ใช้งานอยู่ก่อนเริ่ม
 

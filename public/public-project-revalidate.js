@@ -50,11 +50,8 @@ if (workSearch) {
   filterWork();
 }
 
-const donation = document.querySelector('details#donate');
+const donation = document.querySelector('#donate');
 if (donation) {
-  const showDonation = () => { if (location.hash === '#donate') donation.open = true; };
-  showDonation();
-  window.addEventListener('hashchange', showDonation);
   const copy = donation.querySelector('[data-copy-donate]');
   if (navigator.clipboard && copy) {
     copy.hidden = false;

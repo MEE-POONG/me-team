@@ -979,6 +979,25 @@
 }
 
 /* FAQ Accordion */
+.quotaGuide {
+  composes: anchor from '../site-header.module.css';
+  max-width: 860px;
+  margin-bottom: 14px;
+}
+
+.quotaGuide ul {
+  margin-block: 8px;
+  padding-inline-start: 20px;
+  color: var(--muted);
+  font-size: 13.8px;
+  line-height: 1.6;
+}
+
+.quotaGuide li + li,
+.quotaGuide p + p {
+  margin-top: 6px;
+}
+
 .faqList {
   display: flex;
   flex-direction: column;

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { extname } from 'node:path';
-import type { WorkImageAdvance, WorkImageReview } from '../shared/work-access.ts';
+import type { WorkImageAdvance, WorkImagePhase, WorkImageReview } from '../shared/work-access.ts';
 import type { ImageService } from './comment-files.ts';
 import { cleanupQueuedImages, queueCleanup } from './entity-images.ts';
 import { extensions, ImageStorageError, type UploadedImage } from './image-resource.ts';
@@ -120,12 +120,12 @@ async function retireImage(store:Store,job:Retirement,service:ImageService,autho
   await jobs.deleteOne({_id:job._id});
 }
 
-function nextImageStep({images,retirements}: Awaited<ReturnType<typeof inventory>>, after: string) {
+function nextImageStep({images,retirements}: Awaited<ReturnType<typeof inventory>>, after: string, phase?: WorkImagePhase) {
   // Copies are ordered before retirements, including jobs created during this pass.
   const sourceKey = (source: Source) => `${source.kind === 'cover' ? '0' : '1'}:${source.id}`;
-  const source = images.find(image=>sourceKey(image) > after);
+  const source = phase !== 'retire' && images.find(image=>sourceKey(image) > after);
   if (source) return {key:sourceKey(source), source, retirement:undefined};
-  const retirement = retirements.find(job=>`2:${job._id}` > after);
+  const retirement = phase !== 'copy' && retirements.find(job=>`2:${job._id}` > after);
   if (retirement) return {key:`2:${retirement._id}`, source:undefined, retirement};
 }
 
@@ -137,17 +137,20 @@ function imageStepFailure(error: unknown, step: NonNullable<ReturnType<typeof ne
   return {label:filename ? `${label} · ${filename}` : label, message:error.message};
 }
 
-export async function advanceWorkImages(store:Store,service:ImageService,authorize:Authorize,revision:unknown,after?:unknown):Promise<WorkImageAdvance> {
+export async function advanceWorkImages(store:Store,service:ImageService,authorize:Authorize,revision:unknown,after?:unknown,phase?:unknown):Promise<WorkImageAdvance> {
   if (after !== undefined && (typeof after !== 'string' || (after !== '' && !/^[012]:[\w-]{1,160}$/.test(after)))) {
     throw new ApiError(400,'ตำแหน่งที่ย้ายรูปไม่ถูกต้อง กรุณาเริ่มใหม่');
   }
+  const imagePhase = phase === 'copy' || phase === 'retire' ? phase : undefined;
+  if (phase !== undefined && !imagePhase) throw new ApiError(400,'ขั้นตอนจัดการรูปไม่ถูกต้อง');
   const readInventory = () => readSnapshot(store,async tx=>{
     const root = await authorize(tx);
     return {root,...await scopedInventory(tx,root)};
   });
   const snapshot = await readInventory();
   if (snapshot.review.imageReview !== revision) throw new ApiError(409,'รายการรูปเดิมเปลี่ยนแล้ว กรุณาโหลดข้อมูลล่าสุด');
-  const step = nextImageStep(snapshot, typeof after === 'string' ? after : '');
+  if (imagePhase === 'retire' && snapshot.images.length) throw new ApiError(409,'ยังตรวจสำเนารูปส่วนตัวไม่ครบ กรุณาย้ายรูปที่เหลือก่อนปิดลิงก์เดิม');
+  const step = nextImageStep(snapshot, typeof after === 'string' ? after : '', imagePhase);
   if (!step) return typeof after === 'string' ? {...snapshot.review,after,hasMore:false} : snapshot.review;
   let failure: WorkImageAdvance['failure'];
   try {
@@ -158,5 +161,5 @@ export async function advanceWorkImages(store:Store,service:ImageService,authori
     failure = imageStepFailure(error,step);
   }
   const latest = await readInventory();
-  return after === undefined ? latest.review : {...latest.review,after:step.key,hasMore:Boolean(nextImageStep(latest,step.key)),...(failure && {failure})};
+  return after === undefined ? latest.review : {...latest.review,after:step.key,hasMore:Boolean(nextImageStep(latest,step.key,imagePhase)),...(failure && {failure})};
 }

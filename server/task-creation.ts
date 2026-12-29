@@ -49,27 +49,31 @@ export async function readQuickTaskCreationReceipt(store:Store,actorId:string,re
   return {accountId:actorId,saved:Boolean(receipt)};
 }
 
-export async function submitTaskCreation(
-  store:Store, actorId:string, {fields,advisorProjectId,receipt,quick}:Awaited<ReturnType<typeof taskCreationInput>>,
+export async function findSubmittedTaskCreation(
+  store:Store, actorId:string, {receipt,quick}:Awaited<ReturnType<typeof taskCreationInput>>,
 ) {
-  if (receipt) {
-    const id = receiptId(actorId,receipt.creationRequestId);
-    const proof = await rows(store,'task_creation_receipts').findOne({_id:id},{session:store.session,projection:{taskId:1,hash:1}});
-    if (proof) {
-      if (!quick || proof.hash !== receipt.creationRequestHash) throw quick ? changedQuickRequest() : changedRequest();
-      return {id:proof.taskId,created:false};
-    }
-    const saved = await rows(store,'tasks').findOne<{_id:string; creationRequestHash:string}>(
-      {creatorId:actorId,creationRequestId:receipt.creationRequestId},
-      {session:store.session,projection:{creationRequestHash:1}},
-    );
-    if (saved) {
-      if (quick && saved.creationRequestHash !== receipt.creationRequestHash) throw changedQuickRequest();
-      await getTask(store,actorId,saved._id);
-      if (saved.creationRequestHash !== receipt.creationRequestHash) throw changedRequest();
-      return {id:saved._id,created:false};
-    }
+  if (!receipt) return;
+  const id = receiptId(actorId,receipt.creationRequestId);
+  const proof = await rows(store,'task_creation_receipts').findOne({_id:id},{session:store.session,projection:{taskId:1,hash:1}});
+  if (proof) {
+    if (!quick || proof.hash !== receipt.creationRequestHash) throw quick ? changedQuickRequest() : changedRequest();
+    return proof.taskId as string;
   }
+  const saved = await rows(store,'tasks').findOne<{_id:string; creationRequestHash:string}>(
+    {creatorId:actorId,creationRequestId:receipt.creationRequestId},
+    {session:store.session,projection:{creationRequestHash:1}},
+  );
+  if (!saved) return;
+  if (quick && saved.creationRequestHash !== receipt.creationRequestHash) throw changedQuickRequest();
+  await getTask(store,actorId,saved._id);
+  if (saved.creationRequestHash !== receipt.creationRequestHash) throw changedRequest();
+  return saved._id;
+}
+
+export async function submitTaskCreation(store:Store, actorId:string, creation:Awaited<ReturnType<typeof taskCreationInput>>) {
+  const {fields,advisorProjectId,receipt,quick} = creation;
+  const submitted = await findSubmittedTaskCreation(store,actorId,creation);
+  if (submitted) return {id:submitted,created:false};
   if (quick && quick.at+creationReceiptLifetime <= Date.now()) {
     throw new ApiError(409,'คำขอสร้างงานด่วนหมดอายุแล้ว กรุณาตรวจสอบงานก่อนสร้างใหม่','task_quick_create_expired');
   }

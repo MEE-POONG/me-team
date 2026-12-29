@@ -76,7 +76,8 @@ try {
     Invoke-Docker @mailArgs | Out-Null
     $officeArgs = @(
         'run','-d','--pull','never','--label',$label,'--name','meteam-gate-office',
-        '--network',$networkId,'-p','127.0.0.1:20404:3004','-e',"DATABASE_URL=$database",$officeId
+        '--network',$networkId,'-p','127.0.0.1:20404:3004','-e',"DATABASE_URL=$database",
+        '-e','ME_TEAM_APP_BASE_URL=http://127.0.0.1:20420',$officeId
     )
     Invoke-Docker @officeArgs | Out-Null
     Wait-For 'Office HTTP 503 before MongoDB starts' { Test-Http 'http://127.0.0.1:20404/api/health/ready' 503 }

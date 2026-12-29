@@ -50,7 +50,7 @@ export function openProjectAccessSettings(project:Project,context:Context) {
         <summary>${accessHeading('หน้าเผยแพร่ข้อมูลโปรเจกต์','ทุกคนที่มีลิงก์เปิดดูได้หลังอนุมัติ','link')}
           <span class="project-access-badge" data-publication-summary-status>${publicStatus}</span>${chevron}</summary>
         <div class="project-access-content"></div></details>` : ''}
-      ${context.canManageDonate ? `<section class="project-access-item" data-access-donate>
+      ${context.canManageDonate ? `<section class="project-access-item" data-access-donate hidden>
         <div class="project-access-recipient">${accessHeading('Donate','เปิดได้หลังเผยแพร่สาธารณะ','heart')}
           <button type="button" class="secondary" data-open-donate aria-expanded="false" aria-controls="project-donate-content" disabled>เปิด Donate</button></div>
         <div id="project-donate-content" class="project-access-content" data-donate-content hidden>

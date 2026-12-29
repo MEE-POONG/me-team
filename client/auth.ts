@@ -47,6 +47,7 @@ const loginLayout = (intro: string, body: string) => `<main class="login-page">
   <div class="login-visual" aria-hidden="true"><img alt="" loading="lazy"></div>
   <div class="brand login-brand"><img src="/api/branding/logo" width="42" height="42" alt=""><span>MeTeam</span></div>
   <section class="login-form-panel" aria-labelledby="login-title"><div class="login-form-inner">
+    <a class="secondary login-home-link" href="/">${icon('arrow-left',16)}กลับหน้าแรก</a>
     <h1 id="login-title">เข้าสู่ระบบ</h1><p class="login-intro">${intro}</p>${body}
   </div></section>
 </main>`;

@@ -1,14 +1,13 @@
-import { ApiError } from './tasks.ts';
+import { ApiError } from './task-validation.ts';
 import { configuration, deliveryUrl, MAX_IMAGE_BYTES, extensions, providerId, request, unavailable, uploadImage as uploadResourceImage, type UploadedImage } from './image-resource.ts';
 export { MAX_IMAGE_BYTES, deleteImage, type UploadedImage } from './image-resource.ts';
 
-export type ImageModel = 'TaskComment' | 'User' | 'Workspace' | 'Project' | 'Task' | 'UserTheme';
+export type ImageModel = 'TaskComment' | 'User' | 'Workspace' | 'Project' | 'Task' | 'UserTheme' | 'TaskAttachment' | 'TaskCommentAttachment';
 export async function uploadImage(file: File, recordId: string, model: ImageModel = 'TaskComment', fieldName = 'image', visibility: 'PUBLIC' | 'PRIVATE' = 'PUBLIC'): Promise<UploadedImage> {
   return uploadResourceImage(file,recordId,model,fieldName,visibility);
 }
 
-// Older private records have no CDN URL and still use the authenticated content endpoint.
-function imageMime(bytes: Buffer): string | undefined {
+export function imageMime(bytes: Buffer): string | undefined {
   if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png';
   if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return 'image/jpeg';
   if (['GIF87a', 'GIF89a'].includes(bytes.toString('ascii', 0, 6))) return 'image/gif';

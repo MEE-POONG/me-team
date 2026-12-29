@@ -39,6 +39,15 @@ test('MeCoin reads explicit Production checkout modes', t => {
   assert.throws(meCoinConfig, /การตั้งค่า MeCoin ไม่พร้อมใช้งาน/);
 });
 
+function nextBangkokMonth(iso: string) {
+  const offset = 7 * 60 * 60 * 1000;
+  const local = new Date(Date.parse(iso) + offset);
+  const targetMonth = local.getUTCMonth() + 1;
+  const lastDay = new Date(Date.UTC(local.getUTCFullYear(), targetMonth + 1, 0)).getUTCDate();
+  local.setUTCMonth(targetMonth, Math.min(local.getUTCDate(), lastDay));
+  return new Date(local.getTime() - offset).toISOString();
+}
+
 test('MeCoin checks service identity, enforces Live rollout and team permissions, and grants only verified terms', async t => {
   const store = await testStore(t);
   const clientId = 'partner_test';
@@ -176,6 +185,7 @@ test('MeCoin checks service identity, enforces Live rollout and team permissions
   assert.equal(submitted.length, 1);
   assert.equal(submitted[0].amountSatang, 5900);
   assert.equal(Object.hasOwn(submitted[0], 'productDescription'), false);
+  assert.equal(submitted[0].description, 'MeTeam รายบุคคล · 1 เดือน');
   assert.match(String(submitted[0].checkoutExpiresAt), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
   assert.equal(submitted[0].successUrl, config.origin + '/workspace?billing=success&session_id={CHECKOUT_SESSION_ID}');
   assert.equal((await billing(first.checkoutSessionId!)).checkoutProvider, 'mecoin');
@@ -193,19 +203,18 @@ test('MeCoin checks service identity, enforces Live rollout and team permissions
   const initial = await billing(first.checkoutSessionId!);
   assert.equal(initial.checkoutConfirmed, true);
   assert.equal(initial.plan, 'individual');
+  assert.equal(initial.paidUntil, nextBangkokMonth((await billingOrder(first))?.confirmedAt));
   assert.equal((await billing(first.checkoutSessionId!, other.Cookie)).checkoutConfirmed, false);
 
   await post('billing/checkout', 200, { plan: 'individual' });
   const renewal = [...payments.values()][1];
-  assert.equal(submitted.at(-1)?.description, 'MeTeam รายบุคคล · 1 ปี');
-  assert.match(String(submitted.at(-1)?.productDescription), /สร้างได้ 10 โปรเจกต์.*ไม่ต่ออายุอัตโนมัติ/);
+  assert.equal(submitted.at(-1)?.description, 'MeTeam รายบุคคล · 1 เดือน');
+  assert.match(String(submitted.at(-1)?.productDescription), /สร้างได้ 10 โปรเจกต์.*ใช้ได้ 1 เดือน ไม่ต่ออายุอัตโนมัติ/);
   assert.equal((await billingOrder(renewal))?.productDescription, submitted.at(-1)?.productDescription);
   renewal.status = 'SUCCEEDED';
   await event(renewal, 'payment.succeeded', 'renewal_paid');
   const renewed = await billing(renewal.checkoutSessionId!);
-  const expectedExpiry = new Date(initial.paidUntil);
-  expectedExpiry.setUTCFullYear(expectedExpiry.getUTCFullYear() + 1);
-  assert.equal(renewed.paidUntil, expectedExpiry.toISOString());
+  assert.equal(renewed.paidUntil, nextBangkokMonth(initial.paidUntil));
   assert.equal(await rows(store, 'billing_orders').countDocuments({ userId: owner.id, status: 'paid' }), 2);
   renewal.status = 'REFUNDED';
   await event(renewal, 'payment.refunded', 'refund_old_contract');
@@ -240,33 +249,37 @@ test('MeCoin checks service identity, enforces Live rollout and team permissions
   surviving.status = 'SUCCEEDED';
   await event(surviving, 'payment.succeeded', 'new_renewal_paid');
   const survivingOrder = await billingOrder(surviving);
-  const survivingExpiry = new Date(survivingOrder?.confirmedAt);
-  survivingExpiry.setUTCFullYear(survivingExpiry.getUTCFullYear() + 1);
-  // The first captured order predates the entitlement snapshots.
+  const survivingExpiry = nextBangkokMonth(survivingOrder?.confirmedAt);
+  // Verify refund reconstruction when the captured order has no entitlement snapshot.
   await rows(store, 'billing_orders').updateOne({ _id: first.externalReference }, { $unset: { entitlement: '' } });
   evidence(first, { confirmedRefundedSatang: '5900' });
   first.status = 'REFUNDED';
   await event(first, 'payment.refunded', 'refund_first');
-  assert.equal((await billing(surviving.checkoutSessionId!)).paidUntil, survivingExpiry.toISOString());
+  assert.equal((await billing(surviving.checkoutSessionId!)).paidUntil, survivingExpiry);
 
   const team = await post('workspaces', 201, { name: 'MeCoin fixture team', type: 'group' });
   await post('billing/checkout', 403, { plan: 'team', workspaceId: team.body.id }, other.Cookie);
   await post('billing/checkout', 200, { plan: 'team', workspaceId: team.body.id });
   const teamOrder = [...payments.values()].at(-1)!;
   assert.equal(teamOrder.amountSatang, '29900');
+  assert.equal(submitted.at(-1)?.description, 'MeTeam ทีม · 1 เดือน');
   teamOrder.status = 'EXPIRED';
   await event(teamOrder, 'payment.expired', 'team_expired');
   assert.equal((await billing(teamOrder.checkoutSessionId!)).checkoutClosed, 'expired');
   await post('billing/checkout', 200, { plan: 'team', workspaceId: team.body.id });
   const replacement = [...payments.values()].at(-1)!;
-  const existingTeamExpiry = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString();
+  const year = new Date().getUTCFullYear() + 1;
+  // This is January 31 at 00:30 in Bangkok, still January 30 in UTC.
+  const existingTeamExpiry = `${year}-01-30T17:30:00.000Z`;
+  const februaryLastDay = new Date(Date.UTC(year, 2, 0)).getUTCDate();
   await rows(store, 'workspaces').updateOne({ _id: team.body.id }, { $set: { paidUntil: existingTeamExpiry } });
   replacement.status = 'SUCCEEDED';
   checkoutEnabled = false;
   await event(replacement, 'payment.succeeded', 'team_paid');
   assert.equal((await billing(replacement.checkoutSessionId!)).checkoutConfirmed, true);
   assert.equal((await billing(replacement.checkoutSessionId!)).checkoutEnabled, false);
-  assert.ok((await rows(store, 'workspaces').findOne({ _id: team.body.id }))?.paidUntil);
+  assert.equal((await rows(store, 'workspaces').findOne({ _id: team.body.id }))?.paidUntil,
+    `${year}-02-${februaryLastDay - 1}T17:30:00.000Z`);
   await rows(store, 'workspaces').updateOne({ _id: team.body.id }, { $set: { teamProLifetime: true } });
   evidence(replacement, { confirmedRefundedSatang: '29900', paymentMethod: 'card' });
   replacement.status = 'REFUNDED';
@@ -386,7 +399,7 @@ test('MeCoin checks service identity, enforces Live rollout and team permissions
   assert.equal(submitted.at(-1)?.amountSatang, 5900);
   await post('billing/checkout', 200, { plan: 'team', workspaceId: publicTeam }, publicBuyer.Cookie);
   assert.equal(submitted.at(-1)?.amountSatang, 29900);
-  assert.equal(submitted.at(-1)?.description, 'MeTeam ทีม · 1 ปี');
+  assert.equal(submitted.at(-1)?.description, 'MeTeam ทีม · 1 เดือน');
   assert.match(String(submitted.at(-1)?.productDescription), /สร้างได้ 50 โปรเจกต์ต่อพื้นที่ทีม.*สมาชิกใช้สิทธิ์ทีม/);
   assert.equal((await billingOrder([...payments.values()].at(-1)!))?.workspaceId, publicTeam);
 });
@@ -410,7 +423,9 @@ test('MeTeam billing verifies the payment, extends once, and isolates checkout s
           assert.equal(params.success_url, `https://meteam.example.test/workspace?billing=success&session_id={CHECKOUT_SESSION_ID}${suffix}`);
           assert.equal(params.cancel_url, `https://meteam.example.test/workspace?billing=cancelled${suffix}`);
           const amount = workspaceId ? 29900 : 5900;
-          assert.equal(params.metadata?.plan, workspaceId ? 'me-team-team-annual' : 'me-team-individual-annual');
+          assert.equal(params.mode, 'payment');
+          assert.equal(params.metadata?.plan, workspaceId ? 'me-team-team-monthly' : 'me-team-individual-monthly');
+          assert.equal(params.line_items?.[0]?.price_data?.product_data?.name, `MeTeam ${workspaceId ? 'ทีม' : 'รายบุคคล'} · 1 เดือน`);
           assert.equal(params.line_items?.[0]?.price_data?.unit_amount, amount);
           assert.equal(params.line_items?.[0]?.price_data?.currency, 'thb');
           assert.match(params.line_items?.[0]?.price_data?.product_data?.description ?? '',
@@ -467,7 +482,7 @@ test('MeTeam billing verifies the payment, extends once, and isolates checkout s
   const other = await registration('billing-other@example.test');
   const post = {
     method: 'POST', headers: { ...owner.headers, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ plan: 'individual', amount: 1 }),
+    body: JSON.stringify({ plan: 'individual', amount: 1, termMonths: 12 }),
   };
   const get = { headers: owner.headers };
   assert.deepEqual((await request('billing', 200, get)).body, {
@@ -488,6 +503,7 @@ test('MeTeam billing verifies the payment, extends once, and isolates checkout s
   sessions.set(paid.id, paid);
   await event('checkout.session.completed', paid, false);
   await event('checkout.session.completed', { ...paid, amount_total: 1 });
+  await event('checkout.session.completed', { ...paid, metadata: { plan: 'me-team-individual-annual' } });
   assert.equal((await request(firstStatus, 200, get)).body.checkoutConfirmed, false);
   await Promise.all([event('checkout.session.completed', paid), event('checkout.session.async_payment_succeeded', paid)]);
   const activated = (await request(firstStatus, 200, get)).body;
@@ -495,7 +511,9 @@ test('MeTeam billing verifies the payment, extends once, and isolates checkout s
   assert.equal(activated.plan, 'individual');
   assert.equal(activated.projectLimit, 10);
   assert.equal(activated.joinedLimit, null);
-  assert.ok(Date.parse(activated.paidUntil) > Date.now());
+  const activatedOrder = await rows(store, 'billing_orders').findOne({ sessionId: first.id });
+  assert.equal(activatedOrder?.termMonths, 1);
+  assert.equal(activated.paidUntil, nextBangkokMonth(activatedOrder?.confirmedAt));
   assert.equal((await request(firstStatus, 200, { headers: other.headers })).body.checkoutConfirmed, false);
 
   await request('billing/checkout', 200, post);
@@ -504,9 +522,7 @@ test('MeTeam billing verifies the payment, extends once, and isolates checkout s
   sessions.set(renewal.id, renewal);
   await event('checkout.session.completed', renewal);
   await event('checkout.session.completed', paid);
-  const date = new Date(activated.paidUntil);
-  date.setUTCFullYear(date.getUTCFullYear() + 1);
-  assert.equal((await request(`billing?session_id=${renewal.id}`, 200, get)).body.paidUntil, date.toISOString());
+  assert.equal((await request(`billing?session_id=${renewal.id}`, 200, get)).body.paidUntil, nextBangkokMonth(activated.paidUntil));
 
   await request('billing/checkout', 200, post);
   const third = sessions.get('cs_test_fixture3');
@@ -551,7 +567,8 @@ test('MeTeam billing verifies the payment, extends once, and isolates checkout s
   await Promise.all([event('checkout.session.completed', teamPayment), event('checkout.session.async_payment_succeeded', teamPayment)]);
   const teamPaid = (await request(teamStatus, 200, get)).body;
   assert.equal(teamPaid.checkoutConfirmed, true);
-  assert.ok(Date.parse(teamPaid.team.paidUntil) > Date.now());
+  const teamActivation = await rows(store, 'billing_orders').findOne({ sessionId: teamPayment.id });
+  assert.equal(teamPaid.team.paidUntil, nextBangkokMonth(teamActivation?.confirmedAt));
   assert.equal(teamPaid.plan, 'individual');
   const teamMember = (await request(teamStatus, 200, otherGet)).body;
   assert.equal(teamMember.plan, 'free');
@@ -576,6 +593,30 @@ test('MeTeam billing verifies the payment, extends once, and isolates checkout s
   assert.equal(removedTeam.checkoutConfirmed, false);
   assert.equal(removedTeam.checkoutWorkspaceMissing, true);
   assert.equal(await rows(store, 'billing_orders').countDocuments({ userId: owner.id, status: 'paid', plan: 'team' }), 2);
+
+  const annual = { ...first, id: 'cs_test_annual', client_reference_id: 'annual-individual-order',
+    metadata: { plan: 'me-team-individual-annual' }, url: 'https://checkout.stripe.com/pay/cs_test_annual' };
+  await rows(store, 'billing_orders').insertOne({
+    _id: annual.client_reference_id, userId: other.id, plan: 'individual', status: 'open', sessionId: annual.id,
+    amount: 5900, live: false, origin: mock.origin, expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  });
+  sessions.set(annual.id, annual);
+  const blocked = await request('billing/checkout', 409, { ...post, headers: otherHeaders });
+  assert.match(blocked.body.error, /รายปี/);
+  const annualPaid = { ...annual, status: 'complete' as const, payment_status: 'paid' as const };
+  sessions.set(annual.id, annualPaid);
+  await event('checkout.session.completed', annualPaid);
+  const annualOrder = await rows(store, 'billing_orders').findOne({ sessionId: annual.id });
+  const annualExpiry = Date.parse(annualOrder?.paidUntil) - Date.parse(annualOrder?.confirmedAt);
+  assert.ok(annualExpiry >= 365 * 86400000 && annualExpiry <= 366 * 86400000);
+  assert.equal((await request(`billing?session_id=${annual.id}`, 200, otherGet)).body.checkoutConfirmed, true);
+  const monthly = await request('billing/checkout', 200, { ...post, headers: otherHeaders });
+  assert.notEqual(monthly.body.url, annual.url);
+  const monthlySession = Array.from(sessions.values()).at(-1)!;
+  const monthlyPaid = { ...monthlySession, status: 'complete' as const, payment_status: 'paid' as const };
+  sessions.set(monthlyPaid.id, monthlyPaid);
+  await event('checkout.session.completed', monthlyPaid);
+  assert.equal((await request('billing', 200, otherGet)).body.paidUntil, nextBangkokMonth(annualOrder?.paidUntil));
 
   const legacyOrder = {
     _id: 'legacy-open-order', userId: owner.id, status: 'open', amount: 39900, live: false,

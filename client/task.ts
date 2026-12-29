@@ -720,7 +720,12 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         <div class="td-checklist-item-content">
           <div class="td-checklist-child"><input type="checkbox" disabled${child.status === 'done' ? ' checked' : ''} aria-label="${esc('สถานะงานย่อย '+child.title)}">
             <button type="button" class="td-checklist-link" data-act="open" data-id="${esc(child.id)}">${esc(child.title)} ${taskCardId(child.id,child.taskKey)}</button>
-            ${statusChip(child.status)}${unlinkButton(child,state)}</div>
+            <div class="td-checklist-child-actions">
+              ${action('open-board','เปิดบอร์ด','columns-3','td-btn-plain td-checklist-board',
+                `data-id="${esc(child.id)}" aria-label="เปิดบอร์ด ${esc(child.title)}"`)}
+              ${statusChip(child.status)}${unlinkButton(child,state)}
+            </div>
+          </div>
           ${(linkedItems.get(child.id) ?? []).map(item=>{
             const note = [item.title !== child.title ? item.title : '',item.description].filter(Boolean).join('\n');
             return note ? `<div class="td-checklist-note"><p>${esc(note)}</p>${editable ? removeChecklistButton(item) : ''}</div>` : '';
@@ -861,7 +866,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     if (!files.length && !canUploadFiles()) return '';
     return `<div class="td-section-head"><h3 id="td-files-title">${icon('folder-open', 18)}ไฟล์แนบของงาน</h3>
       ${canUploadFiles() ? `${action('attach-task-files', 'แนบไฟล์', 'folder-open', 'td-btn-secondary', 'aria-label="แนบไฟล์ในรายละเอียดงาน" aria-describedby="td-task-file-help"')}<input type="file" name="task-files" multiple hidden>` : ''}</div>
-      ${canUploadFiles() ? '<p class="form-help" id="td-task-file-help">สูงสุด 10 ไฟล์ รวมไม่เกิน 20 MB ต่อครั้ง</p>' : ''}
+      ${canUploadFiles() ? '<p class="form-help" id="td-task-file-help">สูงสุด 10 ไฟล์ รวมไม่เกิน 20 MB ต่อครั้ง · รูป JPG, PNG, GIF หรือ WebP</p>' : ''}
       ${attachmentList(files, taskId, undefined, canUploadFiles()) || '<p class="td-empty-mini">ยังไม่มีไฟล์แนบ</p>'}`;
   }
 
@@ -1379,7 +1384,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
           </div>
           <button type="submit" class="td-btn td-btn-primary" disabled>${icon('send', 14)} <span>${pendingComment ? 'ลองส่งอีกครั้ง' : 'ส่งความคิดเห็น'}</span></button>
         </div>
-        <small id="td-image-help">${canUploadFiles() ? 'แนบได้สูงสุด 10 ไฟล์ รวมกันไม่เกิน 20 MB · ' : 'รูปไม่เกิน 20 MB · '}รูป JPG, PNG, GIF หรือ WebP เปิดได้ด้วยลิงก์รูป</small>
+        <small id="td-image-help">${canUploadFiles() ? 'แนบได้สูงสุด 10 ไฟล์ รวมกันไม่เกิน 20 MB · ' : 'รูปไม่เกิน 20 MB · '}รูป JPG, PNG, GIF หรือ WebP${task.workAccessRootId ? '' : ' · รูปที่แสดงในความคิดเห็นเปิดได้ด้วยลิงก์รูป'}</small>
         <div class="td-image-selection" aria-live="polite"></div>
         <div data-comment-file-draft aria-live="polite"></div>
       </form>`}`;
@@ -1422,7 +1427,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       ${canUploadFiles() ? `<fieldset class="td-task-file-editor td-wide"><legend>ไฟล์แนบของงาน</legend>
         ${task.id ? attachmentList(details?.attachments, task.id) : ''}
         <div class="td-attach-actions">${action('attach-task-files', 'แนบไฟล์', 'folder-open', 'td-btn-secondary', 'aria-describedby="td-task-file-help"')}<input type="file" name="task-files" multiple hidden>
-        <small id="td-task-file-help">สูงสุด 10 ไฟล์ รวมไม่เกิน 20 MB ต่อครั้ง</small></div>
+        <small id="td-task-file-help">สูงสุด 10 ไฟล์ รวมไม่เกิน 20 MB ต่อครั้ง · รูป JPG, PNG, GIF หรือ WebP</small></div>
         <div data-task-file-draft aria-live="polite">${attachmentDraftList(taskFileDraft,'task')}</div>
       </fieldset>` : ''}
       ${imageEditor('รูปปกงาน',task.id ? entityImageSrc('tasks',task.id,task.imageUrl) : '')}
@@ -2198,10 +2203,13 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
         if (!task.boardOnly) break;
         if (!task.canCreateSubtasks && (!task.canEdit || task.canManageStructure === false)) break;
         defaults = { parentId: task.id }; mode = 'create'; render(); break;
-      case 'open-board':
+      case 'open-board': {
+        const childId = button.dataset.id;
+        if (childId && !ctx.getState().tasks.some(child=>child.id === childId && child.parentId === taskId && !child.boardOnly)) break;
         dismiss();
-        ctx.onOpenBoard(taskId);
+        ctx.onOpenBoard(childId ?? taskId);
         break;
+      }
       case 'change-status': await changeStatus(button); break;
       case 'link-subtask':
         if (!task.boardOnly) break;

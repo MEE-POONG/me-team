@@ -26,6 +26,7 @@ test('public project images follow the current work and publication scope',async
   await rows(store,'tasks').insertOne({_id:'public-task',workspaceId:'public-team',projectId:'public-project',image:image('task image')});
   await rows(store,'comments').insertOne({_id:'work-comment',taskId:'public-task'});
   await rows(store,'comment_images').insertOne({_id:'work-comment',taskId:'public-task',...image('comment image')});
+  await rows(store,'attachments').insertOne({_id:'work-file',taskId:'public-task',commentId:'work-comment',name:'ประกอบ.png',...image('attached image')});
   const reads:string[] = [];
   const server = makeServer(store,{
     async readImage(id) { reads.push(id); return {bytes:Buffer.from(id),mimeType:'image/png'}; },
@@ -59,12 +60,18 @@ test('public project images follow the current work and publication scope',async
     assert.match(response.headers.get('cache-control'),/no-store/);
     assert.equal(await response.text(),body);
   }
+  const publicAttachment = base+'/work/1/comments/work-comment/files/work-file';
+  const downloaded = await fetch(publicAttachment);
+  assert.equal(downloaded.status,200);
+  assert.match(downloaded.headers.get('content-disposition'),/^attachment/);
+  assert.equal(await downloaded.text(),'attached image');
   await rows(store,'tasks').updateOne({_id:'public-task'},{$set:{workAccessRootId:'public-task'}});
   assert.equal((await fetch(base+'/work/1/cover')).status,404);
   assert.equal((await fetch(base+'/work/1/comments/work-comment/image')).status,404);
+  assert.equal((await fetch(publicAttachment)).status,404);
   await rows(store,'projects').updateOne({_id:'public-project'},{$set:{'publication.status':'revoked'}});
   assert.equal((await fetch(base+'/cover')).status,404);
-  assert.deepEqual(reads,['member portrait','project image','task image','comment image']);
+  assert.deepEqual(reads,['member portrait','project image','task image','comment image','attached image']);
 });
 
 test('entity images follow membership and ownership, handle racing replacements and retry detached-file deletion', async t => {

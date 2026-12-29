@@ -22,7 +22,7 @@ import type { AuditValues } from '../shared/project-audit.ts';
 import { workContributionChangedCode, workContributionRevision, type WorkContribution, type WorkContributionChange } from '../shared/work-access.ts';
 import { recordAccessNotification, recordTaskActivity } from './notifications.ts';
 import { attachmentPath, type Attachment } from '../shared/attachments.ts';
-import { canCreateWorkspaceProject } from '../shared/workspace-permissions.ts';
+import { canCreateWorkspaceProject, projectCreationDenied } from '../shared/workspace-permissions.ts';
 import { collaborationTaskGrant, hasCollaborationProjectGrant, taskCollaborationPermissions } from './collaboration-access.ts';
 import { checkProjectRoleExpectation, closeCollaborationGrants, queueCollaborationForMember, readProjectCollaborationClosure, withdrawProjectGrants, type CollaborationInvitation } from './collaboration-invitations.ts';
 import { projectRoleChangedCode, type ProjectWithdrawalReview } from '../shared/collaboration.ts';
@@ -101,7 +101,7 @@ export async function projectCreationWorkspace(s:Store, actorId:string, workspac
   const workspace = await rows(s,'workspaces').findOne<{_id:string;name:string;type:string;paidUntil?:string;teamProLifetime?:boolean}>(
     {_id:workspaceId},{...opt(s),projection:{name:1,type:1,paidUntil:1,teamProLifetime:1}});
   if (!workspace) throw noAccess();
-  if (!canCreateWorkspaceProject(role,workspace.type)) throw new ApiError(403,'คุณไม่มีสิทธิ์สร้างโปรเจกต์ในพื้นที่นี้');
+  if (!canCreateWorkspaceProject(role,workspace.type)) throw new ApiError(403,projectCreationDenied);
   return {...workspace,role};
 }
 
@@ -581,11 +581,12 @@ async function taskParticipants(s:Store, taskId:string, creatorId:string, contri
   return [creatorId, ...assigned,...contributions.map(item=>item.userId)];
 }
 
-async function confirmBoardResponsibility(s:Store, actorId:string, task:{id:string;workspaceId:string;projectId?:string;shared:boolean;workAccessRootId?:string}, confirmed:unknown) {
+async function confirmBoardResponsibility(s:Store, actorId:string, task:{id:string;workspaceId:string;projectId?:string;shared:boolean;workAccessRootId?:string}, confirmed:unknown, assign = true) {
   if (task.shared) return false;
   if (await rows(s,'assignments').findOne({_id:composite(task.id,actorId)},opt(s))) return false;
   const project = await checkedProject(s,task.workspaceId,task.projectId);
   if (boardMoveNeedsProjectMembership(project,actorId,Boolean(task.workAccessRootId))) throw new ApiError(403,boardMoveMembershipMessage);
+  if (!assign) return false;
   if (confirmed !== true) throw new ApiError(409,'กรุณายืนยันการรับผิดชอบก่อนย้ายการ์ด');
   return true;
 }
@@ -1084,7 +1085,7 @@ export async function editTask(s:Store, actorId:string, id:string, input:Input, 
   const assignOnMove = (boardMove || input.boardMove === true) && fields.status && (fields.status !== task.status || boardMove === 'empty')
     && !task.canMoveProjectCards
     && task.canManageStructure
-    && await confirmBoardResponsibility(s,actorId,task,input.confirmResponsibility);
+    && await confirmBoardResponsibility(s,actorId,task,input.confirmResponsibility,fields.status !== task.status);
   const labels:string[] = [];
   let newAssignees:string[] = [];
   let oldAssigneeIds:string[] | undefined;

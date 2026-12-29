@@ -7,6 +7,7 @@ export type EntitlementOrder = {
   userId: string;
   plan?: CheckoutPlan | 'legacy_plus';
   workspaceId?: string;
+  termMonths?: number; // Orders created before monthly billing were annual.
   paidUntil?: string | null;
   confirmedAt?: string;
   entitlement?: Term;
@@ -17,11 +18,11 @@ const bangkokOffset = 7 * 60 * 60 * 1000;
 const milliseconds = (value: unknown) => typeof value === 'string' ? Date.parse(value) || 0 : 0;
 const expiry = (value: unknown) => milliseconds(value) ? new Date(milliseconds(value)).toISOString() : null;
 
-function yearAfter(time: number) {
+function termExpiry(order: EntitlementOrder, time: number) {
   const date = new Date(time + bangkokOffset);
-  const month = date.getUTCMonth();
-  date.setUTCFullYear(date.getUTCFullYear() + 1);
-  if (date.getUTCMonth() !== month) date.setUTCDate(0);
+  const month = date.getUTCMonth() + (order.termMonths ?? 12);
+  date.setUTCMonth(month);
+  if (date.getUTCMonth() !== month % 12) date.setUTCDate(0);
   return new Date(date.getTime() - bangkokOffset).toISOString();
 }
 
@@ -44,7 +45,7 @@ export async function grantBillingTerm(store: Store, order: EntitlementOrder, no
   }
   const before = expiry(target[field]);
   const legacyFloor = order.plan === 'individual' ? expiry(target.paidUntil) : null;
-  const paidUntil = yearAfter(Math.max(milliseconds(before), milliseconds(legacyFloor), now));
+  const paidUntil = termExpiry(order, Math.max(milliseconds(before), milliseconds(legacyFloor), now));
   const sequence = (target[revision] ?? 0) + 1;
   await entitlements.updateOne(filter, { $set: { [field]: paidUntil, [revision]: sequence } }, options);
   return { paidUntil, entitlement: { sequence, before, after: paidUntil, legacyFloor } satisfies Term };
@@ -54,7 +55,7 @@ function historicalTerm(order: EntitlementOrder, precedingExpiry: string | null)
   const confirmed = milliseconds(order.confirmedAt);
   const after = expiry(order.paidUntil);
   if (!confirmed || !after) return null;
-  if (yearAfter(Math.max(confirmed, milliseconds(precedingExpiry))) === after) {
+  if (termExpiry(order, Math.max(confirmed, milliseconds(precedingExpiry))) === after) {
     return { sequence: null, before: precedingExpiry, after, legacyFloor: null };
   }
   return null;
@@ -85,7 +86,7 @@ export async function refundBillingTerm(store: Store, order: EntitlementOrder, a
     if (changes.length === 0 || applied.before !== expected) recalculated = applied.before;
     const before = recalculated;
     if (term._id !== order._id && !term.refundAppliedAt) {
-      recalculated = yearAfter(Math.max(confirmed, milliseconds(recalculated), milliseconds(applied.legacyFloor)));
+      recalculated = termExpiry(term, Math.max(confirmed, milliseconds(recalculated), milliseconds(applied.legacyFloor)));
     }
     expected = applied.after;
     changes.push({ id: term._id, term: { ...applied, before, after: recalculated } });

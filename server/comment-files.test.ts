@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import test from 'node:test';
+import sharp from 'sharp';
 import { makeServer } from './main.ts';
 import type { ImageService } from './comment-files.ts';
 import { ApiError } from './tasks.ts';
@@ -211,12 +212,26 @@ test('private comment images follow task access, trash, and transaction outcomes
   });
 });
 
-test('task and comment files are atomic, downloadable only with current task access, and removed with their workspace', async t => {
+test('task and comment attachments keep images in Resource and follow current task access', async t => {
   const store = await testStore(t);
+  const images = new Map<string, Buffer>();
+  const uploads: {id: string; recordId: string; model: string}[] = [];
   const service: ImageService = {
-    async uploadImage() { throw new Error('Document uploads must not use the public image provider'); },
-    async readImage() { throw new Error('Document downloads must not use the image provider'); },
-    async deleteImage() { throw new Error('Document deletion must not use the image provider'); },
+    async uploadImage(file, recordId, model, field, visibility) {
+      assert.equal(field, 'file');
+      assert.equal(visibility, 'PRIVATE');
+      if (file.name === 'unavailable.png') throw new ApiError(503, 'Resource unavailable');
+      assert.equal(file.name, 'หลักฐาน.PNG');
+      const id = randomBytes(12).toString('hex');
+      images.set(id, Buffer.from(await file.arrayBuffer()));
+      uploads.push({id, recordId, model});
+      return {resourceId:id, filename:file.name, mimeType:'image/png', size:file.size};
+    },
+    async readImage(id) {
+      assert.ok(images.has(id));
+      return {bytes:images.get(id), mimeType:'image/png'};
+    },
+    async deleteImage(id) { assert.ok(images.delete(id)); },
   };
   const server = makeServer(store,service);
   server.listen(0,'127.0.0.1');
@@ -360,7 +375,63 @@ test('task and comment files are atomic, downloadable only with current task acc
   await owner.json(first.url,'DELETE');
   assert.equal((await member.send(first.url)).status,404);
   assert.equal(await store.db.collection('attachment_chunks').countDocuments({fileId:first.id}),0);
+  assert.equal(uploads.length, 0);
+
+  const png = await sharp({create:{width:8,height:8,channels:4,background:'#114488'}}).png().toBuffer();
+  const photo = new File([new Uint8Array(png)],'หลักฐาน.PNG',{type:'application/octet-stream'});
+  const imageDraft = {workspaceId:group.id,title:'งานที่มีรูปแนบ',requestId:'b'.repeat(32)};
+  const {id:imageTask} = await owner.json('/api/tasks','POST',form([photo,doc],imageDraft),201);
+  const imagePath = '/api/tasks/' + imageTask;
+  assert.deepEqual(await owner.json('/api/tasks','POST',form([photo,doc],imageDraft),201),{id:imageTask});
+  assert.equal(uploads.length, 1);
+  const [photoFile, docFile] = (await owner.json(imagePath)).attachments;
+  const photoRow = await store.db.collection('attachments').findOne({taskId:imageTask, name:photo.name});
+  assert.equal(uploads[0].recordId, photoFile.id);
+  assert.equal(photoRow.resourceId, uploads[0].id);
+  assert.equal(photoFile.resourceId, undefined);
+  assert.equal(await store.db.collection('attachment_chunks').countDocuments({fileId:photoFile.id}),0);
+  assert.equal(await store.db.collection('attachment_chunks').countDocuments({fileId:docFile.id}),1);
+
+  const fullPhoto = await member.send(photoFile.url);
+  assert.equal(fullPhoto.status,200);
+  assert.equal(fullPhoto.headers.get('content-type'),'application/octet-stream');
+  assert.deepEqual(Buffer.from(await fullPhoto.arrayBuffer()),png);
+  const partialPhoto = await member.send(photoFile.url,'GET',undefined,{Range:'bytes=1-7'});
+  assert.equal(partialPhoto.status,206);
+  assert.deepEqual(Buffer.from(await partialPhoto.arrayBuffer()),png.subarray(1,8));
+  assert.equal((await anonymous.send(photoFile.url)).status,401);
+  assert.equal((await guest.send(photoFile.url)).status,404);
+  await guest.json(imagePath+'/files','POST',form([photo]),404);
+  assert.equal(uploads.length,1);
+
+  const imageVersion = (await owner.json('/api/state')).tasks.find(task=>task.id===imageTask).version;
+  await owner.json(imagePath,'PATCH',form([photo],{version:imageVersion+1,title:'ข้อมูลเก่า'}),409);
+  assert.equal(images.has(uploads[1].id),false);
+  await owner.json(imagePath,'PATCH',form([photo],{version:imageVersion,title:'เปลี่ยนรายละเอียด'}));
+  await member.json(imagePath+'/files','POST',form([photo]),201);
+  const failedBatch = form([photo,new File([new Uint8Array(png)],'unavailable.png',{type:'image/png'})]);
+  await member.json(imagePath+'/files','POST',failedBatch,503);
+  assert.equal(images.has(uploads[4].id),false);
+  assert.equal((await owner.json(imagePath)).attachments.length,4);
+
+  const photoComment = form([photo]);
+  photoComment.set('requestId','c'.repeat(32));
+  const addedComment = await member.json(imagePath+'/comments','POST',photoComment,201);
+  assert.deepEqual(await member.json(imagePath+'/comments','POST',photoComment,201),addedComment);
+  const commentPhoto = (await owner.json(imagePath)).comments[0].attachments[0];
+  assert.equal(commentPhoto.id,uploads[5].recordId);
+  const commentDownload = await member.send(commentPhoto.url);
+  assert.equal(commentDownload.status,200);
+  assert.deepEqual(Buffer.from(await commentDownload.arrayBuffer()),png);
+  assert.deepEqual(uploads.map(item=>item.model),[
+    'TaskAttachment','TaskAttachment','TaskAttachment','TaskAttachment','TaskAttachment','TaskCommentAttachment',
+  ]);
+  await owner.json(photoFile.url,'DELETE');
+  assert.equal(images.has(uploads[0].id),false);
+  assert.equal((await member.send(photoFile.url)).status,404);
   await owner.json(`/api/workspaces/${group.id}`,'DELETE');
   assert.equal(await store.db.collection('attachments').countDocuments({taskId:id}),0);
   assert.equal(await store.db.collection('attachment_chunks').countDocuments({taskId:id}),0);
+  assert.equal(await store.db.collection('attachments').countDocuments({taskId:imageTask}),0);
+  assert.equal(images.size,0);
 });

@@ -1,4 +1,4 @@
-import { activeBillingExpiry, billingPlans, checkoutPlanBenefits, checkoutTermText, type BillingStatus, type CheckoutPlan } from '../shared/billing-plans';
+import { activeBillingExpiry, billingPlans, checkoutPlanBenefits, checkoutTermMonths, checkoutTermText, projectCreationUsage, remainingProjectSlots, teamProjectJoinText, type BillingStatus, type CheckoutPlan } from '../shared/billing-plans';
 import type { Workspace } from './types';
 import { ApiError, api, contentSkeleton, esc, icon, setLoadingNotice } from './ui';
 
@@ -12,6 +12,7 @@ export type BillingReturn = {
 const currency = new Intl.NumberFormat('th-TH', { style: 'currency', currency: 'THB', minimumFractionDigits: 0 });
 const date = new Intl.DateTimeFormat('th-TH', { dateStyle: 'long', timeStyle: 'short', timeZone: 'Asia/Bangkok' });
 const plans: readonly CheckoutPlan[] = ['individual', 'team'];
+const term = `${checkoutTermMonths} เดือน`;
 const planAudience = { individual: 'สิทธิ์สำหรับบัญชีของคุณ', team: 'สิทธิ์ร่วมกันสำหรับสมาชิกในพื้นที่ทีม' };
 const closedNotices = {
   failed: 'ชำระเงินไม่สำเร็จ สามารถเปิด Checkout ใหม่ได้',
@@ -60,7 +61,7 @@ export const billingMarkup = `<div data-billing-panel>
         <span class="billing-plan-name" id="billing-plan-${plan}"><span>${icon(plan === 'team' ? 'users' : 'user', 17)}</span>${label}</span>
         <input type="radio" name="billing-plan" value="${plan}" aria-labelledby="billing-plan-${plan}" aria-describedby="billing-price-${plan} billing-benefits-${plan}">
         <span class="billing-plan-audience">${planAudience[plan]}</span>
-        <span class="billing-plan-price" id="billing-price-${plan}"><strong>${currency.format(priceBaht)}</strong> / 1 ปี</span>
+        <span class="billing-plan-price" id="billing-price-${plan}"><strong>${currency.format(priceBaht)}</strong> / ${term}</span>
         <span class="billing-plan-benefits" id="billing-benefits-${plan}">
           ${checkoutPlanBenefits(plan).map(benefit => `<span>${icon('check', 15)}<span>${benefit}</span></span>`).join('')}
         </span>
@@ -76,7 +77,7 @@ export const billingMarkup = `<div data-billing-panel>
       <div class="billing-team-status" data-billing-team-details hidden>
         <p class="form-help" data-team-status role="status"></p>
         <p class="form-help" data-team-expiry hidden></p>
-        <p class="form-help">เมื่อแพ็กเกจหมดอายุ สมาชิกยังเข้าถึงโปรเจกต์ที่เข้าร่วมไปแล้วด้วยสิทธิ์ทีมได้</p>
+        <p class="form-help">${teamProjectJoinText}</p>
       </div>
     </section>
     <section class="billing-summary" aria-label="สรุปรายการชำระเงิน">
@@ -157,7 +158,7 @@ export function bindBillingPanel(
     individualDetails.hidden = selectedPlan !== 'individual';
     teamDetails.hidden = !forTeam;
     purchaseName.hidden = !plan;
-    purchaseName.textContent = plan ? `MeTeam ${plan.label} · 1 ปี` : '';
+    purchaseName.textContent = plan ? `MeTeam ${plan.label} · ${term}` : '';
     destination.textContent = workspace?.name ?? '';
     destination.hidden = !workspace;
     price.textContent = plan ? currency.format(plan.priceBaht) : '—';
@@ -170,7 +171,7 @@ export function bindBillingPanel(
     workspaceSelect.disabled = busy || !selectedPlan || !planWorkspaces[selectedPlan].length;
 
     teamStatus.textContent = selectedTeam?.lifetime || selectedTeam?.paidUntil
-      ? `โปรเจกต์ที่ยังไม่เสร็จ ${selectedTeam.createdProjects} จาก ${selectedTeam.projectLimit} โปรเจกต์`
+      ? projectCreationUsage('team', selectedTeam.createdProjects, selectedTeam.projectLimit)
       : selectedTeam ? 'ทีมนี้ยังไม่ได้ใช้แพ็กเกจทีม' : '';
     teamExpiry.hidden = !selectedTeam?.lifetime && !selectedTeam?.paidUntil;
     teamExpiry.textContent = selectedTeam?.lifetime ? 'Pro ถาวร · ไม่มีวันหมดอายุ'
@@ -193,14 +194,11 @@ export function bindBillingPanel(
   function showBilling(result: BillingStatus) {
     const { plan, createdProjects, projectLimit, joinedProjects, joinedLimit, paidUntil,
       checkoutConfirmed, checkoutWorkspaceMissing, checkoutClosed } = result;
-    const projectUnit = billingPlans[plan].excludesCompleted ? 'โปรเจกต์ที่ยังไม่เสร็จ' : 'โปรเจกต์';
     current.textContent = billingPlans[plan].label;
-    created.textContent = projectLimit === null
-      ? `${createdProjects} โปรเจกต์ · สร้างได้ไม่จำกัด`
-      : `${createdProjects} จาก ${projectLimit} ${projectUnit}`;
+    created.textContent = projectCreationUsage(plan, createdProjects, projectLimit);
     joined.textContent = joinedLimit === null
-      ? `${joinedProjects} โปรเจกต์ · เข้าร่วมได้ไม่จำกัด`
-      : `${joinedProjects} จาก ${joinedLimit} โปรเจกต์`;
+      ? `เข้าร่วมด้วยสิทธิ์บัญชี ${joinedProjects} โปรเจกต์ · เข้าร่วมเพิ่มได้ไม่จำกัด`
+      : `ใช้โควตาเข้าร่วมส่วนตัว ${joinedProjects}/${joinedLimit} โปรเจกต์ · เหลือ ${remainingProjectSlots(joinedProjects, joinedLimit)}`;
     expiry.hidden = !paidUntil;
     if (paidUntil) expiry.textContent = `ใช้ได้ถึง ${date.format(new Date(paidUntil))} น.`;
     details.hidden = false;
