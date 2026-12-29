@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { extname } from 'node:path';
 import { Binary } from 'mongodb';
+import sharp from 'sharp';
 import { nextSeq, readSnapshot, rows, type Store } from './mongo.ts';
 import { ApiError, noAccess } from './task-validation.ts';
 import { maxAttachmentUploadBytes, type Attachment } from '../shared/attachments.ts';
@@ -99,11 +100,20 @@ async function readAttachmentSelection(tx: Store, taskId: string, commentId: str
   return {...selection, parts};
 }
 
+async function makeThumbnail(parts: Uint8Array[]) {
+  const bytes = Buffer.concat(parts);
+  const unavailable = () => new ApiError(415, 'เปิดรูปตัวอย่างของไฟล์นี้ไม่ได้');
+  if (!imageMime(bytes)) throw unavailable();
+  return sharp(bytes, {limitInputPixels: 80_000_000}).autoOrient()
+    .resize({width: 320, height: 240, fit: 'inside', withoutEnlargement: true})
+    .webp({quality: 78}).toBuffer().catch(() => { throw unavailable(); });
+}
+
 export async function readAttachment(store: Store, authorize: (tx: Store) => Promise<string>, commentId: string | null,
-  fileId: string, headers: IncomingHttpHeaders, service: Pick<ImageService, 'readImage'>) {
+  fileId: string, headers: IncomingHttpHeaders, service: Pick<ImageService, 'readImage'>, thumbnail = false) {
   const {taskId, selection} = await readSnapshot(store, async tx => {
     const taskId = await authorize(tx);
-    return {taskId, selection: await readAttachmentSelection(tx, taskId, commentId, fileId, headers)};
+    return {taskId, selection: await readAttachmentSelection(tx, taskId, commentId, fileId, thumbnail ? {} : headers)};
   });
   let response: Exclude<typeof selection, {image: ResourceImage}>;
   if ('image' in selection) {
@@ -114,12 +124,13 @@ export async function readAttachment(store: Store, authorize: (tx: Store) => Pro
   } else {
     response = selection;
   }
+  const preview = thumbnail && 'parts' in response ? await makeThumbnail(response.parts) : undefined;
   await readSnapshot(store, async tx => {
     if (await authorize(tx) !== taskId || !await rows(tx, 'attachments').findOne(
       {_id: fileId, taskId, commentId}, {session: tx.session, projection: {_id: 1}},
     )) throw noAccess();
   });
-  return response;
+  return preview ? {thumbnail: preview} : response;
 }
 
 export function downloadFileHeader(name: string) {
@@ -131,6 +142,10 @@ export function downloadFileHeader(name: string) {
 }
 
 export function sendFileAttachment(res:ServerResponse,file:Awaited<ReturnType<typeof readAttachment>>) {
+  if ('thumbnail' in file) {
+    res.writeHead(200, {'Content-Type':'image/webp', 'Content-Length':file.thumbnail.length, 'Cache-Control':'private, no-store'});
+    return res.end(file.thumbnail);
+  }
   const headers = {'Accept-Ranges':'bytes','Cache-Control':'private, no-store',ETag:file.tag};
   if (file.status === 304 || file.status === 416) {
     res.writeHead(file.status,{...headers,...(file.status === 416 ? {'Content-Range':`bytes */${file.size}`} : {})});

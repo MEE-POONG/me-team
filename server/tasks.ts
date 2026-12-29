@@ -21,7 +21,7 @@ import { recordProjectAudit, recordWorkAudit, restrictWorkAudit } from './projec
 import type { AuditValues } from '../shared/project-audit.ts';
 import { workContributionChangedCode, workContributionRevision, type WorkContribution, type WorkContributionChange } from '../shared/work-access.ts';
 import { recordAccessNotification, recordTaskActivity } from './notifications.ts';
-import { attachmentPath, type Attachment } from '../shared/attachments.ts';
+import { attachmentPath, commentImagePath, type Attachment } from '../shared/attachments.ts';
 import { canCreateWorkspaceProject, projectCreationDenied } from '../shared/workspace-permissions.ts';
 import { collaborationTaskGrant, hasCollaborationProjectGrant, taskCollaborationPermissions } from './collaboration-access.ts';
 import { checkProjectRoleExpectation, closeCollaborationGrants, queueCollaborationForMember, readProjectCollaborationClosure, withdrawProjectGrants, type CollaborationInvitation } from './collaboration-invitations.ts';
@@ -1844,7 +1844,7 @@ export async function taskDetails(s:Store, actorId:string, taskId:string, includ
   const comments = rawComments.map(({id,authorId,body,bodyHtml,parentId,createdAt,imageName}) => ({
     id,authorId,authorName:names.get(authorId),body,parentId,createdAt,
     ...(bodyHtml ? {bodyHtml} : {}),
-    ...(imageName ? {image:{name:imageName,url:`/api/tasks/${taskId}/comments/${id}/image`}} : {}),
+    ...(imageName ? {image:{name:imageName,url:commentImagePath(taskId,id)}} : {}),
     ...(commentFiles.has(id) ? {attachments:commentFiles.get(id)} : {}),
   }));
   const transitions = await rows(s,'task_transitions').find({_id:{$in:events.map(event => event.id)}},opt(s)).toArray();

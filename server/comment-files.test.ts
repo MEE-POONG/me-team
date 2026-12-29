@@ -128,6 +128,8 @@ test('private comment images follow task access, trash, and transaction outcomes
   assert.equal(detail.comments[0].body,'คำอธิบายรูป');
   assert.equal(detail.comments[0].bodyHtml,'<p><strong>คำอธิบายรูป</strong></p>');
   const image = detail.comments[0].image.url;
+  await owner.json(image,'DELETE',undefined,403);
+  await stranger.json(image,'DELETE',undefined,401);
   const download = await owner.send(image,'GET');
   assert.equal(download.status,200);
   assert.equal(download.headers.get('content-type'),'image/png');
@@ -208,8 +210,19 @@ test('private comment images follow task access, trash, and transaction outcomes
     const latest = await owner.json(context);
     assert.notEqual(latest.draftScope,original.draftScope);
     const saved = await owner.upload(child,undefined,markup,request,latest.draftScope);
-    assert.equal(saved.status,201,await saved.text());
+    assert.equal(saved.status,201,await saved.clone().text());
     assert.deepEqual(await owner.json(`${childRoute}/comment-submissions/${request}`),{saved:true});
+    const {id:savedCommentId} = await saved.json();
+    const savedImage = `${childRoute}/comments/${savedCommentId}/image`;
+    const storedImage = await store.db.collection('comment_images').findOne({taskId:child});
+    assert.ok(storedImage);
+    await owner.json(savedImage,'DELETE');
+    assert.equal(images.has(storedImage.resourceId),false);
+    assert.equal((await owner.send(savedImage,'GET')).status,404);
+    const [updatedComment] = (await owner.json(childRoute)).comments;
+    assert.equal(updatedComment.id,savedCommentId);
+    assert.equal(updatedComment.bodyHtml,markup);
+    assert.equal(updatedComment.image,undefined);
   });
 });
 
@@ -380,7 +393,7 @@ test('task and comment attachments support Resource and MongoDB storage under cu
   assert.equal(await store.db.collection('attachment_chunks').countDocuments({fileId:first.id}),0);
   assert.equal(uploads.length, 0);
 
-  const png = await sharp({create:{width:8,height:8,channels:4,background:'#114488'}}).png().toBuffer();
+  const png = await sharp({create:{width:640,height:384,channels:4,background:'#114488'}}).png().toBuffer();
   const photo = new File([new Uint8Array(png)],'หลักฐาน.PNG',{type:'application/octet-stream'});
   const imageDraft = {workspaceId:group.id,title:'งานที่มีรูปแนบ',requestId:'b'.repeat(32)};
   const {id:imageTask} = await owner.json('/api/tasks','POST',form([photo,doc],imageDraft),201);
@@ -394,6 +407,20 @@ test('task and comment attachments support Resource and MongoDB storage under cu
   assert.equal(photoFile.resourceId, undefined);
   assert.equal(await store.db.collection('attachment_chunks').countDocuments({fileId:photoFile.id}),0);
   assert.equal(await store.db.collection('attachment_chunks').countDocuments({fileId:docFile.id}),1);
+
+  const thumbnail = (url:string) => url + '?preview=thumbnail';
+  async function expectThumbnail(response:Response) {
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('content-type'),'image/webp');
+    assert.equal(response.headers.get('content-disposition'),null);
+    assert.match(response.headers.get('cache-control'),/no-store/);
+    const {width,height} = await sharp(await response.arrayBuffer()).metadata();
+    assert.deepEqual([width,height],[320,192]);
+  }
+  await expectThumbnail(await member.send(thumbnail(photoFile.url),'GET',undefined,{Range:'bytes=1-7'}));
+  assert.equal((await anonymous.send(thumbnail(photoFile.url))).status,401);
+  assert.equal((await guest.send(thumbnail(photoFile.url))).status,404);
+  assert.equal((await member.send(thumbnail(docFile.url))).status,415);
 
   const fullPhoto = await member.send(photoFile.url);
   assert.equal(fullPhoto.status,200);
@@ -447,10 +474,23 @@ test('task and comment attachments support Resource and MongoDB storage under cu
   const mongoCommentDownload = await owner.send(mongoCommentPhoto.url);
   assert.equal(mongoCommentDownload.status,200);
   assert.deepEqual(Buffer.from(await mongoCommentDownload.arrayBuffer()),png);
+  await expectThumbnail(await owner.send(thumbnail(mongoCommentPhoto.url)));
+
+  await owner.json(commentPhoto.url,'DELETE',undefined,403);
+  await guest.json(mongoCommentPhoto.url,'DELETE',undefined,404);
+  await member.json(mongoCommentPhoto.url.replace(mongoCommentId,addedComment.id),'DELETE',undefined,404);
+  await member.json(mongoCommentPhoto.url,'DELETE');
+  assert.equal(await store.db.collection('attachment_chunks').countDocuments({fileId:mongoCommentPhoto.id}),0);
+  assert.equal((await member.send(thumbnail(mongoCommentPhoto.url))).status,404);
+  await member.json(commentPhoto.url,'DELETE');
+  assert.equal(images.has(uploads[5].id),false);
+  assert.equal((await owner.send(commentPhoto.url)).status,404);
+  assert.ok((await owner.json(imagePath)).comments.every(comment=>!comment.attachments));
 
   await owner.json(photoFile.url,'DELETE');
   assert.equal(images.has(uploads[0].id),false);
   assert.equal((await member.send(photoFile.url)).status,404);
+  assert.equal((await member.send(thumbnail(photoFile.url))).status,404);
   await owner.json(`/api/workspaces/${group.id}`,'DELETE');
   assert.equal(await store.db.collection('attachments').countDocuments({taskId:id}),0);
   assert.equal(await store.db.collection('attachment_chunks').countDocuments({taskId:id}),0);

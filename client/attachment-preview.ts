@@ -1,10 +1,7 @@
 import { fileSize, type ListedAttachment } from './task-attachments';
 import { ApiError, contentSkeleton, esc, icon } from './ui';
+import { attachmentImageMime } from '../shared/attachments';
 
-const imageTypes = new Map([
-  ['jpg', 'image/jpeg'], ['jpeg', 'image/jpeg'], ['png', 'image/png'],
-  ['gif', 'image/gif'], ['webp', 'image/webp'], ['avif', 'image/avif'],
-]);
 const textTypes = new Set(['txt', 'md', 'csv', 'tsv', 'log', 'json', 'xml', 'yaml', 'yml']);
 const archiveTypes = new Set(['zip', 'docx', 'xlsx']);
 const textLimit = 256 * 1024;
@@ -58,7 +55,7 @@ export function openAttachmentPreview(file: ListedAttachment | File, cache: Atta
 
   async function load() {
     const extension = (file.name.match(/\.([\w]+)$/u)?.[1] ?? '').toLowerCase();
-    const mime = imageTypes.get(extension);
+    const mime = attachmentImageMime(file.name) || (extension === 'avif' ? 'image/avif' : undefined);
     if (!mime && extension !== 'pdf' && !textTypes.has(extension) && !archiveTypes.has(extension)) {
       status('ไฟล์ชนิดนี้เปิดดูตัวอย่างไม่ได้');
       return;

@@ -124,28 +124,43 @@ async function saveFilesForTask(tx:Store,actorId:string,taskId:string,files:Prep
   await updateProjectActivity(tx,task.projectId);
 }
 
-export async function removeTaskAttachment(store:Store,req:IncomingMessage,taskId:string,fileId:string,service:ImageService) {
+export async function removeTaskMedia(store:Store,req:IncomingMessage,taskId:string,commentId:string | null,fileId:string | null,service:ImageService) {
   const resourceId = await atomic(store,async tx => {
     const user = await actor(tx,req);
     const task = await getTask(tx,user.id,taskId,false,'write');
     const options = {session:tx.session};
-    const removed = await rows(tx,'attachments').findOneAndDelete({_id:fileId,taskId,commentId:null},options);
-    if (!removed) throw noAccess();
-    if (removed.resourceId) await queueCleanup(tx,removed.resourceId);
-    else await rows(tx,'attachment_chunks').deleteMany({taskId,fileId},options);
-    await recordEvent(tx,taskId,user.id,'นำไฟล์แนบออก');
+    const comment = commentId ? await rows(tx,'comments').findOne({_id:commentId,taskId},options) : null;
+    if (commentId && !comment) throw noAccess();
+    if (comment && comment.authorId !== user.id) throw new ApiError(403,'ลบได้เฉพาะรูปหรือไฟล์ในความคิดเห็นของคุณ');
+
+    let removedResourceId: string | undefined;
+    if (fileId) {
+      const removed = await rows(tx,'attachments').findOneAndDelete({_id:fileId,taskId,commentId},options);
+      if (!removed) throw noAccess();
+      removedResourceId = removed.resourceId;
+      if (!removedResourceId) await rows(tx,'attachment_chunks').deleteMany({taskId,fileId},options);
+    } else {
+      if (!comment?.imageName) throw noAccess();
+      const removed = await rows(tx,'comment_images').findOneAndDelete({_id:commentId,taskId},options);
+      await rows(tx,'comments').updateOne({_id:commentId,taskId},{$unset:{imageName:''}},options);
+      removedResourceId = removed?.resourceId;
+    }
+
+    if (removedResourceId) await queueCleanup(tx,removedResourceId);
+    const message = !commentId ? 'นำไฟล์แนบออก' : fileId ? 'นำไฟล์แนบออกจากความคิดเห็น' : 'นำรูปออกจากความคิดเห็น';
+    await recordEvent(tx,taskId,user.id,message);
     await updateProjectActivity(tx,task.projectId);
-    return removed.resourceId;
+    return removedResourceId;
   });
   if (resourceId) await cleanupQueuedImages(store,service,[resourceId]);
   return {ok:true};
 }
 
-export async function loadFileAttachment(store:Store,req:IncomingMessage,taskId:string,commentId:string | null,fileId:string,service:ImageService) {
+export async function loadFileAttachment(store:Store,req:IncomingMessage,taskId:string,commentId:string | null,fileId:string,service:ImageService,thumbnail=false) {
   return readAttachment(store,async tx => {
     await getTask(tx,(await actor(tx,req)).id,taskId);
     return taskId;
-  },commentId,fileId,req.headers,service);
+  },commentId,fileId,req.headers,service,thumbnail);
 }
 
 export async function loadCommentImage(store:Store,req:IncomingMessage,taskId:string,commentId:string,service:ImageService) {
@@ -153,9 +168,9 @@ export async function loadCommentImage(store:Store,req:IncomingMessage,taskId:st
     const task = await getTask(tx,(await actor(tx,req)).id,taskId);
     const image = await rows(tx,'comment_images').findOne({_id:commentId,taskId},{session:tx.session});
     if (!image) throw new ApiError(404,'ไม่พบรูปแนบนี้');
-    return {metadata:image,shared:task.shared,restricted:Boolean(task.workAccessRootId)};
+    return {metadata:image,restricted:Boolean(task.workAccessRootId)};
   });
-  let {metadata, shared, restricted} = await metadataForReader();
+  let {metadata, restricted} = await metadataForReader();
   if (metadata.publicUrl && !restricted) return {publicUrl: String(metadata.publicUrl)};
   let result:Awaited<ReturnType<ImageService['readImage']>>;
   try {
@@ -167,7 +182,7 @@ export async function loadCommentImage(store:Store,req:IncomingMessage,taskId:st
     metadata = latest;
     result = await service.readImage(metadata.resourceId);
   }
-  if (shared || restricted) await atomic(store,async tx => getTask(tx,(await actor(tx,req)).id,taskId));
+  if ((await metadataForReader()).metadata.resourceId !== metadata.resourceId) throw noAccess();
   if (!metadata.publicUrl && (result.mimeType !== metadata.mimeType || result.bytes.length !== metadata.size)) throw new ApiError(502,'ข้อมูลไฟล์รูปภาพไม่ตรงกับรูปแนบ');
   return result;
 }

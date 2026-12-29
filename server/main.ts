@@ -28,7 +28,7 @@ import { getNotifications, updateNotifications } from './notifications.ts';
 import { loadThemeImage, saveTheme } from './theme.ts';
 import { changePlanningPoker, readPlanningPoker } from './planning-poker.ts';
 import { checkOrigin, readJson } from './request.ts';
-import { addTaskAttachments, loadCommentImage, loadFileAttachment, postCommentWithAttachments, removeTaskAttachment, saveTaskWithAttachments, type ImageService } from './comment-files.ts';
+import { addTaskAttachments, loadCommentImage, loadFileAttachment, postCommentWithAttachments, removeTaskMedia, saveTaskWithAttachments, type ImageService } from './comment-files.ts';
 import { sendFileAttachment } from './attachments.ts';
 import { readJsonResponse } from './read-response.ts';
 import { ImageStorageError, redirectImage } from './image-resource.ts';
@@ -529,14 +529,16 @@ export function makeApiHandler(store: Store, service: ImageService = resource, g
       if (fileRoute) {
         const [, taskId, commentId, fileId] = fileRoute;
         if (method === 'GET' && fileId) {
-          const file = await loadFileAttachment(store, req, taskId, commentId ?? null, fileId, service);
+          const thumbnail = url.searchParams.get('preview') === 'thumbnail';
+          const file = await loadFileAttachment(store, req, taskId, commentId ?? null, fileId, service, thumbnail);
           return sendFileAttachment(res,file);
         }
         if (!commentId && method === 'POST' && !fileId) return json(res, 201, await addTaskAttachments(store, req, taskId, service));
-        if (!commentId && method === 'DELETE' && fileId) return json(res, 200, await removeTaskAttachment(store, req, taskId, fileId, service));
+        if (method === 'DELETE' && fileId) return json(res, 200, await removeTaskMedia(store, req, taskId, commentId ?? null, fileId, service));
         throw new ApiError(405, 'วิธีเรียกใช้ไฟล์แนบไม่ถูกต้อง');
       }
       const imageRoute = /^\/api\/tasks\/([\w-]+)\/comments\/([\w-]+)\/image$/.exec(path);
+      if (method === 'DELETE' && imageRoute) return json(res, 200, await removeTaskMedia(store, req, imageRoute[1], imageRoute[2], null, service));
       if (method === 'GET' && imageRoute) {
         const result = await loadCommentImage(store, req, imageRoute[1], imageRoute[2], service);
         if ('publicUrl' in result) return redirectImage(res,result.publicUrl);

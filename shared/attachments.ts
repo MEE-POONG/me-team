@@ -3,10 +3,22 @@ export const maxAttachmentUploadBytes = 20 * 1024 * 1024;
 
 export type Attachment = { id: string; name: string; size: number };
 
+const imageTypes = new Map([
+  ['jpg', 'image/jpeg'], ['jpeg', 'image/jpeg'], ['png', 'image/png'], ['gif', 'image/gif'], ['webp', 'image/webp'],
+]);
+
+export function attachmentImageMime(name: string) {
+  return imageTypes.get((name.match(/\.([a-z]+)$/i)?.[1] ?? '').toLowerCase());
+}
+
 export function attachmentPath(taskId: string, fileId: string, commentId?: string) {
   const task = `/api/tasks/${encodeURIComponent(taskId)}`;
   const parent = commentId ? `${task}/comments/${encodeURIComponent(commentId)}` : task;
   return `${parent}/files/${encodeURIComponent(fileId)}`;
+}
+
+export function commentImagePath(taskId: string, commentId: string) {
+  return `/api/tasks/${encodeURIComponent(taskId)}/comments/${encodeURIComponent(commentId)}/image`;
 }
 
 export function attachmentSelectionError(files: readonly Pick<File, 'name' | 'size'>[]) {
