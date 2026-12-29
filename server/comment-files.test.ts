@@ -5,6 +5,7 @@ import test from 'node:test';
 import sharp from 'sharp';
 import { makeServer } from './main.ts';
 import type { ImageService } from './comment-files.ts';
+import { ImageStorageNotConfiguredError } from './image-resource.ts';
 import { ApiError } from './tasks.ts';
 import { testStore } from './test-mongo.ts';
 
@@ -212,16 +213,18 @@ test('private comment images follow task access, trash, and transaction outcomes
   });
 });
 
-test('task and comment attachments keep images in Resource and follow current task access', async t => {
+test('task and comment attachments support Resource and MongoDB storage under current task access', async t => {
   const store = await testStore(t);
   const images = new Map<string, Buffer>();
   const uploads: {id: string; recordId: string; model: string}[] = [];
+  let privateStorageConfigured = true;
   const service: ImageService = {
     async uploadImage(file, recordId, model, field, visibility) {
       assert.equal(field, 'file');
       assert.equal(visibility, 'PRIVATE');
       if (file.name === 'unavailable.png') throw new ApiError(503, 'Resource unavailable');
       assert.equal(file.name, 'หลักฐาน.PNG');
+      if (!privateStorageConfigured) throw new ImageStorageNotConfiguredError('Private storage is not configured');
       const id = randomBytes(12).toString('hex');
       images.set(id, Buffer.from(await file.arrayBuffer()));
       uploads.push({id, recordId, model});
@@ -426,6 +429,25 @@ test('task and comment attachments keep images in Resource and follow current ta
   assert.deepEqual(uploads.map(item=>item.model),[
     'TaskAttachment','TaskAttachment','TaskAttachment','TaskAttachment','TaskAttachment','TaskCommentAttachment',
   ]);
+
+  privateStorageConfigured = false;
+  const {ids:[mongoPhotoId]} = await member.json(imagePath+'/files','POST',form([photo,doc]),201);
+  const mongoPhotoUrl = imagePath+'/files/'+mongoPhotoId;
+  const mongoPhoto = await member.send(mongoPhotoUrl);
+  assert.equal(mongoPhoto.status,200);
+  assert.deepEqual(Buffer.from(await mongoPhoto.arrayBuffer()),png);
+  assert.equal((await anonymous.send(mongoPhotoUrl)).status,401);
+  assert.equal((await guest.send(mongoPhotoUrl)).status,404);
+  const mongoPhotoRow = await store.db.collection('attachments').findOne({_id:mongoPhotoId});
+  assert.equal(mongoPhotoRow.resourceId,undefined);
+  assert.equal(await store.db.collection('attachment_chunks').countDocuments({fileId:mongoPhotoId}),1);
+
+  const {id:mongoCommentId} = await member.json(imagePath+'/comments','POST',form([photo]),201);
+  const mongoCommentPhoto = (await owner.json(imagePath)).comments.find(item=>item.id===mongoCommentId).attachments[0];
+  const mongoCommentDownload = await owner.send(mongoCommentPhoto.url);
+  assert.equal(mongoCommentDownload.status,200);
+  assert.deepEqual(Buffer.from(await mongoCommentDownload.arrayBuffer()),png);
+
   await owner.json(photoFile.url,'DELETE');
   assert.equal(images.has(uploads[0].id),false);
   assert.equal((await member.send(photoFile.url)).status,404);
@@ -433,6 +455,7 @@ test('task and comment attachments keep images in Resource and follow current ta
   assert.equal(await store.db.collection('attachments').countDocuments({taskId:id}),0);
   assert.equal(await store.db.collection('attachment_chunks').countDocuments({taskId:id}),0);
   assert.equal(await store.db.collection('attachments').countDocuments({taskId:imageTask}),0);
+  assert.equal(await store.db.collection('attachment_chunks').countDocuments({taskId:imageTask}),0);
   await t.waitFor(async () => {
     assert.equal(images.size,0);
     assert.equal(await store.db.collection('image_cleanup').countDocuments(),0);

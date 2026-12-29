@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import sharp from 'sharp';
 import { test } from 'node:test';
+import { ImageStorageNotConfiguredError } from './image-resource.ts';
 import { deleteImage, MAX_IMAGE_BYTES, publicImageGone, readImage, uploadImage } from './resource.ts';
 
 test('uploads small images as PUBLIC Cloudflare images and retains the legacy private download route', async t => {
@@ -62,6 +63,7 @@ test('restricted work images request private storage and never fall back to a pu
   const file = new File([png],'private-work.png',{type:'image/png'});
   const id = 'abcdef0123456789abcdef02';
   let respondPublic = false;
+  let privateStorageConfigured = true;
   const request = t.mock.method(globalThis,'fetch',async (url:URL,options:RequestInit)=>{
     if (options.method === 'DELETE') {
       assert.equal(url.pathname,`/api/v1/files/${id}`);
@@ -70,6 +72,7 @@ test('restricted work images request private storage and never fall back to a pu
     const body = options.body as FormData;
     assert.equal(body.get('visibility'),'PRIVATE');
     assert.equal((body.get('file') as File).size,png.length);
+    if (!privateStorageConfigured) return Response.json({error:{code:'PRIVATE_STORAGE_NOT_CONFIGURED'}},{status:503});
     return Response.json({file:{id,visibility:respondPublic ? 'PUBLIC' : 'PRIVATE',storageProvider:respondPublic ? 'CLOUDFLARE_IMAGES' : 'CLOUDFLARE_R2',
       mimeType:'image/png',size:png.length,url:'https://storage.example.test/private-content'}},{status:201});
   });
@@ -77,6 +80,11 @@ test('restricted work images request private storage and never fall back to a pu
   respondPublic = true;
   await assert.rejects(uploadImage(file,'work-2','Task','image','PRIVATE'),{status:502});
   assert.equal(request.mock.callCount(),3);
+  privateStorageConfigured = false;
+  await assert.rejects(uploadImage(file,'work-3','Task','image','PRIVATE'),ImageStorageNotConfiguredError);
+  delete process.env.ME_DB_API_KEY;
+  await assert.rejects(uploadImage(file,'work-4','Task','image','PRIVATE'),ImageStorageNotConfiguredError);
+  assert.equal(request.mock.callCount(),4);
 });
 
 test('retiring a legacy image checks its original delivery URL without credentials or redirects',async t=>{

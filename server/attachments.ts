@@ -5,7 +5,7 @@ import { nextSeq, readSnapshot, rows, type Store } from './mongo.ts';
 import { ApiError, noAccess } from './task-validation.ts';
 import { maxAttachmentUploadBytes, type Attachment } from '../shared/attachments.ts';
 import { matchesEntityTag } from './read-response.ts';
-import { extensions } from './image-resource.ts';
+import { extensions, ImageStorageNotConfiguredError } from './image-resource.ts';
 import { imageMime } from './resource.ts';
 import type { ImageService } from './comment-files.ts';
 import type { IncomingHttpHeaders, ServerResponse } from 'node:http';
@@ -26,8 +26,12 @@ export async function prepareFiles(files: File[], uploadImage: ImageService['upl
     const attachment = {id: randomUUID(), name: file.name.trim(), size: file.size};
     if (file.type.startsWith('image/') || imageExtensions.has(extname(attachment.name).toLowerCase()) ||
         imageMime(Buffer.from(await file.slice(0, 12).arrayBuffer()))) {
-      const {resourceId, mimeType} = await uploadImage(file, attachment.id, inComment ? 'TaskCommentAttachment' : 'TaskAttachment', 'file', 'PRIVATE');
-      return {file: attachment, image: {resourceId, mimeType}, chunks: []};
+      try {
+        const {resourceId, mimeType} = await uploadImage(file, attachment.id, inComment ? 'TaskCommentAttachment' : 'TaskAttachment', 'file', 'PRIVATE');
+        return {file: attachment, image: {resourceId, mimeType}, chunks: []};
+      } catch (error) {
+        if (!(error instanceof ImageStorageNotConfiguredError)) throw error;
+      }
     }
     const bytes = new Uint8Array(await file.arrayBuffer());
     const chunks: Binary[] = [];

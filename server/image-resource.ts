@@ -14,6 +14,10 @@ export class ImageStorageError extends Error {
   constructor(status: number, message: string) { super(message); this.status = status; }
 }
 
+export class ImageStorageNotConfiguredError extends ImageStorageError {
+  constructor(message: string) { super(503, message); }
+}
+
 export function deliveryOrigin() {
   const url = URL.parse(process.env.ME_IMAGE_DELIVERY_ORIGIN?.trim() || 'https://imagedelivery.net');
   if (!url || url.protocol !== 'https:' || url.username || url.password) {
@@ -38,8 +42,10 @@ export function redirectImage(res: ServerResponse, publicUrl?: string, fallback 
 export function configuration() {
   const projectCode = process.env.ME_DB_PROJECT_CODE?.trim();
   const key = process.env.ME_DB_API_KEY?.trim();
-  const base = URL.parse(process.env.ME_DB_API_BASE_URL?.trim() || '');
-  if (!base || !projectCode || !key) throw new ImageStorageError(503, 'ยังตั้งค่า Me Resource สำหรับรูปภาพไม่ครบ');
+  const baseUrl = process.env.ME_DB_API_BASE_URL?.trim();
+  if (!baseUrl || !projectCode || !key) throw new ImageStorageNotConfiguredError('ยังตั้งค่า Me Resource สำหรับรูปภาพไม่ครบ');
+  const base = URL.parse(baseUrl);
+  if (!base) throw new ImageStorageError(503, 'ยังตั้งค่า Me Resource สำหรับรูปภาพไม่ครบ');
   const local = ['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname);
   if (base.protocol !== 'https:' && !(base.protocol === 'http:' && local)) {
     throw new ImageStorageError(503, 'ที่อยู่ Me Resource ต้องใช้ HTTPS');
@@ -75,7 +81,7 @@ export async function request(config: ReturnType<typeof configuration>, path: st
   const requestId = payload?.meta?.requestId || response.headers.get('x-request-id');
   if (code === 'STORAGE_NOT_CONFIGURED' && method === 'POST') throw new ImageStorageError(503, 'Me Resource ยังไม่ได้ตั้งค่า Cloudflare Images' + reference(requestId));
   if (code === 'PRIVATE_STORAGE_NOT_CONFIGURED' || (code === 'STORAGE_NOT_CONFIGURED' && method === 'GET')) {
-    throw new ImageStorageError(503, 'Me Resource ยังไม่ได้ตั้งค่าที่เก็บไฟล์ส่วนตัว Cloudflare R2' + reference(requestId));
+    throw new ImageStorageNotConfiguredError('Me Resource ยังไม่ได้ตั้งค่าที่เก็บไฟล์ส่วนตัว Cloudflare R2' + reference(requestId));
   }
   if (code === 'APP_URL_NOT_CONFIGURED' || code === 'APP_URL_INVALID') throw new ImageStorageError(503, 'กรุณาตรวจสอบ URL ของแอป Me Resource' + reference(requestId));
   throw unavailable(requestId);
