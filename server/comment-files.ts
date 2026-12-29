@@ -9,8 +9,8 @@ import * as resource from './resource.ts';
 import { prepareFiles, readAttachment, storeAttachments, type PreparedFile } from './attachments.ts';
 import { updateProjectActivity } from './project-activity.ts';
 import { commentSubmission, findSubmittedComment } from './comment-submission.ts';
-import { cleanupQueuedImages } from './entity-images.ts';
-import { submitTaskCreation, taskCreationInput } from './task-creation.ts';
+import { cleanupQueuedImages, queueCleanup } from './entity-images.ts';
+import { findSubmittedTaskCreation, submitTaskCreation, taskCreationInput } from './task-creation.ts';
 
 export type ImageService = Pick<typeof resource,'readImage'|'uploadImage'|'deleteImage'> & Partial<Pick<typeof resource,'publicImageGone'>>;
 
@@ -18,6 +18,24 @@ async function actor(store:Store,req:IncomingMessage) {
   const user = await currentUser(store,req);
   if (!user) throw new ApiError(401,'กรุณาเข้าสู่ระบบ');
   return user;
+}
+
+async function saveWithImageUploads<T extends {attached: boolean}>(store: Store, service: ImageService,
+  save: (uploadImage: ImageService['uploadImage']) => Promise<T>) {
+  const uploaded: string[] = [];
+  try {
+    const result = await save(async (...args) => {
+      const image = await service.uploadImage(...args);
+      uploaded.push(image.resourceId);
+      return image;
+    });
+    if (!result.attached) await cleanupQueuedImages(store, service, uploaded);
+    return result;
+  } catch (error) {
+    // The transaction may already have linked these images if its commit acknowledgement was lost.
+    if (!error.hasErrorLabel?.('UnknownTransactionCommitResult')) await cleanupQueuedImages(store, service, uploaded);
+    throw error;
+  }
 }
 
 export async function postCommentWithAttachments(store:Store,req:IncomingMessage,taskId:string,service:ImageService) {
@@ -29,64 +47,74 @@ export async function postCommentWithAttachments(store:Store,req:IncomingMessage
   const submission = await commentSubmission(input,image,files);
   const existing = await findSubmittedComment(store,taskId,user.id,submission);
   if (existing) return {id:existing};
-  const prepared = await prepareFiles(files);
   // The image provider replaces files for a record, so each upload attempt needs its own ID.
   const commentId = randomUUID();
   if (image && input.expectedDraftScope !== undefined) {
     task = await getTask(store,user.id,taskId,false,'edit');
     checkTaskDraftScope(task,input.expectedDraftScope);
   }
-  const uploaded = image ? await service.uploadImage(image,commentId,'TaskComment','image',task.workAccessRootId ? 'PRIVATE' : 'PUBLIC') : undefined;
   try {
-    const posted = await atomic(store,async tx => {
-      if ((await actor(tx,req)).id !== user.id) throw new ApiError(401,'กรุณาเข้าสู่ระบบอีกครั้ง');
-      const result = await addComment(tx,user.id,taskId,input,{id:commentId,imageName:uploaded?.filename,hasFiles:prepared.length > 0,submission});
-      if (!result.created) return result;
-      if (uploaded?.publicUrl && await rows(tx,'tasks').findOne({_id:taskId,workAccessRootId:{$exists:true}},
-        {session:tx.session,projection:{_id:1}})) throw new ApiError(409,'งานเปลี่ยนเป็นสิทธิ์เฉพาะงานแล้ว กรุณาแนบรูปอีกครั้ง');
-      await storeAttachments(tx,taskId,commentId,prepared);
-      if (uploaded) await rows(tx,'comment_images').insertOne({_id:commentId,taskId,...uploaded},{session:tx.session});
-      return result;
+    const {id} = await saveWithImageUploads(store,service,async uploadImage => {
+      const prepared = await prepareFiles(files,uploadImage,true);
+      const uploaded = image ? await uploadImage(image,commentId,'TaskComment','image',task.workAccessRootId ? 'PRIVATE' : 'PUBLIC') : undefined;
+      return atomic(store,async tx => {
+        if ((await actor(tx,req)).id !== user.id) throw new ApiError(401,'กรุณาเข้าสู่ระบบอีกครั้ง');
+        const result = await addComment(tx,user.id,taskId,input,{id:commentId,imageName:uploaded?.filename,hasFiles:prepared.length > 0,submission});
+        if (!result.created) return {id:result.id,attached:false};
+        if (uploaded?.publicUrl && await rows(tx,'tasks').findOne({_id:taskId,workAccessRootId:{$exists:true}},
+          {session:tx.session,projection:{_id:1}})) throw new ApiError(409,'งานเปลี่ยนเป็นสิทธิ์เฉพาะงานแล้ว กรุณาแนบรูปอีกครั้ง');
+        await storeAttachments(tx,taskId,commentId,prepared);
+        if (uploaded) await rows(tx,'comment_images').insertOne({_id:commentId,taskId,...uploaded},{session:tx.session});
+        return {id:result.id,attached:true};
+      });
     });
-    if (!posted.created && uploaded) await cleanupQueuedImages(store,service,[uploaded.resourceId]);
-    return {id:posted.id};
+    return {id};
   } catch (error) {
-    // A lost commit acknowledgement can leave a successfully attached image. Keep it if the outcome is unknown.
     if (error.hasErrorLabel?.('UnknownTransactionCommitResult')) {
       if (await rows(store,'comments').findOne({_id:commentId,taskId},{projection:{_id:1},readConcern:{level:'majority'}})) return {id:commentId};
-      throw error;
     }
-    if (uploaded) await cleanupQueuedImages(store,service,[uploaded.resourceId]);
     throw error;
   }
 }
 
-export async function addTaskAttachments(store:Store,req:IncomingMessage,taskId:string) {
+export async function addTaskAttachments(store:Store,req:IncomingMessage,taskId:string,service:ImageService) {
   const user = await actor(store,req);
   if (user.demo) throw new ApiError(403,'กรุณาเข้าสู่ระบบด้วยบัญชีจริงเพื่อแนบไฟล์');
   await getTask(store,user.id,taskId,false,'edit');
-  const files = await prepareFiles(await readTaskFilesForm(req));
-  await atomic(store,async tx => {
-    if ((await actor(tx,req)).id !== user.id) throw new ApiError(401,'กรุณาเข้าสู่ระบบอีกครั้ง');
-    await saveFilesForTask(tx,user.id,taskId,files);
+  const files = await readTaskFilesForm(req);
+  const {ids} = await saveWithImageUploads(store,service,async uploadImage => {
+    const prepared = await prepareFiles(files,uploadImage);
+    await atomic(store,async tx => {
+      if ((await actor(tx,req)).id !== user.id) throw new ApiError(401,'กรุณาเข้าสู่ระบบอีกครั้ง');
+      await saveFilesForTask(tx,user.id,taskId,prepared);
+    });
+    return {ids:prepared.map(({file}) => file.id),attached:true};
   });
-  return { ids: files.map(({file}) => file.id) };
+  return {ids};
 }
 
-export async function saveTaskWithAttachments(store:Store,req:IncomingMessage,taskId?:string) {
+export async function saveTaskWithAttachments(store:Store,req:IncomingMessage,service:ImageService,taskId?:string) {
   const user = await actor(store,req);
   if (user.demo) throw new ApiError(403,'กรุณาเข้าสู่ระบบด้วยบัญชีจริงเพื่อแนบไฟล์');
   if (taskId) await getTask(store,user.id,taskId,false,'edit');
   const {files,input} = await readTaskEditForm(req);
-  const prepared = await prepareFiles(files);
   const creation = taskId ? undefined : await taskCreationInput(input,undefined,files);
-  return atomic(store,async tx => {
-    if ((await actor(tx,req)).id !== user.id) throw new ApiError(401,'กรุณาเข้าสู่ระบบอีกครั้ง');
-    const result = creation ? await submitTaskCreation(tx,user.id,creation) : {id:taskId,created:false};
-    if (taskId) await editTask(tx,user.id,taskId,input);
-    if (taskId || result.created) await saveFilesForTask(tx,user.id,result.id,prepared);
-    return {id:result.id};
+  if (creation?.receipt) {
+    const id = await findSubmittedTaskCreation(store,user.id,creation);
+    if (id) return {id};
+  }
+  const {id} = await saveWithImageUploads(store,service,async uploadImage => {
+    const prepared = await prepareFiles(files,uploadImage);
+    return atomic(store,async tx => {
+      if ((await actor(tx,req)).id !== user.id) throw new ApiError(401,'กรุณาเข้าสู่ระบบอีกครั้ง');
+      const result = creation ? await submitTaskCreation(tx,user.id,creation) : {id:taskId,created:false};
+      if (taskId) await editTask(tx,user.id,taskId,input);
+      const attached = Boolean(taskId || result.created);
+      if (attached) await saveFilesForTask(tx,user.id,result.id,prepared);
+      return {id:result.id,attached};
+    });
   });
+  return {id};
 }
 
 async function saveFilesForTask(tx:Store,actorId:string,taskId:string,files:PreparedFile[]) {
@@ -96,27 +124,28 @@ async function saveFilesForTask(tx:Store,actorId:string,taskId:string,files:Prep
   await updateProjectActivity(tx,task.projectId);
 }
 
-export async function removeTaskAttachment(store:Store,req:IncomingMessage,taskId:string,fileId:string) {
-  return atomic(store,async tx => {
+export async function removeTaskAttachment(store:Store,req:IncomingMessage,taskId:string,fileId:string,service:ImageService) {
+  const resourceId = await atomic(store,async tx => {
     const user = await actor(tx,req);
     const task = await getTask(tx,user.id,taskId,false,'write');
     const options = {session:tx.session};
-    const removed = await rows(tx,'attachments').deleteOne({_id:fileId,taskId,commentId:null},options);
-    if (!removed.deletedCount) throw noAccess();
-    await rows(tx,'attachment_chunks').deleteMany({taskId,fileId},options);
+    const removed = await rows(tx,'attachments').findOneAndDelete({_id:fileId,taskId,commentId:null},options);
+    if (!removed) throw noAccess();
+    if (removed.resourceId) await queueCleanup(tx,removed.resourceId);
+    else await rows(tx,'attachment_chunks').deleteMany({taskId,fileId},options);
     await recordEvent(tx,taskId,user.id,'นำไฟล์แนบออก');
     await updateProjectActivity(tx,task.projectId);
-    return {ok:true};
+    return removed.resourceId;
   });
+  if (resourceId) await cleanupQueuedImages(store,service,[resourceId]);
+  return {ok:true};
 }
 
-export async function loadFileAttachment(store:Store,req:IncomingMessage,taskId:string,commentId:string | null,fileId:string) {
-  const file = await atomic(store,async tx => {
+export async function loadFileAttachment(store:Store,req:IncomingMessage,taskId:string,commentId:string | null,fileId:string,service:ImageService) {
+  return readAttachment(store,async tx => {
     await getTask(tx,(await actor(tx,req)).id,taskId);
-    return readAttachment(tx,taskId,commentId,fileId,req.headers);
-  });
-  await atomic(store,async tx => getTask(tx,(await actor(tx,req)).id,taskId));
-  return file;
+    return taskId;
+  },commentId,fileId,req.headers,service);
 }
 
 export async function loadCommentImage(store:Store,req:IncomingMessage,taskId:string,commentId:string,service:ImageService) {

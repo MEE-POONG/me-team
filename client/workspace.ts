@@ -40,7 +40,7 @@ import { forgetTheme, paintTheme, rememberTheme } from './theme';
 import { openThemeEditor } from './theme-editor';
 import { defaultNotificationPreferences, notificationPreferences, type NotificationFeed } from '../shared/notifications';
 import { isDecisionStage, statusLabel, statusOrder, type Status, type Plan } from '../shared/workflow';
-import { boardColumnOrderChangedCode, boardMoveMembershipMessage, boardPositionRevisionForMove, canMoveEmptyTaskBoard, emptyTaskBoardStatus, taskBoardColumn, taskBoardColumnIds, taskBoardProgress, taskBoardStatuses, type TaskBoardStatus } from '../shared/task-board';
+import { boardColumnOrderChangedCode, boardMoveMembershipMessage, boardPositionRevisionForMove, canMoveEmptyTaskBoard, emptyTaskBoardStatus, projectTaskBoardProgress, taskBoardColumn, taskBoardColumnIds, taskBoardStatuses, type TaskBoardStatus } from '../shared/task-board';
 import { googleTaskBoardLinkKey, googleTaskLinkKey, parseWorkspaceRoute, readTaskBoardLink, readTaskLink,
   taskBoardLinkPath, taskBoardQuery, taskLinkPath, workspacePath, workspaceRoutePath, type WorkspacePage } from '../shared/routes';
 import { canCreateWorkspaceProject } from '../shared/workspace-permissions';
@@ -263,7 +263,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
   const canManageBoardStructure = (parent: Task) => parent.canEdit && parent.canManageStructure !== false;
   const canCreateOnBoard = (parent: Task) => parent.canCreateSubtasks || canManageBoardStructure(parent);
   const title = () => ui.page === 'project' ? project()?.name || 'โปรเจกต์' : sharedProject()?.name ?? pageNames[ui.page];
-  const workspaceTasks = () => state.tasks.filter(t => t.workspaceId === ui.workspaceId && !t.boardOnly);
+  const workspaceTasks = (includeBoardCards = false) => state.tasks.filter(t => t.workspaceId === ui.workspaceId && (includeBoardCards || !t.boardOnly));
   const teamReportAvailable = () => !state?.user.demo && ['group','organization'].includes(workspace()?.type);
   const projectScope = () => projectScopeForRoute(ui,linkedWorkLocation);
   const unread = () => notifications.items.filter(item => !item.alreadyRead).length;
@@ -931,14 +931,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     const allTasks = inProject ? state.tasks.filter(t => t.workspaceId === ui.workspaceId && t.projectId === ui.projectId) : mine ? workspaceTasks() : scoped;
     let projectBoardProgress: ViewContext['projectBoardProgress'];
     if (inProject) {
-      const cardsByTask = new Map<string,Task[]>();
-      for (const card of allTasks) {
-        if (!card.parentId) continue;
-        const cards = cardsByTask.get(card.parentId);
-        if (cards) cards.push(card);
-        else cardsByTask.set(card.parentId,[card]);
-      }
-      projectBoardProgress = new Map(scoped.map(task => [task.id, taskBoardProgress(task, cardsByTask.get(task.id) ?? [])]));
+      projectBoardProgress = projectTaskBoardProgress(allTasks);
       const done = [...projectBoardProgress.values()].filter(progress => progress.status === 'done').length;
       const total = projectBoardProgress.size;
       const percent = total ? Math.floor(100 * done / total) : 0;
@@ -1892,9 +1885,9 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
     const scope = currentRecentProjectScope();
     if (!scope) return '';
     const read = recentProjectRead?.key === scope.key ? recentProjectRead : undefined;
-    if (!read?.failed) return renderWorkspaceProjects(workspaceProjects(),workspaceTasks(),state.people,read?.projects);
+    if (!read?.failed) return renderWorkspaceProjects(workspaceProjects(),workspaceTasks(true),state.people,read?.projects);
     const retry = '<button type="button" class="secondary" data-action="retry-workspace-projects">ลองโหลดอีกครั้ง</button>';
-    if (read.projects) return `${renderWorkspaceProjects(workspaceProjects(),workspaceTasks(),state.people,read.projects)}
+    if (read.projects) return `${renderWorkspaceProjects(workspaceProjects(),workspaceTasks(true),state.people,read.projects)}
       <div class="workspace-projects-feedback"><p class="form-help" role="status">โหลดกิจกรรมล่าสุดไม่ได้</p>${retry}</div>`;
     return `<section class="summary-panel workspace-projects" aria-label="โปรเจกต์ที่เคลื่อนไหวล่าสุด">
       <header class="workspace-projects-header"><h2>โปรเจกต์ล่าสุด</h2><a class="secondary" href="${workspaceRoutePath('projects')}" data-page="projects">ดูโปรเจกต์ทั้งหมด</a></header>
@@ -2013,7 +2006,7 @@ export function mountWorkspace(app: HTMLElement, setPageTitle: (title: string) =
       : ui.page === 'overview' ? renderOverview(state.tasks.filter(t=>t.workspaceId === ui.workspaceId), state.people, workspace(), selectedDueDate,
           showRecentProjects ? `<div data-recent-workspace-projects>${recentWorkspaceProjectsMarkup()}</div>` : '',teamReportAvailable())
         : ui.page === 'team-report' ? teamReportUnavailable()
-        : ui.page === 'projects' ? renderWorkspaceProjects(workspaceProjects(),workspaceTasks(),state.people,undefined,true)
+        : ui.page === 'projects' ? renderWorkspaceProjects(workspaceProjects(),workspaceTasks(true),state.people,undefined,true)
         : ui.page === 'shared' ? sharedPageContent()
           : ui.page === 'inbox' ? notificationsPage(inboxFilters, unread(), inboxItems(), inboxInvitations(), !state.user.demo)
             : ui.page === 'trash' ? trashPage() : taskPage();

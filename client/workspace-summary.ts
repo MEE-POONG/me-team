@@ -1,5 +1,6 @@
 import { avatar, dateLabel, entityImageSrc, esc, icon, projectColor, shiftDate, statusLabel, terminal, todayKey } from './ui';
 import { workspaceRoutePath } from '../shared/routes';
+import { projectTaskBoardProgress, type TaskBoardStatus } from '../shared/task-board';
 import { renderWorkspaceProjectCard, renderWorkspaceProjectProgress, renderWorkspaceProjectRoster } from '../shared/workspace-view-markup';
 import type { AppState, Person, Project, Task, Workspace } from './types';
 
@@ -19,7 +20,6 @@ export function matchesOverviewMetric(task:Task, key:string, today = todayKey())
 }
 
 const recentProjectLimit = 12;
-type ProjectWorkSummary = {total:number; done:number; doing:number; featuredTask?:Task};
 
 function workspaceProjectPanel(content:string, all:boolean, projectCount?:number) {
   const heading = all ? '<h1 id="workspace-projects-title" tabindex="-1">โปรเจกต์ทั้งหมด</h1>'
@@ -44,19 +44,19 @@ export function workspaceProjectsSkeleton(count:number, all = true) {
     <ul class="my-project-list workspace-projects-list" aria-hidden="true">${card.repeat(Math.max(1,Math.min(recentProjectLimit,count)))}</ul></div>`,all);
 }
 
-function projectWorkSummaries(tasks:readonly Task[]) {
-  const byProject = new Map<string,ProjectWorkSummary>();
+function projectWorkSummary(tasks:readonly Task[]) {
+  const progress = projectTaskBoardProgress(tasks);
+  let done = 0, doing = 0;
+  let featured: {task:Task; status:TaskBoardStatus} | undefined;
   for (const task of tasks) {
-    if (!task.projectId) continue;
-    const summary = byProject.get(task.projectId) ?? {total:0,done:0,doing:0};
-    summary.total++;
-    if (task.status === 'done') summary.done++;
-    if (task.status === 'doing') summary.doing++;
-    if (!task.parentId && !terminal.has(task.status) &&
-        (!summary.featuredTask || task.status === 'doing' && summary.featuredTask.status !== 'doing')) summary.featuredTask = task;
-    byProject.set(task.projectId,summary);
+    const status = progress.get(task.id)?.status;
+    if (!status) continue;
+    if (status === 'done') done++;
+    if (status === 'doing') doing++;
+    if (!task.parentId && status !== 'done' && !terminal.has(task.status) &&
+        (!featured || status === 'doing' && featured.status !== 'doing')) featured = {task,status};
   }
-  return byProject;
+  return {total:progress.size,done,doing,featured};
 }
 
 function projectPeople(project: Project, people: ReadonlyMap<string,Person>) {
@@ -78,12 +78,18 @@ export function renderWorkspaceProjects(projects: readonly Project[], tasks:read
   const byName = (left:Project, right:Project) => left.name.localeCompare(right.name,'th') || left.id.localeCompare(right.id);
   const shown = all ? [...projects].sort(byName) : projects.filter(project => activity.has(project.id))
     .sort((left,right) => activity.get(right.id) - activity.get(left.id) || byName(left,right)).slice(0,recentProjectLimit);
-  const workByProject = projectWorkSummaries(tasks);
+  const tasksByProject = new Map<string,Task[]>();
+  for (const task of tasks) {
+    if (!task.projectId) continue;
+    const projectTasks = tasksByProject.get(task.projectId);
+    if (projectTasks) projectTasks.push(task);
+    else tasksByProject.set(task.projectId,[task]);
+  }
   const peopleById = new Map(people.map(person => [person.id,person]));
   const rows = shown.map(project => {
     const cover = entityImageSrc('projects',project.id,project.imageUrl);
     const timestamp = activity.get(project.id);
-    const {total,done,doing,featuredTask} = workByProject.get(project.id) ?? {total:0,done:0,doing:0};
+    const {total,done,doing,featured} = projectWorkSummary(tasksByProject.get(project.id) ?? []);
     const projectId = esc(project.id);
     const href = workspaceRoutePath('project',project.id);
     const name = esc(project.name);
@@ -97,7 +103,7 @@ export function renderWorkspaceProjects(projects: readonly Project[], tasks:read
       settings:canOpenSettings ? `<button type="button" class="icon-btn workspace-project-settings" data-action="project-settings" data-project-id="${projectId}"
         title="ตั้งค่าโปรเจกต์" aria-label="ตั้งค่าโปรเจกต์ ${name}" aria-haspopup="dialog">${icon('settings',17)}</button>` : '',
       excerpt:description ? esc(description)
-        : !detailsOnly && featuredTask ? `<small>งานหลัก${featuredTask.status === 'doing' ? 'ที่กำลังทำ' : ''}</small>${esc(featuredTask.title)}` : '',
+        : !detailsOnly && featured ? `<small>งานหลัก${featured.status === 'doing' ? 'ที่กำลังทำ' : ''}</small>${esc(featured.task.title)}` : '',
       work:detailsOnly ? `<button type="button" class="workspace-project-read" data-action="project-details" data-project-id="${projectId}" aria-haspopup="dialog"
         aria-label="อ่านรายละเอียดโปรเจกต์ ${name}">${icon('clipboard-list',14)}อ่านรายละเอียดโปรเจกต์</button>
         ${project.joinRequestStatus === 'pending' ? '<small>คำขอเข้าร่วมรออนุมัติ</small>' : ''}` : renderWorkspaceProjectProgress(total,done,doing),

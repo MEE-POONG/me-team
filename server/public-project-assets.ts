@@ -45,13 +45,12 @@ export async function handlePublicProjectAsset(store:Store,req:IncomingMessage,r
   }
 
   if (fileId) {
-    const file = await readSnapshot(store,async tx=>{
+    const file = await readAttachment(store,async tx=>{
       const scope = await readPublicProjectAssetScope(tx,key,workKey);
       if (!scope?.taskId) throw noAccess();
       if (commentId && !await rows(tx,'comments').findOne({_id:commentId,taskId:scope.taskId},{session:tx.session,projection:{_id:1}})) throw noAccess();
-      return readAttachment(tx,scope.taskId,commentId ?? null,fileId,req.headers);
-    });
-    if (!await readSnapshot(store,tx=>readPublicProjectAssetScope(tx,key,workKey))) throw noAccess();
+      return scope.taskId;
+    },commentId ?? null,fileId,req.headers,service);
     sendFileAttachment(res,file);
     return true;
   }

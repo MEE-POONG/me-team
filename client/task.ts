@@ -866,7 +866,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
     if (!files.length && !canUploadFiles()) return '';
     return `<div class="td-section-head"><h3 id="td-files-title">${icon('folder-open', 18)}ไฟล์แนบของงาน</h3>
       ${canUploadFiles() ? `${action('attach-task-files', 'แนบไฟล์', 'folder-open', 'td-btn-secondary', 'aria-label="แนบไฟล์ในรายละเอียดงาน" aria-describedby="td-task-file-help"')}<input type="file" name="task-files" multiple hidden>` : ''}</div>
-      ${canUploadFiles() ? '<p class="form-help" id="td-task-file-help">สูงสุด 10 ไฟล์ รวมไม่เกิน 20 MB ต่อครั้ง</p>' : ''}
+      ${canUploadFiles() ? '<p class="form-help" id="td-task-file-help">สูงสุด 10 ไฟล์ รวมไม่เกิน 20 MB ต่อครั้ง · รูป JPG, PNG, GIF หรือ WebP</p>' : ''}
       ${attachmentList(files, taskId, undefined, canUploadFiles()) || '<p class="td-empty-mini">ยังไม่มีไฟล์แนบ</p>'}`;
   }
 
@@ -1384,7 +1384,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
           </div>
           <button type="submit" class="td-btn td-btn-primary" disabled>${icon('send', 14)} <span>${pendingComment ? 'ลองส่งอีกครั้ง' : 'ส่งความคิดเห็น'}</span></button>
         </div>
-        <small id="td-image-help">${canUploadFiles() ? 'แนบได้สูงสุด 10 ไฟล์ รวมกันไม่เกิน 20 MB · ' : 'รูปไม่เกิน 20 MB · '}รูป JPG, PNG, GIF หรือ WebP เปิดได้ด้วยลิงก์รูป</small>
+        <small id="td-image-help">${canUploadFiles() ? 'แนบได้สูงสุด 10 ไฟล์ รวมกันไม่เกิน 20 MB · ' : 'รูปไม่เกิน 20 MB · '}รูป JPG, PNG, GIF หรือ WebP${task.workAccessRootId ? '' : ' · รูปที่แสดงในความคิดเห็นเปิดได้ด้วยลิงก์รูป'}</small>
         <div class="td-image-selection" aria-live="polite"></div>
         <div data-comment-file-draft aria-live="polite"></div>
       </form>`}`;
@@ -1427,7 +1427,7 @@ export function openTask(ctx: TaskContext, id: string | null = null, initial: Ta
       ${canUploadFiles() ? `<fieldset class="td-task-file-editor td-wide"><legend>ไฟล์แนบของงาน</legend>
         ${task.id ? attachmentList(details?.attachments, task.id) : ''}
         <div class="td-attach-actions">${action('attach-task-files', 'แนบไฟล์', 'folder-open', 'td-btn-secondary', 'aria-describedby="td-task-file-help"')}<input type="file" name="task-files" multiple hidden>
-        <small id="td-task-file-help">สูงสุด 10 ไฟล์ รวมไม่เกิน 20 MB ต่อครั้ง</small></div>
+        <small id="td-task-file-help">สูงสุด 10 ไฟล์ รวมไม่เกิน 20 MB ต่อครั้ง · รูป JPG, PNG, GIF หรือ WebP</small></div>
         <div data-task-file-draft aria-live="polite">${attachmentDraftList(taskFileDraft,'task')}</div>
       </fieldset>` : ''}
       ${imageEditor('รูปปกงาน',task.id ? entityImageSrc('tasks',task.id,task.imageUrl) : '')}

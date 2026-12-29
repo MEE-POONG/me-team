@@ -35,9 +35,10 @@ export async function deleteWorkspace(store: Store, user: { id: string; demo?: b
   const inTasks = { taskId: { $in: tasks.map(task => task._id) } };
   const events = await rows(store, 'history').find(inTasks, { ...options, projection: { _id: 1 } }).toArray();
   const images = await rows(store, 'comment_images').find(inTasks, { ...options, projection: { resourceId: 1 } }).toArray();
+  const attachmentImages = await rows(store, 'attachments').distinct('resourceId', {...inTasks, resourceId: {$exists: true}}, options);
   const resourceIds = [...new Set([
     workspace.image?.resourceId, ...projects.map(project => project.image?.resourceId),
-    ...tasks.map(task => task.image?.resourceId), ...images.map(image => image.resourceId),
+    ...tasks.map(task => task.image?.resourceId), ...images.map(image => image.resourceId), ...attachmentImages,
   ].filter((id): id is string => typeof id === 'string' && Boolean(id)))];
   if (resourceIds.length) {
     const queuedAt = new Date();

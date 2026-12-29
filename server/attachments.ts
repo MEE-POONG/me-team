@@ -1,40 +1,58 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { extname } from 'node:path';
 import { Binary } from 'mongodb';
-import { nextSeq, rows, type Store } from './mongo.ts';
+import { nextSeq, readSnapshot, rows, type Store } from './mongo.ts';
 import { ApiError, noAccess } from './task-validation.ts';
 import { maxAttachmentUploadBytes, type Attachment } from '../shared/attachments.ts';
 import { matchesEntityTag } from './read-response.ts';
-import type { ServerResponse } from 'node:http';
+import { extensions } from './image-resource.ts';
+import { imageMime } from './resource.ts';
+import type { ImageService } from './comment-files.ts';
+import type { IncomingHttpHeaders, ServerResponse } from 'node:http';
 
 // Each chunk stays well below MongoDB's per-document size limit.
 const chunkSize = 1024 * 1024;
-export type PreparedFile = { file: Attachment; chunks: Binary[] };
+const imageExtensions = new Set(Object.values(extensions).flat());
+type ResourceImage = {resourceId: string; mimeType: string};
+export type PreparedFile = {file: Attachment; chunks: Binary[]; image?: ResourceImage};
 
 export async function attachmentSignature(file:File) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   return [file.name,file.type,createHash('sha256').update(bytes).digest('hex')];
 }
 
-export async function prepareFiles(files: File[]): Promise<PreparedFile[]> {
-  return Promise.all(files.map(async file => {
+export async function prepareFiles(files: File[], uploadImage: ImageService['uploadImage'], inComment = false): Promise<PreparedFile[]> {
+  const prepared = await Promise.allSettled(files.map(async file => {
+    const attachment = {id: randomUUID(), name: file.name.trim(), size: file.size};
+    if (file.type.startsWith('image/') || imageExtensions.has(extname(attachment.name).toLowerCase()) ||
+        imageMime(Buffer.from(await file.slice(0, 12).arrayBuffer()))) {
+      const {resourceId, mimeType} = await uploadImage(file, attachment.id, inComment ? 'TaskCommentAttachment' : 'TaskAttachment', 'file', 'PRIVATE');
+      return {file: attachment, image: {resourceId, mimeType}, chunks: []};
+    }
     const bytes = new Uint8Array(await file.arrayBuffer());
     const chunks: Binary[] = [];
     for (let offset = 0; offset < bytes.length; offset += chunkSize) {
       chunks.push(new Binary(bytes.subarray(offset, offset + chunkSize)));
     }
-    return { file: { id: randomUUID(), name: file.name.trim(), size: bytes.length }, chunks };
+    return {file: attachment, chunks};
   }));
+  // Let every in-flight upload finish so a failed batch can clean up all successful uploads.
+  return prepared.map(result => {
+    if (result.status === 'rejected') throw result.reason;
+    return result.value;
+  });
 }
 
 export async function storeAttachments(tx: Store, taskId: string, commentId: string | null, files: PreparedFile[]) {
   if (!files.length) return;
   const options = { session: tx.session };
-  await rows(tx, 'attachments').insertMany(files.map(({ file }) => ({
-    _id: file.id, name: file.name, size: file.size, taskId, commentId, seq: nextSeq(),
+  await rows(tx, 'attachments').insertMany(files.map(({ file, image }) => ({
+    _id: file.id, name: file.name, size: file.size, taskId, commentId, seq: nextSeq(), ...image,
   })), options);
-  await rows(tx, 'attachment_chunks').insertMany(files.flatMap(({ file, chunks }) =>
+  const chunks = files.flatMap(({ file, chunks }) =>
     chunks.map((data, index) => ({ taskId, fileId: file.id, index, data }))
-  ), options);
+  );
+  if (chunks.length) await rows(tx, 'attachment_chunks').insertMany(chunks, options);
 }
 
 function singleByteRange(header: string | undefined, size: number) {
@@ -47,31 +65,57 @@ function singleByteRange(header: string | undefined, size: number) {
   return first >= size || first > last ? false : { first, last };
 }
 
-export async function readAttachment(tx: Store, taskId: string, commentId: string | null, fileId: string, headers: import('node:http').IncomingHttpHeaders) {
+const invalidAttachment = () => new ApiError(502, 'ข้อมูลไฟล์แนบไม่ครบถ้วน');
+
+async function readAttachmentSelection(tx: Store, taskId: string, commentId: string | null, fileId: string, headers: IncomingHttpHeaders) {
   const options = { session: tx.session };
   const file = await rows(tx, 'attachments').findOne({ _id: fileId, taskId, commentId }, options);
   if (!file) throw noAccess();
-  const invalid = () => new ApiError(502, 'ข้อมูลไฟล์แนบไม่ครบถ้วน');
-  if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > maxAttachmentUploadBytes) throw invalid();
+  if (!Number.isSafeInteger(file.size) || file.size <= 0 || file.size > maxAttachmentUploadBytes) throw invalidAttachment();
   const info = { name: file.name as string, size: file.size as number, tag: `"${fileId}"` };
   if (matchesEntityTag(headers['if-none-match'], info.tag)) return { ...info, status: 304 as const };
   const range = !headers['if-range'] || headers['if-range'] === info.tag ? singleByteRange(headers.range, info.size) : undefined;
   if (range === false) return { ...info, status: 416 as const };
   const { first, last } = range ?? { first: 0, last: info.size - 1 };
+  const selection = { ...info, status: range ? 206 as const : 200 as const, first, last };
+  if (file.resourceId) return {...selection, image: {resourceId: String(file.resourceId), mimeType: String(file.mimeType)}};
   const startIndex = Math.floor(first / chunkSize);
   const endIndex = Math.floor(last / chunkSize);
   const count = endIndex - startIndex + 1;
   const filter = range ? { taskId, fileId, index: { $gte: startIndex, $lte: endIndex } } : { taskId, fileId };
   const chunks = await rows(tx, 'attachment_chunks').find<{ index: number; data: Binary }>(filter, options)
     .sort({ index: 1 }).limit(count + 1).toArray();
-  if (chunks.length !== count) throw invalid();
+  if (chunks.length !== count) throw invalidAttachment();
   const parts = chunks.map(({ index, data }, position) => {
     const offset = (startIndex + position) * chunkSize;
     const expected = Math.min(chunkSize, info.size - offset);
-    if (index !== startIndex + position || !(data instanceof Binary) || data.length() !== expected) throw invalid();
+    if (index !== startIndex + position || !(data instanceof Binary) || data.length() !== expected) throw invalidAttachment();
     return data.value().subarray(Math.max(0, first - offset), Math.min(expected, last - offset + 1));
   });
-  return { ...info, status: range ? 206 as const : 200 as const, parts, first, last };
+  return {...selection, parts};
+}
+
+export async function readAttachment(store: Store, authorize: (tx: Store) => Promise<string>, commentId: string | null,
+  fileId: string, headers: IncomingHttpHeaders, service: Pick<ImageService, 'readImage'>) {
+  const {taskId, selection} = await readSnapshot(store, async tx => {
+    const taskId = await authorize(tx);
+    return {taskId, selection: await readAttachmentSelection(tx, taskId, commentId, fileId, headers)};
+  });
+  let response: Exclude<typeof selection, {image: ResourceImage}>;
+  if ('image' in selection) {
+    const {image, ...range} = selection;
+    const {bytes, mimeType} = await service.readImage(image.resourceId);
+    if (bytes.length !== range.size || mimeType !== image.mimeType) throw invalidAttachment();
+    response = {...range, parts: [bytes.subarray(range.first, range.last + 1)]};
+  } else {
+    response = selection;
+  }
+  await readSnapshot(store, async tx => {
+    if (await authorize(tx) !== taskId || !await rows(tx, 'attachments').findOne(
+      {_id: fileId, taskId, commentId}, {session: tx.session, projection: {_id: 1}},
+    )) throw noAccess();
+  });
+  return response;
 }
 
 export function downloadFileHeader(name: string) {

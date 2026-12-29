@@ -90,5 +90,19 @@ export function taskBoardProgress(task: BoardTask, cards: readonly BoardCard[]) 
   const status = done === total ? 'done' : started ? 'doing' : 'todo';
   return {total,done,status} as const;
 }
+
+type ProjectTask = BoardTask & {id:string; parentId:string | null; boardOnly?:boolean};
+
+export function projectTaskBoardProgress(tasks: readonly ProjectTask[]) {
+  const cardsByTask = new Map<string,BoardCard[]>();
+  for (const card of tasks) {
+    if (!card.parentId) continue;
+    const cards = cardsByTask.get(card.parentId);
+    if (cards) cards.push(card);
+    else cardsByTask.set(card.parentId,[card]);
+  }
+  return new Map(tasks.filter(task => !task.boardOnly)
+    .map(task => [task.id,taskBoardProgress(task,cardsByTask.get(task.id) ?? [])]));
+}
 import { isDecisionStage, nextStatus, statusLabel, type Plan, type Status } from './workflow.ts';
 
